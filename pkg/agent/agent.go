@@ -59,6 +59,7 @@ type Event struct {
 	// **主动**补一帧 history（非请求触发）—— 运行中切会话的话，那一帧会把
 	// 整屏拽回旧会话（loadSession 是允许运行中调用的）。
 	SessionID   string            `json:"session_id,omitempty"`
+	ModelID     string            `json:"model_id,omitempty"`
 	Step        int               `json:"step,omitempty"`
 	Text        string            `json:"text,omitempty"`
 	ToolCallID  string            `json:"tool_call_id,omitempty"`
@@ -177,10 +178,12 @@ type Agent struct {
 	// 请统一挂到 rtMu，不要再开第三把。
 	rtMu sync.RWMutex
 
-	provider  llm.Provider     // 见 rtMu
-	workDir   string           // 见 rtMu
-	llmCfg    config.LLMConfig // 请求参数（MaxTokens/Temperature 等），见 rtMu
-	builtinOn map[string]bool  // 内置插件启用表（key = 插件 ID），见 rtMu
+	provider     llm.Provider     // 见 rtMu
+	workDir      string           // 见 rtMu
+	llmCfg       config.LLMConfig // 请求参数（MaxTokens/Temperature 等），见 rtMu
+	builtinOn    map[string]bool  // 内置插件启用表（key = 插件 ID），见 rtMu
+	modelPool    *llm.ModelPool   // 进程级模型热池（按 modelID 独立缓存 Provider），见 rtMu
+	mediaAdapter MediaAdapter     // 跨模型切换时的可选媒体转译回调，见 rtMu
 
 	// 子智能体运行策略（并发上限 / 能力限制），设置页可热更新；
 	// nil 表示使用 DefaultSubagentPolicy()。用锁保护是因为它会在
@@ -456,11 +459,16 @@ func (a *Agent) SessionOverflowFor(sess *Session, ctxIn int) int {
 }
 
 func (a *Agent) ContextStat(sess *Session) ContextStat {
-	budget := a.compressBudget()
+	_, _, window, maxTokens := a.EffectiveModelFor(sess)
+	budget := a.compressBudgetFor(window, maxTokens)
+	reserve := 0
+	if window > 0 {
+		reserve = window - a.inputWindowFor(window, maxTokens)
+	}
 	st := ContextStat{
 		Budget:  budget,
-		Window:  a.ContextWindow(),
-		Reserve: a.ContextReserve(),
+		Window:  window,
+		Reserve: reserve,
 	}
 	if sess == nil {
 		return st
@@ -495,6 +503,10 @@ func (a *Agent) prepareMessages(ctx context.Context, sess *Session, emit Emitter
 }
 
 func (a *Agent) prepareMessagesBudget(ctx context.Context, sess *Session, emit Emitter, budget int) []llm.Message {
+	return a.prepareMessagesBudgetFor(ctx, sess, emit, budget, "")
+}
+
+func (a *Agent) prepareMessagesBudgetFor(ctx context.Context, sess *Session, emit Emitter, budget int, modelID string) []llm.Message {
 
 	// 会话历史可能被回退（Regenerate 截断）或被整体替换，先自愈压缩状态。
 	sess.normalizeCompression()
@@ -502,9 +514,16 @@ func (a *Agent) prepareMessagesBudget(ctx context.Context, sess *Session, emit E
 	view := a.requestView(sess)
 	// 用**校准后**的估算判定，而不是裸估算：估算器对代码/JSON 会低估
 	//（代码约 3–3.5 字符/token，估算按 4 计），只用裸估算会漏压，
-	// 请求带着超窗的体量发出去被上游拒绝。校准系数见 Session.tokenFactor。
-	used := sess.calibratedEstimate(view)
+	// 请求带着超窗的体量发出去被上游拒绝。校准系数见 Session.tokenFactor / modelFactors。
+	used := sess.calibratedEstimateFor(modelID, view)
 	if used <= budget {
+		// 达到压缩线 60% 以上时，先用零 LLM 成本的 L0 Microcompact 折叠早期大工具输出，
+		// 延迟触发昂贵的摘要压缩（保留 tr_xxx 外置引用，不改原历史）。
+		if budget > 0 && used*10 >= budget*6 {
+			if micro, changed := Microcompact(view); changed {
+				return micro
+			}
+		}
 		return view
 	}
 
@@ -675,10 +694,12 @@ func (a *Agent) RunWithMedia(ctx context.Context, sessionID, input string, media
 	}
 
 	// 能力门：必须在拼消息**之前**判，否则被丢掉的块已经进了历史。
-	//
-	// 取一次配置快照并全程复用：逐字段读两次会读到热更新的中间态
-	// （判能力时用新模型、送请求时用旧模型），与 llmCfgSnapshot 的理由同源。
-	llmCfg := a.llmCfgSnapshot()
+	// 按三级解析（单轮覆盖 > 会话绑定 > 全局默认）拿到本轮实际模型配置再做能力判定。
+	rm, err := a.resolveModelFor(ctx, sess)
+	if err != nil {
+		return fmt.Errorf("解析会话模型失败: %w", err)
+	}
+	llmCfg := rm.Config
 	kept, droppedImages, reason := a.filterMedia(llmCfg, media)
 	if droppedImages > 0 {
 		// 图片是提问的本体，丢掉它继续答等于给一个自信的错误答案。
@@ -1122,123 +1143,97 @@ func (a *Agent) runLoopWithLimit(ctx context.Context, sess *Session, emit Emitte
 			return err
 		}
 		a.injectSteers(sess, emit, persist)
-		emit(Event{Type: EventStep, Step: sessStep})
-		system := a.systemPromptFor(sess)
+		rm, err := a.resolveModelFor(ctx, sess)
+		if err != nil {
+			a.save(sess, persist, emit)
+			return fmt.Errorf("解析模型失败: %w", err)
+		}
+		emit(Event{Type: EventStep, Step: sessStep, ModelID: rm.ID})
+		bundle := a.systemPromptPartsFor(sess)
 		definitions := a.registry.DefinitionsFor(a.exposureFn())
-		overhead := requestOverhead(system, definitions)
+		overhead := requestOverhead(bundle.Combined(), definitions)
 
-		// 组装并发送本步请求。
-		//
-		// **上游以「上下文超窗」拒绝时，把压缩线收紧再发一次**，而不是直接返回。
-		//
-		// 为什么必须这样兜底：压缩判定用的是 EstimateTokens 的**估算**，而估算器
-		// 对代码/JSON 会低估（代码约 3–3.5 字符/token，估算按 4 字符/token 计），
-		// 压缩线又只留 5% 余量。于是稳定出现「判定没超、真请求超窗」：
-		// 输入 134145 + 输出预留 128000 > 窗口 262144，上游回 400
-		// upstream_request_rejected，整轮任务白跑（2026-09-21 实测）。
-		//
-		// 收紧后重发是安全的：压缩是幂等的，且这里不改变用户可见的历史
-		//（压缩只影响「送模视图」，sess.Messages 始终完整）。
 		var stream <-chan llm.StreamEvent
-		// sentView 是「最终真正送出去的那份消息」，供循环外的错误处理判断
-		// 该记住哪种媒体。它必须提到循环外：consumeStream 的失败点在循环之后，
-		// 而「上游拒收媒体」的收敛恰好也要在那里发生（见 onMediaRejected）。
 		var sentView []llm.Message
 		shrink := 1.0
 		for attempt := 1; ; attempt++ {
-			base := a.compressBudget() - overhead
+			base := a.compressBudgetFor(rm.Window, rm.Config.MaxTokens) - overhead
 			budget := int(float64(base) * shrink)
 			if budget <= 0 {
 				a.save(sess, persist, emit)
 				return fmt.Errorf("系统提示词和工具定义已占满上下文预算，请减少提示词或工具数量")
 			}
 			compressedBefore := sess.compressedUpTo
-			messages := a.prepareMessagesBudget(ctx, sess, func(ev Event) {
+			messages := a.prepareMessagesBudgetFor(ctx, sess, func(ev Event) {
 				if ev.Compress != nil {
 					ev.Compress.Before += overhead
 					ev.Compress.After += overhead
 					ev.Compress.Budget += overhead
+					if rm.Window > 0 {
+						ev.Compress.Window = rm.Window
+					}
 				}
 				emit(ev)
-			}, budget)
-			// 压缩一旦发生就**立刻落盘**：本轮若中途被打断（进程被杀、用户打断、
-			// 上游长时间无响应），压缩成果不该跟着丢 —— 否则下次启动又要重压一遍，
-			// 用户看到的就是「每次启动的第一次都炸上下文」（2026-09-21 反馈）。
+			}, budget, rm.ID)
 			if sess.compressedUpTo != compressedBefore {
 				a.save(sess, persist, emit)
 			}
-			if sess.calibratedEstimate(messages) > budget {
-				messages = a.degradedCompress(sess, messages, sess.calibratedEstimate(messages), budget, sess.compressedUpTo, emit)
+			if sess.calibratedEstimateFor(rm.ID, messages) > budget {
+				messages = a.degradedCompress(sess, messages, sess.calibratedEstimateFor(rm.ID, messages), budget, sess.compressedUpTo, emit)
 			}
-			if sess.calibratedEstimate(messages) > budget {
+			if sess.calibratedEstimateFor(rm.ID, messages) > budget {
 				a.save(sess, persist, emit)
 				return fmt.Errorf("压缩后仍超过上下文预算，请缩短输入或减少工具定义")
 			}
-			// 一次取齐请求参数：MaxTokens 与 Temperature 必须来自同一个配置版本
-			//（逐字段读两次会读到热更新的中间态），且取值要走快照（见 Agent.rtMu）。
-			llmCfg := a.llmCfgSnapshot()
+			// 跨模型送模视图适配：剥离不兼容 ThoughtSig 与历史中目标模型不支持的媒体块，不改原历史。
+			messages = AdaptMessagesForModel(ctx, messages, rm.Config, a.mediaAdapterSnapshot())
 			req := llm.Request{
-				System:      system,
-				Messages:    messages,
-				Tools:       definitions,
-				MaxTokens:   llmCfg.MaxTokens,   // 来自模型条目「输出上限」/配置，不再硬编码
-				Temperature: llmCfg.Temperature, // 同上
-				Thinking:    ThinkingFromCtx(ctx),
+				System:        bundle.Combined(),
+				DynamicSystem: bundle.Dynamic,
+				Messages:      messages,
+				Tools:         definitions,
+				MaxTokens:     rm.Config.MaxTokens,
+				Temperature:   rm.Config.Temperature,
+				Thinking:      ThinkingFromCtx(ctx),
 			}
-			// 记下本次请求的估算总量，供拿到上游真实用量后校准估算器
-			//（见 Session.calibrateTokenFactor）。必须**含**系统提示与工具定义，
-			// 否则比值口径对不上，校准会偏。
 			sess.setReqEstimate(EstimateTokens(messages) + overhead)
-			// 记下这次**尝试**送出的视图（在调 Stream 之前）。
-			//
-			// 必须早于调用：上游拒收媒体恰恰是 Stream **返回错误**那条路，
-			// 而那时若还没记，错误处理就看不到任何媒体块，也就无从判断
-			// 该记住图片还是视频（见 onMediaRejected）。
 			sentView = messages
 
-			// 注入重试通知：上游瞬时故障自动重试时，向前端透出「请求失败，正在重试…」。
-			// 连「第几次 / 共几次」一起带上 —— 只给一句笼统的「正在重试」，用户无法判断
-			// 是偶发抖动还是上游持续故障（实测 429 会连撞满 5 次，界面上必须看得出进度）。
 			hookCtx := llm.WithRetryHook(ctx, func(attempt, maxAttempts int, reason string) {
-				emit(Event{Type: EventRetry, Error: reason, Attempt: attempt, MaxAttempts: maxAttempts})
+				emit(Event{Type: EventRetry, ModelID: rm.ID, Error: reason, Attempt: attempt, MaxAttempts: maxAttempts})
 			})
 
-			// 适配器整体取一次：接口值边写边读会撕裂（见 providerSnapshot）。
-			// 这一步还可能是「拿不到 stream 就重试」的循环，重试时重新取，
-			// 让设置页刚切换的模型立刻生效。
-			s, err := a.providerSnapshot().Stream(hookCtx, req)
+			// 每次尝试重新解析一次模型，允许设置页热更新即时生效。
+			if curRM, rerr := a.resolveModelFor(ctx, sess); rerr == nil && curRM.Provider != nil {
+				rm = curRM
+			}
+			s, err := rm.Provider.Stream(hookCtx, req)
 			if err == nil {
 				stream = s
 				break
 			}
 			if errs.Classify(err) == errs.KindContextOverflow && attempt <= maxOverflowShrinks {
-				// 告知用户「不是你的错，我在自救」——否则界面上只会突然多出一段
-				// 摘要，用户不知道发生了什么。
 				shrink *= overflowShrinkRatio
 				logx.Infof("会话=%s 上游报上下文超窗，收紧压缩线至 %.0f%% 后重试（第 %d 次）",
 					sess.ID, shrink*100, attempt)
 				emit(Event{Type: EventCompress, Compress: &CompressInfo{
 					Budget:   budget,
-					Window:   a.ContextWindow(),
+					Window:   rm.Window,
 					Degraded: true,
 					Reason:   "上游报告上下文超窗，正在压缩历史后重试",
 				}})
 				continue
 			}
-			// 不在这里 emit：错误返回给调用方后，WS 层（ws_handler.run）会统一
-			// 下发一次 error 事件；这里再 emit 就会显示两遍（如 402 余额不足）。
 			a.save(sess, persist, emit)
-			a.onMediaRejected(sess, sentView, a.llmCfgSnapshot(), persist, emit)
+			a.onMediaRejected(sess, sentView, rm.Config, persist, emit)
 			return err
 		}
 
-		turn, err := a.consumeStream(ctx, sess, stream, emit)
+		turn, err := a.consumeStreamFor(ctx, sess, rm.ID, persist, stream, emit)
 		if err != nil {
-			// 半截的一轮也要入账：正文早就通过 EventText 实时推给前端了，
-			// 丢掉就会出现「界面上显示着一段历史里不存在的回复」，刷新后凭空消失。
 			a.recordPartialTurn(sess, turn, partialTurnReason(ctx, err))
 			a.save(sess, persist, emit)
-			a.onMediaRejected(sess, sentView, a.llmCfgSnapshot(), persist, emit)
+			a.onMediaRejected(sess, sentView, rm.Config, persist, emit)
 			return err
 		}
 
@@ -1297,50 +1292,13 @@ func (a *Agent) runLoopWithLimit(ctx context.Context, sess *Session, emit Emitte
 				return fmt.Errorf("模型连续 %d 次返回空内容，本轮中止。可重发这句，或换个模型重试", emptyTurns)
 			}
 			a.save(sess, persist, emit)
-			emit(Event{Type: EventDone})
+			emit(Event{Type: EventDone, ModelID: rm.ID})
 			return nil
 		}
 
-		for _, tc0 := range turn.ToolCalls {
-			tc := tc0
-			tc.Name = a.registry.ResolveWire(tc0.Name)
-			decision := a.executor.Evaluate(tc.Name, tc.Input)
-			// diff 与统计一次算出：统计给卡片的「+N/-M」徽标，
-			// diff 文本给「点击查看改动位置」的面板（见 previewFor）。
-			diff, stats := a.previewFor(tc)
-			emit(Event{
-				Type:       EventToolCall,
-				ToolCallID: tc.ID,
-				ToolName:   tc.Name,
-				ToolInput:  tc.Input,
-				Decision:   string(decision.Decision),
-				Reason:     decision.Reason,
-				DiffStats:  stats,
-				Diff:       diff,
-			})
-
-			// 注入会话运行域：后台任务 / 检查点 / 任务清单等按会话归属的行为
-			// 依赖 sessionID 与 step（见 pkg/tools/session.go）。
-			toolCtx := tools.WithSession(ctx, tools.SessionScope{SessionID: sess.ID, Step: sessStep})
-			// 注入检查点槽：写工具在动文件前把旧内容上报，按 (会话,步骤,路径) 落库，
-			// 使「回退到某一步之前」成为可能（Plan.md #4）。persist=false 的临时
-			// 子智能体循环不记录：它不落历史，回滚点也无从对应。
-			if persist {
-				toolCtx = tools.WithCheckpointSink(toolCtx, func(ev tools.CheckpointEvent) {
-					a.recordCheckpoint(sess.ID, sessStep, ev)
-				})
-			}
-			res, _ := a.executor.Execute(toolCtx, tc.Name, tc.Input)
-			if res == nil {
-				res = tools.Err("工具无返回")
-			}
-			emit(Event{Type: EventToolResult, ToolCallID: tc.ID, ToolName: tc.Name, Result: res})
-
-			sess.appendMessages(llm.ToolResultMessage(tc.ID, renderToolResult(res), !res.Success))
-			if err := ctx.Err(); err != nil {
-				a.save(sess, persist, emit)
-				return err
-			}
+		if err := a.executeToolBatch(ctx, sess, sessStep, rm.ID, turn.ToolCalls, persist, emit); err != nil {
+			a.save(sess, persist, emit)
+			return err
 		}
 		a.save(sess, persist, emit)
 	}
@@ -1459,6 +1417,10 @@ type partialCall struct {
 // consumeStream 消费流式事件并拼装为一轮助手回复。
 // 顺带把 LLM 上报的用量（EventUsage）累计到会话上（内存态，供上下文统计展示）。
 func (a *Agent) consumeStream(ctx context.Context, sess *Session, stream <-chan llm.StreamEvent, emit Emitter) (*llm.AssistantTurn, error) {
+	return a.consumeStreamFor(ctx, sess, "", false, stream, emit)
+}
+
+func (a *Agent) consumeStreamFor(ctx context.Context, sess *Session, modelID string, persist bool, stream <-chan llm.StreamEvent, emit Emitter) (*llm.AssistantTurn, error) {
 	turn := &llm.AssistantTurn{}
 	parts := map[string]*partialCall{}
 	order := make([]string, 0, 4)
@@ -1482,13 +1444,22 @@ streamLoop:
 		switch ev.Type {
 		case llm.EventTextDelta:
 			turn.Text += ev.Text
-			emit(Event{Type: EventText, Text: ev.Text})
+			emit(Event{Type: EventText, ModelID: modelID, Text: ev.Text})
 		case llm.EventReasoningDelta:
 			turn.ReasoningLen += len([]rune(ev.Text))
-			emit(Event{Type: "reasoning", Text: ev.Text})
+			emit(Event{Type: "reasoning", ModelID: modelID, Text: ev.Text})
 		case llm.EventUsage:
 			if ev.Usage != nil {
-				sess.AddUsage(*ev.Usage)
+				sess.AddUsageFor(modelID, *ev.Usage)
+				if persist && a.memoryStore != nil && modelID != "" && sess != nil {
+					_ = a.memoryStore.AddModelUsage(
+						sess.ID, modelID,
+						int64(ev.Usage.InputTokens),
+						int64(ev.Usage.CachedTokens),
+						int64(ev.Usage.CacheCreationTokens),
+						int64(ev.Usage.OutputTokens),
+					)
+				}
 			}
 		case llm.EventToolUseStart:
 			if _, ok := parts[ev.ToolUseID]; !ok {

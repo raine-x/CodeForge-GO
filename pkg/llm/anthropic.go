@@ -74,8 +74,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request) (<-chan Str
 }
 
 func (p *AnthropicProvider) buildPayload(req Request) (map[string]any, error) {
-	staticSystem := strings.TrimSpace(req.System)
-	dynamicSystem := strings.TrimSpace(req.DynamicSystem)
+	staticSystem, dynamicSystem := splitSystemPrompt(req)
 	messages := make([]map[string]any, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		if m.Role == RoleSystem {

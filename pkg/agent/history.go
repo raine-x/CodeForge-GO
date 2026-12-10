@@ -20,6 +20,7 @@ type SessionMeta struct {
 	Workspace     string    `json:"workspace"`
 	WorkspaceName string    `json:"workspace_name"`
 	Title         string    `json:"title"`
+	ModelID       string    `json:"model_id,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 	MessageCount  int       `json:"message_count"`
@@ -39,6 +40,8 @@ type Session struct {
 	ID        string
 	Workspace string
 	Title     string
+	// ModelID 是该会话绑定的模型 ID（空串 = 跟随全局默认模型）。
+	ModelID   string
 	CreatedAt time.Time
 	UpdatedAt time.Time
 	Messages  []llm.Message
@@ -110,11 +113,38 @@ type Session struct {
 	// 只放大不缩小（下限 1.0）：宁可早压 —— 压缩是幂等的，多压一次只多花一点
 	// 摘要成本；漏压的代价是整轮失败。
 	tokenFactor float64
+	// modelFactors 按 modelID 独立保存估算校准系数（切换不同分词器的模型不互相污染）。
+	modelFactors map[string]float64
+}
+
+// ModelIDSnapshot 返回该会话绑定的模型 ID（空串 = 跟随全局默认模型）。
+func (s *Session) ModelIDSnapshot() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.ModelID
+}
+
+// SetModelID 设置该会话绑定的模型 ID（空串 = 恢复跟随全局默认）。
+func (s *Session) SetModelID(modelID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.ModelID = strings.TrimSpace(modelID)
+	s.mu.Unlock()
 }
 
 // AddUsage 累计一次请求的用量（供上下文统计展示「已使用总 / 缓存命中 / 未命中」）。
 // 调用方不止属主循环：子智能体 goroutine 也会把消耗并到父会话上，必须加锁。
 func (s *Session) AddUsage(u llm.Usage) {
+	s.AddUsageFor("", u)
+}
+
+// AddUsageFor 累计指定模型的一次请求用量，并同步校准该模型的估算系数。
+func (s *Session) AddUsageFor(modelID string, u llm.Usage) {
 	if s == nil {
 		return
 	}
@@ -123,7 +153,7 @@ func (s *Session) AddUsage(u llm.Usage) {
 	s.usageIn += u.InputTokens
 	s.usageHit += u.CachedTokens
 	s.usageOut += u.OutputTokens
-	s.calibrateTokenFactor(u.InputTokens)
+	s.calibrateTokenFactorFor(modelID, u.InputTokens)
 }
 
 // mergeUsage 把别的会话（子智能体）的用量并进本会话的计费口径。
@@ -265,6 +295,10 @@ func countAssistantMessages(msgs []llm.Message) int {
 // 真实值比估算大多少，后续估算就按同样的比例放大 —— 这样压缩线才真正
 // 对应「上游眼里的占用量」，而不是「我们自己算出来的乐观数字」。
 func (s *Session) calibrateTokenFactor(realInput int) {
+	s.calibrateTokenFactorFor("", realInput)
+}
+
+func (s *Session) calibrateTokenFactorFor(modelID string, realInput int) {
 	if s == nil || s.reqEstimate <= 0 || realInput <= 0 {
 		return
 	}
@@ -276,25 +310,32 @@ func (s *Session) calibrateTokenFactor(realInput int) {
 		f = maxTokenFactor
 	}
 	s.tokenFactor = f
+	if id := strings.TrimSpace(modelID); id != "" {
+		if s.modelFactors == nil {
+			s.modelFactors = map[string]float64{}
+		}
+		s.modelFactors[id] = f
+	}
 }
 
-// calibratedEstimate 返回按校准系数放大后的估算。
-//
-// 尚未校准（tokenFactor <= 0，例如刚重启、新会话）时使用**保守**的
-// uncalibratedTokenFactor，而不是 1.0 —— 估算口径对代码/JSON 稳定低估约 10%，
-// 用 1.0 会让重启后的第一次请求带着超窗的体量发出去
-// （「每次启动的第一次老是炸上下文」，2026-09-21 反馈）。
-// 拿到第一次真实用量后系数就会被真实比值取代。
 func (s *Session) calibratedEstimate(msgs []llm.Message) int {
+	return s.calibratedEstimateFor("", msgs)
+}
+
+func (s *Session) calibratedEstimateFor(modelID string, msgs []llm.Message) int {
 	n := EstimateTokens(msgs)
 	if n <= 0 {
 		return n
 	}
-	// tokenFactor 会被子智能体 goroutine 经 AddUsage 校准（父会话计数合并），
-	// 读它要持锁。
 	f := uncalibratedTokenFactor
 	s.mu.RLock()
-	if s.tokenFactor > 0 {
+	if id := strings.TrimSpace(modelID); id != "" && s.modelFactors != nil {
+		if mf := s.modelFactors[id]; mf > 0 {
+			f = mf
+		} else if s.tokenFactor > 0 {
+			f = s.tokenFactor
+		}
+	} else if s.tokenFactor > 0 {
 		f = s.tokenFactor
 	}
 	s.mu.RUnlock()
@@ -462,10 +503,12 @@ func (h *History) Get(id string) (*Session, bool) {
 	if err != nil {
 		return nil, false
 	}
+	factors, _ := h.st.ListModelFactors(id)
 	sess := &Session{
 		ID:        row.ID,
 		Workspace: row.Workspace,
 		Title:     row.Title,
+		ModelID:   row.ModelID,
 		CreatedAt: row.CreatedAt,
 		UpdatedAt: row.UpdatedAt,
 		Messages:  msgs,
@@ -475,7 +518,8 @@ func (h *History) Get(id string) (*Session, bool) {
 		summaryText:    row.SummaryText,
 		// 恢复校准系数：这是「每次启动第一次不炸上下文」的关键 ——
 		// 归零的话第一次请求会用乐观估算判定，把超窗的请求直接发出去。
-		tokenFactor: row.TokenFactor,
+		tokenFactor:  row.TokenFactor,
+		modelFactors: factors,
 	}
 	sess.normalizeCompression()
 	h.mu.Lock()
@@ -501,10 +545,11 @@ func (h *History) Save(id string) error {
 			s.Title = truncateRunes(t, 24)
 		}
 	}
-	return h.st.SaveSession(store.SessionRow{
+	err := h.st.SaveSession(store.SessionRow{
 		ID:        s.ID,
 		Workspace: s.Workspace,
 		Title:     s.Title,
+		ModelID:   s.ModelID,
 		CreatedAt: s.CreatedAt,
 		UpdatedAt: s.UpdatedAt,
 		Messages:  s.Messages,
@@ -515,6 +560,27 @@ func (h *History) Save(id string) error {
 		// 于是「每次启动的第一次都炸上下文」（2026-09-21 反馈）。
 		TokenFactor: s.tokenFactor,
 	})
+	if err == nil && len(s.modelFactors) > 0 {
+		for mid, mf := range s.modelFactors {
+			_ = h.st.SetModelFactor(s.ID, mid, mf)
+		}
+	}
+	return err
+}
+
+// SetSessionModel 绑定单个会话的模型 ID 并落盘（空串 = 跟随全局默认）。
+func (h *History) SetSessionModel(id, modelID string) error {
+	modelID = strings.TrimSpace(modelID)
+	if err := h.st.SetSessionModel(id, modelID); err != nil {
+		return err
+	}
+	h.mu.RLock()
+	s, ok := h.cache[id]
+	h.mu.RUnlock()
+	if ok && s != nil {
+		s.SetModelID(modelID)
+	}
+	return nil
 }
 
 // List 返回会话元信息（按更新时间倒序）。
@@ -531,6 +597,7 @@ func (h *History) List(workspace string, archived bool) []SessionMeta {
 			Workspace:     r.Workspace,
 			WorkspaceName: r.WorkspaceName,
 			Title:         r.Title,
+			ModelID:       r.ModelID,
 			CreatedAt:     r.CreatedAt,
 			UpdatedAt:     r.UpdatedAt,
 			MessageCount:  r.MessageCount,

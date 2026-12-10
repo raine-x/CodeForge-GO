@@ -146,14 +146,30 @@ func skillIndexSection(skills []Skill) string {
 
 // skillSections 返回当轮注入的技能段落：索引 + 命中的技能正文。
 func (a *Agent) skillSections(userInput string) []string {
+	var secs []string
+	if idx := a.skillIndexOnly(); idx != "" {
+		secs = append(secs, idx)
+	}
+	secs = append(secs, a.skillMatchedSections(userInput)...)
+	return secs
+}
+
+// skillIndexOnly 仅返回常驻技能索引段（适合放入静态可缓存系统提示）。
+func (a *Agent) skillIndexOnly() string {
+	skills := a.loadSkills()
+	if len(skills) == 0 {
+		return ""
+	}
+	return skillIndexSection(skills)
+}
+
+// skillMatchedSections 仅返回本轮命中的技能正文（属于动态提示段，不破坏前缀缓存）。
+func (a *Agent) skillMatchedSections(userInput string) []string {
 	skills := a.loadSkills()
 	if len(skills) == 0 {
 		return nil
 	}
 	var secs []string
-	if idx := skillIndexSection(skills); idx != "" {
-		secs = append(secs, idx)
-	}
 	lower := strings.ToLower(userInput)
 	for _, sk := range filterEnabled(skills) {
 		if skillMatches(sk, lower) {

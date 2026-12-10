@@ -155,10 +155,10 @@ type StreamEvent struct {
 
 // Request 是一次对话请求。
 type Request struct {
-	// System 是稳定可缓存的系统提示前缀（基础指令、项目规范、长期记忆等）。
-	System string
-	// DynamicSystem 是随轮次/步骤变化的动态系统提示（任务清单、技能正文、目标轮次等）。
-	// 与 System 分离以最大化上游前缀缓存命中率。
+	// System 是系统提示正文。若同时提供 DynamicSystem 且 System 以其结尾，
+	// 支持分块缓存的适配器（如 Anthropic）会自动拆出稳定前缀打 cache_control，
+	// 同时保持 System 字段完整兼容所有上游与测试。
+	System        string
 	DynamicSystem string
 	Messages      []Message
 	Tools         []ToolDef
@@ -166,6 +166,25 @@ type Request struct {
 	Temperature   float64
 	// Thinking 思考强度：low / medium / high 或数字预算（空字符串表示不启用）。
 	Thinking string
+}
+
+// splitSystemPrompt 将 Request 的系统提示规范拆分为 (稳定可缓存前缀, 动态尾段)。
+func splitSystemPrompt(req Request) (staticPart, dynamicPart string) {
+	sys := strings.TrimSpace(req.System)
+	dyn := strings.TrimSpace(req.DynamicSystem)
+	if dyn == "" {
+		return sys, ""
+	}
+	if sys == dyn {
+		return "", dyn
+	}
+	if strings.HasSuffix(sys, "\n\n"+dyn) {
+		return strings.TrimSpace(strings.TrimSuffix(sys, "\n\n"+dyn)), dyn
+	}
+	if strings.HasSuffix(sys, "\n"+dyn) {
+		return strings.TrimSpace(strings.TrimSuffix(sys, "\n"+dyn)), dyn
+	}
+	return sys, dyn
 }
 
 // Provider 是大模型适配器接口。

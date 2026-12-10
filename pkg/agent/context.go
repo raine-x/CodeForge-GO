@@ -255,6 +255,60 @@ func isWideRune(r rune) bool {
 	return false
 }
 
+// Microcompact 是零 LLM 调用的 L0 轻压缩：仅把近期窗口（最后 compressKeepTail 条）
+// 之外的大工具返回替换为精简占位（若含 tool_result_read 外置 ID 则保留引用行），
+// 绝不改写原历史切片。返回 (压缩后视图, 是否实际发生了折叠)。
+func Microcompact(msgs []llm.Message) ([]llm.Message, bool) {
+	if len(msgs) <= compressKeepTail {
+		return msgs, false
+	}
+	limit := len(msgs) - compressKeepTail
+	changed := false
+	for i := 0; i < limit; i++ {
+		for _, b := range msgs[i].Content {
+			if b.Type == llm.BlockToolResult && len([]rune(b.Content)) > compressResultRunes {
+				changed = true
+				break
+			}
+		}
+		if changed {
+			break
+		}
+	}
+	if !changed {
+		return msgs, false
+	}
+	out := cloneMessages(msgs)
+	for i := 0; i < limit; i++ {
+		for j := range out[i].Content {
+			b := &out[i].Content[j]
+			if b.Type != llm.BlockToolResult || len([]rune(b.Content)) <= compressResultRunes {
+				continue
+			}
+			// 若原内容包含工具结果外置引用（tr_ 前缀），保留引用提示，让模型仍可无损回取。
+			if ref := extractSpillRefLine(b.Content); ref != "" {
+				b.Content = "[历史大工具输出已折叠；可按需回读：" + ref + "]"
+				continue
+			}
+			b.Content = fmt.Sprintf("[已折叠的较早工具输出，原长 %d 字符]", len([]rune(b.Content)))
+		}
+	}
+	return out, true
+}
+
+func extractSpillRefLine(content string) string {
+	for _, line := range strings.Split(content, "\n") {
+		if strings.Contains(line, "tr_") || strings.Contains(line, "tool_result_read") {
+			t := strings.TrimSpace(line)
+			if len([]rune(t)) > 160 {
+				t = string([]rune(t)[:160])
+			}
+			return t
+		}
+	}
+	return ""
+}
+
 // Compress 在超出预算时**机械**压缩历史（摘要压缩的兜底路径）。
 //
 // 分为三档，逐档加码：

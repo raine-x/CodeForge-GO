@@ -180,12 +180,13 @@ func (p *OpenAIProvider) buildPayload(req Request) map[string]any {
 	messages := make([]oaiMessage, 0, len(req.Messages)+1)
 	// 静态段在前、动态段在后，合并成单条 system 消息：既兼容只允许单条 system 的
 	// 严格模板网关，也保持 OpenAI / DeepSeek 自动前缀缓存的静态前缀命中。
-	sysText := strings.TrimSpace(req.System)
-	if dyn := strings.TrimSpace(req.DynamicSystem); dyn != "" {
+	staticPart, dynPart := splitSystemPrompt(req)
+	sysText := staticPart
+	if dynPart != "" {
 		if sysText != "" {
 			sysText += "\n\n"
 		}
-		sysText += dyn
+		sysText += dynPart
 	}
 	if sysText != "" {
 		messages = append(messages, oaiMessage{Role: "system", Content: sysText})

@@ -49,43 +49,66 @@ func (a *Agent) TodoSection(sessionID string) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-// systemPromptFor 生成会话维度的 System Prompt：在 systemPrompt 基础上追加
-// 任务清单，以及「接着上一轮继续跑」的一次性提示（见 Session.continueHint）。
-func (a *Agent) systemPromptFor(sess *Session) string {
+// systemPromptPartsFor 生成拆分为「静态缓存前缀 + 动态状态段」的系统提示。
+// 静态段包含基础提示、用户记忆、项目说明、常驻内置插件与技能索引；
+// 动态段包含当轮命中的技能正文、任务清单、目标模式账本、会话态插件与断点继续提示。
+func (a *Agent) systemPromptPartsFor(sess *Session) PromptBundle {
 	lastInput := ""
 	if sess != nil {
 		lastInput = sess.LastUserInput()
 	}
-	base := a.systemPrompt(lastInput)
-	if sess == nil {
-		return base
+	if p := a.promptOverride; p != "" {
+		return PromptBundle{Static: p}
 	}
-	// 漏洞挖掘/逆向分析的会话态推进：关闭词关、触发词开（插件开关开着才开）。
-	// 放在提示词组装的唯一入口而不是六处输入落点；本函数被运行循环与上下文
-	// 预估（context.go）各调一次，同一输入下幂等。
-	a.updateEngagements(sess, lastInput)
-	var extras []string
-	if sec := a.TodoSection(sess.ID); sec != "" {
-		extras = append(extras, sec)
+
+	staticBase := LoadSystemPrompt(a.cfg.SystemPromptFile, a.WorkDir())
+	var staticExtras []string
+	if sec := MemorySection(a.loadMemories()); sec != "" {
+		staticExtras = append(staticExtras, sec)
 	}
-	// 目标模式段放在这里而不是 systemPrompt：账本是**按会话**的，注入条件要看
-	// sess.Goal() 与本轮输入，systemPrompt 拿不到 sess（见 goalPluginSection）。
-	if sec := a.goalPluginSection(lastInput, sess); sec != "" {
-		extras = append(extras, sec)
+	if sec := a.projectMemorySection(); sec != "" {
+		staticExtras = append(staticExtras, sec)
 	}
-	// 漏洞挖掘/逆向分析：带会话态的注入 —— 触发轮全量指南、进行中每轮精简版、
-	// 关闭词命中的轮次不注入。会话态已在上面的 updateEngagements 推进过，这里只读。
-	if sec := a.engagedPluginSection(BuiltinVulnerabilityResearch, lastInput, sess); sec != "" {
-		extras = append(extras, sec)
+	if sec := a.builtinPluginSection(); sec != "" {
+		staticExtras = append(staticExtras, sec)
 	}
-	if sec := a.engagedPluginSection(BuiltinReverseAnalysis, lastInput, sess); sec != "" {
-		extras = append(extras, sec)
+	if idx := a.skillIndexOnly(); idx != "" {
+		staticExtras = append(staticExtras, idx)
 	}
-	if hint := sess.ContinueHint(); hint != "" {
-		extras = append(extras, hint)
+	staticPrompt := staticBase
+	if len(staticExtras) > 0 {
+		staticPrompt += "\n\n" + strings.Join(staticExtras, "\n")
 	}
-	if len(extras) == 0 {
-		return base
+
+	var dynamicExtras []string
+	if matched := a.skillMatchedSections(lastInput); len(matched) > 0 {
+		dynamicExtras = append(dynamicExtras, matched...)
 	}
-	return base + "\n\n" + strings.Join(extras, "\n")
+	if sess != nil {
+		a.updateEngagements(sess, lastInput)
+		if sec := a.TodoSection(sess.ID); sec != "" {
+			dynamicExtras = append(dynamicExtras, sec)
+		}
+		if sec := a.goalPluginSection(lastInput, sess); sec != "" {
+			dynamicExtras = append(dynamicExtras, sec)
+		}
+		if sec := a.engagedPluginSection(BuiltinVulnerabilityResearch, lastInput, sess); sec != "" {
+			dynamicExtras = append(dynamicExtras, sec)
+		}
+		if sec := a.engagedPluginSection(BuiltinReverseAnalysis, lastInput, sess); sec != "" {
+			dynamicExtras = append(dynamicExtras, sec)
+		}
+		if hint := sess.ContinueHint(); hint != "" {
+			dynamicExtras = append(dynamicExtras, hint)
+		}
+	}
+	return PromptBundle{
+		Static:  staticPrompt,
+		Dynamic: strings.Join(dynamicExtras, "\n"),
+	}
+}
+
+// systemPromptFor 生成会话维度的完整 System Prompt（保持既有口径供估算与单测使用）。
+func (a *Agent) systemPromptFor(sess *Session) string {
+	return a.systemPromptPartsFor(sess).Combined()
 }
