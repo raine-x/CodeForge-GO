@@ -18,11 +18,24 @@ import (
 // skillNameRe 限定技能名为安全 slug（防路径穿越）。
 var skillNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,39}$`)
 
+// GlobalSkillWriter 抽象用户级全局技能（~/.codeforge/skills）的读写，
+// 由上层（Agent / skills.Engine）注入，避免 builtin 层出现直接 os.* 调用。
+type GlobalSkillWriter interface {
+	ReadGlobalSkillMarkdown(name string) (string, bool)
+	WriteGlobalSkill(name, displayName, description, triggers, body string, extraFiles map[string]string) (string, error)
+}
+
 // SkillCreatorTool 是技能创建工具。
-type SkillCreatorTool struct{ fs *FS }
+type SkillCreatorTool struct {
+	fs           *FS
+	globalWriter GlobalSkillWriter
+}
 
 // NewSkillCreatorTool 构造 create_skill 工具。
 func NewSkillCreatorTool(fs *FS) *SkillCreatorTool { return &SkillCreatorTool{fs: fs} }
+
+// SetGlobalWriter 注入可选的全局技能写入器（支持 scope=global）。
+func (t *SkillCreatorTool) SetGlobalWriter(w GlobalSkillWriter) { t.globalWriter = w }
 
 // Metadata 声明副作用等级。
 func (t *SkillCreatorTool) Metadata() tools.Metadata {
@@ -42,21 +55,25 @@ func (t *SkillCreatorTool) Description() string {
 
 // InputSchema 实现 tools.Tool。
 func (t *SkillCreatorTool) InputSchema() json.RawMessage {
-	return tools.NewSchema().
+	sb := tools.NewSchema().
 		Str("name", "技能名（英文 slug：小写字母/数字/-/_，最长 40 字符）", true).
 		Str("display_name", "显示名（@ 提及 面板/菜单展示用；留空则用技能名）", false).
 		Str("description", "一句话描述技能用途", true).
 		Str("triggers", "触发词，逗号分隔（可选，如：部署, deploy）", false).
 		Str("content", "技能正文：可独立照做的操作步骤与约定（Markdown）", true).
-		Build()
+		Enum("scope", "保存层级：workspace（当前工作区，默认）或 global（用户级跨项目复用）", []string{"workspace", "global"}, false)
+	sb.Prop("files", "object", "可选附属参考文件映射（相对路径 → 文本内容，如 {\"references/checklist.md\": \"...\"}）", false)
+	return sb.Build()
 }
 
 type skillCreateParams struct {
-	Name        string `json:"name"`
-	DisplayName string `json:"display_name"`
-	Description string `json:"description"`
-	Triggers    string `json:"triggers"`
-	Content     string `json:"content"`
+	Name        string            `json:"name"`
+	DisplayName string            `json:"display_name"`
+	Description string            `json:"description"`
+	Triggers    string            `json:"triggers"`
+	Content     string            `json:"content"`
+	Scope       string            `json:"scope"`
+	Files       map[string]string `json:"files"`
 }
 
 func renderSkillMarkdown(p skillCreateParams) string {
@@ -78,11 +95,14 @@ func renderSkillMarkdown(p skillCreateParams) string {
 	return sb.String()
 }
 
-// OutsideScope 实现 tools.ScopeChecker：技能固定落在工作区 .codeforge/skills/<name>/SKILL.md。
+// OutsideScope 实现 tools.ScopeChecker：工作区技能校验围栏，全局技能由显式 scope=global 单独处理。
 func (t *SkillCreatorTool) OutsideScope(args json.RawMessage) bool {
 	var p skillCreateParams
 	if err := json.Unmarshal(args, &p); err != nil {
 		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(p.Scope), "global") {
+		return false
 	}
 	name := strings.TrimSpace(p.Name)
 	if !skillNameRe.MatchString(name) {
@@ -93,9 +113,6 @@ func (t *SkillCreatorTool) OutsideScope(args json.RawMessage) bool {
 
 // PreviewDiff 实现 tools.DiffProvider，审批时展示将写入的 SKILL.md 差异。
 func (t *SkillCreatorTool) PreviewDiff(args json.RawMessage) (string, error) {
-	if t.fs.noWorkspace() != nil {
-		return "", errors.New("未选择工作区，无法预览 diff")
-	}
 	var p skillCreateParams
 	if err := json.Unmarshal(args, &p); err != nil {
 		return "", err
@@ -103,6 +120,17 @@ func (t *SkillCreatorTool) PreviewDiff(args json.RawMessage) (string, error) {
 	p.Name = strings.TrimSpace(p.Name)
 	if !skillNameRe.MatchString(p.Name) || strings.TrimSpace(p.Content) == "" {
 		return "", errors.New("技能参数不完整，无法预览 diff")
+	}
+	if strings.EqualFold(strings.TrimSpace(p.Scope), "global") {
+		old := ""
+		if t.globalWriter != nil {
+			old, _ = t.globalWriter.ReadGlobalSkillMarkdown(p.Name)
+		}
+		target := filepath.ToSlash(filepath.Join("~/.codeforge/skills", p.Name, "SKILL.md"))
+		return UnifiedDiff(target, target, old, renderSkillMarkdown(p)), nil
+	}
+	if t.fs.noWorkspace() != nil {
+		return "", errors.New("未选择工作区，无法预览 diff")
 	}
 	file, err := t.fs.ResolveChecked(filepath.Join(".codeforge", "skills", p.Name, "SKILL.md"))
 	if err != nil {
@@ -114,21 +142,39 @@ func (t *SkillCreatorTool) PreviewDiff(args json.RawMessage) (string, error) {
 
 // Execute 实现 tools.Tool。
 func (t *SkillCreatorTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
-	// 守卫顺序与其它文件工具一致：先确认选了工作区，再解析路径。
-	//
-	// 缺这一句的后果很具体：Root() 为空时
-	// filepath.Join("", ".codeforge", …) 是**相对路径**，
-	// 于是技能被写进**服务进程的工作目录** —— 用户在界面上看不到，
-	// 却在后续对话里生效（可通过 @技能名 唤起）。
-	if t.fs.noWorkspace() != nil {
-		return tools.Err("未选择工作区：请先在界面点击「选择工作区」后再创建技能"), nil
-	}
-
 	var p skillCreateParams
 	if err := json.Unmarshal(args, &p); err != nil {
 		return tools.Err("参数解析失败: %v", err), nil
 	}
 	p.Name = strings.TrimSpace(p.Name)
+	scope := strings.ToLower(strings.TrimSpace(p.Scope))
+	if scope == "" {
+		scope = "workspace"
+	}
+	if scope != "workspace" && scope != "global" {
+		return tools.Err("scope 仅支持 workspace 或 global"), nil
+	}
+
+	if scope == "global" {
+		if !skillNameRe.MatchString(p.Name) {
+			return tools.Err("技能名 %q 不合法：需为小写字母/数字/-/_ 组成（1-40 字符，字母开头）", p.Name), nil
+		}
+		if strings.TrimSpace(p.Content) == "" {
+			return tools.Err("content（技能正文）不能为空"), nil
+		}
+		if t.globalWriter == nil {
+			return tools.Err("全局技能目录未初始化，无法写入 global 技能"), nil
+		}
+		if _, err := t.globalWriter.WriteGlobalSkill(p.Name, p.DisplayName, p.Description, p.Triggers, p.Content, p.Files); err != nil {
+			return tools.Err("写入全局技能失败: %v", err), nil
+		}
+		return tools.Ok(fmt.Sprintf("已保存用户级全局技能「%s」，跨工作区均可通过 @%s 或触发词唤起。", p.Name, p.Name)), nil
+	}
+
+	// 工作区写入守卫顺序与其它文件工具一致：先确认选了工作区，再解析路径。
+	if t.fs.noWorkspace() != nil {
+		return tools.Err("未选择工作区：请先在界面点击「选择工作区」后再创建技能"), nil
+	}
 	if !skillNameRe.MatchString(p.Name) {
 		return tools.Err("技能名 %q 不合法：需为小写字母/数字/-/_ 组成（1-40 字符，字母开头）", p.Name), nil
 	}
@@ -138,10 +184,6 @@ func (t *SkillCreatorTool) Execute(ctx context.Context, args json.RawMessage) (*
 
 	rendered := renderSkillMarkdown(p)
 
-	// 路径经 ResolveChecked 过围栏。skillNameRe 已经挡住了名字里的路径穿越，
-	// 但这一段仍必须走围栏：工作区根自身可能是软链指向别处
-	//（macOS 的 /var → /private/var，或用户自己 ln -s），
-	// 硬编码的 .codeforge 会跟着落到围栏之外。
 	dir, err := t.fs.ResolveChecked(filepath.Join(".codeforge", "skills", p.Name))
 	if err != nil {
 		return tools.Err("技能目录超出工作区: %v", err), nil
@@ -151,13 +193,10 @@ func (t *SkillCreatorTool) Execute(ctx context.Context, args json.RawMessage) (*
 	}
 	file := filepath.Join(dir, "SKILL.md")
 
-	// action 必须在写之前判定：写入成功后文件必然存在，再 Stat 无法区分
-	// 「新建」与「覆盖」。这里靠快照栈里有没有该路径来判断 ——
-	// 之前写过才有快照。
 	action := "已创建技能"
 	for _, s := range t.fs.Snapshots() {
 		if s.Path == file {
-			action = "已更新技能" // 同名覆盖 = 迭代
+			action = "已更新技能"
 			break
 		}
 	}
@@ -169,6 +208,24 @@ func (t *SkillCreatorTool) Execute(ctx context.Context, args json.RawMessage) (*
 				"请先 read_file 读取后再更新，或换一个技能名。", file), nil
 		}
 		return tools.Err("写入 SKILL.md 失败: %v", err), nil
+	}
+
+	// 写入可选附属资源文件（全部过围栏与原子写盘）。
+	for rawRel, content := range p.Files {
+		rel := strings.TrimSpace(strings.ReplaceAll(rawRel, "\\", "/"))
+		if rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "..") || strings.EqualFold(rel, "SKILL.md") {
+			return tools.Err("非法附属资源路径: %s", rawRel), nil
+		}
+		dest, rerr := t.fs.ResolveChecked(filepath.Join(".codeforge", "skills", p.Name, filepath.FromSlash(rel)))
+		if rerr != nil {
+			return tools.Err("附属资源路径超出工作区: %v", rerr), nil
+		}
+		if merr := t.fs.backend().MkdirAll(filepath.Dir(dest), 0o755); merr != nil {
+			return tools.Err("创建附属资源目录失败: %v", merr), nil
+		}
+		if werr := t.skillWrite(ctx, dest, []byte(content)); werr != nil {
+			return tools.Err("写入附属资源 %s 失败: %v", rel, werr), nil
+		}
 	}
 
 	return tools.Ok(fmt.Sprintf("%s「%s」，用户可通过 @%s 或触发词唤起。", action, p.Name, p.Name)), nil

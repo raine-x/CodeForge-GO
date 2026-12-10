@@ -27,6 +27,7 @@ import (
 	bplugins "codeforge/pkg/plugins"
 	"codeforge/pkg/security"
 	"codeforge/pkg/server"
+	"codeforge/pkg/skills"
 	"codeforge/pkg/store"
 	"codeforge/pkg/tools"
 	"codeforge/pkg/tools/builtin"
@@ -400,10 +401,13 @@ func startCmd(configDir, workDir string, noOpen bool, resumeArg string) int {
 		})
 	}
 	ag := agent.New(cfg.Agent, cfg.LLM, provider, executor, history, wd)
-	ag.SetMemoryStore(st)                // 用户记忆与 History 共用同一 SQLite 库
-	builtin.RegisterMemory(registry, ag) // save_memory 工具
+	ag.SetMemoryStore(st)                 // 用户记忆与 History 共用同一 SQLite 库
+	ag.SetSkillEngine(skills.NewEngine()) // 技能引擎 v2（四层分层加载 + 参数化 + 附属资源）
+	builtin.RegisterMemory(registry, ag)  // save_memory 工具
 	// 任务清单工具（存储在 session_todos 表，落库由 Agent 桥接）
 	builtin.RegisterTodo(registry, ag)
+	// 技能附属参考文档只读工具（渐进式披露，按需取回 references/templates）
+	builtin.RegisterSkillResource(registry, ag)
 	// 联网工具（web_fetch / web_search）：web.enabled=false 时自动跳过
 	builtin.RegisterWeb(registry, cfg.Web)
 
@@ -431,7 +435,11 @@ func startCmd(configDir, workDir string, noOpen bool, resumeArg string) int {
 		State: st,
 	})
 	for _, p := range []bplugins.Plugin{
-		bplugins.NewSkillCreatorPlugin(func() tools.Tool { return builtin.NewSkillCreatorTool(fsys) }),
+		bplugins.NewSkillCreatorPlugin(func() tools.Tool {
+			t := builtin.NewSkillCreatorTool(fsys)
+			t.SetGlobalWriter(ag)
+			return t
+		}),
 		bplugins.NewMultiAgentPlugin(func() tools.Tool { return subagentTool }, func(on bool) {
 			if on {
 				applySubagentPolicy()

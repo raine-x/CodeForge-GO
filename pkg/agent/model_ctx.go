@@ -8,6 +8,7 @@ import (
 	"codeforge/config"
 	"codeforge/pkg/llm"
 	"codeforge/pkg/plugins"
+	"codeforge/pkg/store"
 	"codeforge/pkg/tools"
 )
 
@@ -92,12 +93,29 @@ func (a *Agent) pluginRegistrySnapshot() *plugins.Registry {
 
 // definitionsForTurn 结合静态 Exposure 与本步 BeforeModel 插件约束（只读硬锁 / 动态隐藏）生成下发工具表。
 func (a *Agent) definitionsForTurn(tc *plugins.TurnContext) []llm.ToolDef {
+	return a.definitionsForTurnWithSkills(tc, nil)
+}
+
+func (a *Agent) definitionsForTurnWithSkills(tc *plugins.TurnContext, matched []Skill) []llm.ToolDef {
 	base := a.exposureFn()
-	if tc == nil || (!tc.ReadOnlyOnly && len(tc.HideTools) == 0) {
+	var skillAllow map[string]bool
+	for _, sk := range matched {
+		if len(sk.ToolAllow) > 0 {
+			if skillAllow == nil {
+				skillAllow = make(map[string]bool)
+			}
+			for _, name := range sk.ToolAllow {
+				skillAllow[name] = true
+			}
+			// 始终保留附属资源读取工具，避免技能声明 tool_allow 时把自身参考文档堵死。
+			skillAllow["skill_read_resource"] = true
+		}
+	}
+	if (tc == nil || (!tc.ReadOnlyOnly && len(tc.HideTools) == 0)) && skillAllow == nil {
 		return a.registry.DefinitionsFor(base)
 	}
 	var readOnlySet map[string]bool
-	if tc.ReadOnlyOnly {
+	if tc != nil && tc.ReadOnlyOnly {
 		// 在 DefinitionsFor 持锁之前预计算只读工具集，避免回调内重入 Registry.mu 死锁。
 		readOnlySet = make(map[string]bool)
 		for _, t := range a.registry.List() {
@@ -110,14 +128,25 @@ func (a *Agent) definitionsForTurn(tc *plugins.TurnContext) []llm.ToolDef {
 		if base != nil && !base(name) {
 			return false
 		}
-		if tc.HideTools != nil && tc.HideTools[name] {
+		if tc != nil && tc.HideTools != nil && tc.HideTools[name] {
 			return false
 		}
-		if readOnlySet != nil {
-			return readOnlySet[name]
+		if readOnlySet != nil && !readOnlySet[name] {
+			return false
+		}
+		if skillAllow != nil && !skillAllow[name] {
+			return false
 		}
 		return true
 	})
+}
+
+// ListModelUsage 返回按模型聚合的持久化 token 用量（sessionID 为空时返回全局统计）。
+func (a *Agent) ListModelUsage(sessionID string) ([]store.ModelUsageRow, error) {
+	if a.history == nil || a.history.st == nil {
+		return nil, nil
+	}
+	return a.history.st.ListModelUsage(sessionID)
 }
 
 func (a *Agent) mediaAdapterSnapshot() MediaAdapter {

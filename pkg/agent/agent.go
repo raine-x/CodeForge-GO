@@ -15,6 +15,7 @@ import (
 	"codeforge/pkg/llm"
 	"codeforge/pkg/logx"
 	"codeforge/pkg/plugins"
+	"codeforge/pkg/skills"
 	"codeforge/pkg/store"
 	"codeforge/pkg/tools"
 )
@@ -187,6 +188,7 @@ type Agent struct {
 	modelPool    *llm.ModelPool    // 进程级模型热池（按 modelID 独立缓存 Provider），见 rtMu
 	mediaAdapter MediaAdapter      // 跨模型切换时的可选媒体转译回调，见 rtMu
 	pluginReg    *plugins.Registry // 内置插件内核 v2 注册表（含 Prompt/TurnHook/ToolHook），见 rtMu
+	skillEngine  *skills.Engine    // 四层技能引擎 v2，见 rtMu
 
 	// 子智能体运行策略（并发上限 / 能力限制），设置页可热更新；
 	// nil 表示使用 DefaultSubagentPolicy()。用锁保护是因为它会在
@@ -1149,7 +1151,23 @@ func (a *Agent) runLoopWithLimit(ctx context.Context, sess *Session, emit Emitte
 			return err
 		}
 		a.injectSteers(sess, emit, persist)
-		rm, err := a.resolveModelFor(ctx, sess)
+		stepCtx := ctx
+		var matchedForStep []Skill
+		if persist {
+			matchedForStep = a.matchedSkills(sess.LastUserInput())
+			// 技能声明了 model_hint 且未显式覆盖单轮模型时，若模型池存在该模型则软切换（不存在则安全回退）。
+			if ModelOverrideFromCtx(ctx) == "" && a.ModelPool() != nil {
+				for _, sk := range matchedForStep {
+					if sk.ModelHint != "" {
+						if _, herr := a.ModelPool().Get(sk.ModelHint); herr == nil {
+							stepCtx = WithModelOverride(ctx, sk.ModelHint)
+							break
+						}
+					}
+				}
+			}
+		}
+		rm, err := a.resolveModelFor(stepCtx, sess)
 		if err != nil {
 			a.save(sess, persist, emit)
 			return fmt.Errorf("解析模型失败: %w", err)
@@ -1171,7 +1189,7 @@ func (a *Agent) runLoopWithLimit(ctx context.Context, sess *Session, emit Emitte
 				return berr
 			}
 		}
-		definitions := a.definitionsForTurn(turnCtx)
+		definitions := a.definitionsForTurnWithSkills(turnCtx, matchedForStep)
 		overhead := requestOverhead(bundle.Combined(), definitions)
 
 		var stream <-chan llm.StreamEvent

@@ -997,28 +997,3 @@ func (s *Server) reloadPlugin(name string) (warning string) {
 	}
 	return ""
 }
-
-// handleSkills 技能列表（只读；技能以 SKILL.md 文件为准，直接编辑文件管理）。
-func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	skills := s.agent.ListSkills()
-	out := make([]map[string]any, 0, len(skills))
-	for _, sk := range skills {
-		display := sk.DisplayName
-		if display == "" {
-			display = sk.Name // 未配置显示名时回退技能 slug
-		}
-		out = append(out, map[string]any{
-			"name":         sk.Name,
-			"display_name": display,
-			"description":  sk.Description,
-			"triggers":     sk.Triggers,
-			"enabled":      sk.Enabled,
-			"path":         sk.Path,
-		})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": out})
-}
