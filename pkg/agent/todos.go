@@ -60,6 +60,10 @@ func (a *Agent) systemPromptFor(sess *Session) string {
 	if sess == nil {
 		return base
 	}
+	// 漏洞挖掘/逆向分析的会话态推进：关闭词关、触发词开（插件开关开着才开）。
+	// 放在提示词组装的唯一入口而不是六处输入落点；本函数被运行循环与上下文
+	// 预估（context.go）各调一次，同一输入下幂等。
+	a.updateEngagements(sess, lastInput)
 	var extras []string
 	if sec := a.TodoSection(sess.ID); sec != "" {
 		extras = append(extras, sec)
@@ -69,10 +73,12 @@ func (a *Agent) systemPromptFor(sess *Session) string {
 	if sec := a.goalPluginSection(lastInput, sess); sec != "" {
 		extras = append(extras, sec)
 	}
-	if sec := a.triggeredPluginSection(BuiltinVulnerabilityResearch, lastInput); sec != "" {
+	// 漏洞挖掘/逆向分析：带会话态的注入 —— 触发轮全量指南、进行中每轮精简版、
+	// 关闭词命中的轮次不注入。会话态已在上面的 updateEngagements 推进过，这里只读。
+	if sec := a.engagedPluginSection(BuiltinVulnerabilityResearch, lastInput, sess); sec != "" {
 		extras = append(extras, sec)
 	}
-	if sec := a.triggeredPluginSection(BuiltinReverseAnalysis, lastInput); sec != "" {
+	if sec := a.engagedPluginSection(BuiltinReverseAnalysis, lastInput, sess); sec != "" {
 		extras = append(extras, sec)
 	}
 	if hint := sess.ContinueHint(); hint != "" {

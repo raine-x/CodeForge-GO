@@ -65,6 +65,12 @@ type Session struct {
 	// 免得出现「两处状态各有一把锁」的错觉（那种结构迟早会漏掉一把）。
 	goal *GoalState
 
+	// engaged 记录漏洞挖掘/逆向分析插件的「进行中」会话态（nil = 没开过）。
+	// 与 goal 同理按会话隔离；进程内存态不持久化 —— 重启即重置，代价只是
+	// 用户重新输入一次触发词，而落盘错了反而会让指南在无关会话里常驻。
+	// 推进逻辑在 Agent.updateEngagements（触发词开、关闭词关）。
+	engaged map[string]bool
+
 	// saveWarned 记录「持久化失败已告知用户」：DB 故障期间每步都会失败，
 	// 只在第一次推 info 提示，避免刷屏（见 Agent.save）。
 	saveWarned bool
@@ -155,6 +161,27 @@ func (s *Session) LastUserInput() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.lastUserInput
+}
+
+// SetEngaged 开/关某内置插件的会话级「进行中」状态（on=false 即移除）。
+func (s *Session) SetEngaged(pluginID string, on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !on {
+		delete(s.engaged, pluginID) // nil map 上 delete 是安全空操作
+		return
+	}
+	if s.engaged == nil {
+		s.engaged = map[string]bool{}
+	}
+	s.engaged[pluginID] = true
+}
+
+// Engaged 报告某内置插件在本会话是否处于进行中。
+func (s *Session) Engaged(pluginID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.engaged[pluginID]
 }
 
 // SetContinueHint 设置「接着上一轮继续跑」的一次性系统提示尾巴（空串 = 清除）。

@@ -85,6 +85,10 @@ func TestSecurityPluginsAreExplicitAndScoped(t *testing.T) {
 		{"请做 @vuln_hunt", "漏洞挖掘"},
 		{"请做 @security_audit", "漏洞挖掘"},
 		{"进行 @漏洞挖掘", "漏洞挖掘"},
+		// 壳侧 @ 面板插入的是插件 id 形态（老壳不认识 triggers 字段时仍插它），
+		// 必须能命中 —— 历史上这里断过：壳插 @vulnerability_research，
+		// 内核只认 @vuln_hunt，选了等于没选。
+		{"请做 @vulnerability_research", "漏洞挖掘"},
 		{"开始 @reverse_analysis", "逆向分析"},
 		{"进行 @逆向分析", "逆向分析"},
 	} {
@@ -105,5 +109,77 @@ func TestSecurityPluginsAreExplicitAndScoped(t *testing.T) {
 	a.SetVulnerabilityResearchEnabled(false)
 	if a.triggeredPluginSection(BuiltinVulnerabilityResearch, "@vuln_hunt") != "" {
 		t.Fatal("关闭漏洞挖掘插件后不应注入")
+	}
+}
+
+// 漏洞挖掘/逆向分析的会话态（engaged）：触发轮全量指南、之后每轮精简版、
+// 关闭词结束、关闭后可再次触发、插件开关关闭时触发词开不了会话态。
+// 修复「@漏洞挖掘 第二轮说继续，注入就消失」的多轮断裂（2026-11-08）。
+func TestSecurityEngagementPersistsAcrossTurns(t *testing.T) {
+	a := &Agent{}
+	a.SetVulnerabilityResearchEnabled(true)
+	a.SetReverseAnalysisEnabled(true)
+	sess := &Session{}
+
+	// 第 1 轮：触发词开启会话态，注入全量指南
+	a.updateEngagements(sess, "请做 @vuln_hunt 目标是本地测试环境")
+	if !sess.Engaged(BuiltinVulnerabilityResearch.ID) {
+		t.Fatal("触发词应开启会话态")
+	}
+	full := a.engagedPluginSection(BuiltinVulnerabilityResearch, "请做 @vuln_hunt 目标是本地测试环境", sess)
+	for _, want := range []string{"漏洞挖掘", "授权范围", "证据", "禁止"} {
+		if !strings.Contains(full, want) {
+			t.Errorf("触发轮全量注入缺少 %q：%q", want, full)
+		}
+	}
+
+	// 第 2 轮：说「继续」，无触发词 —— 仍注入精简版（多轮不断）
+	a.updateEngagements(sess, "继续")
+	if !sess.Engaged(BuiltinVulnerabilityResearch.ID) {
+		t.Fatal("无触发词的后续轮不应关闭会话态")
+	}
+	cont := a.engagedPluginSection(BuiltinVulnerabilityResearch, "继续", sess)
+	if !strings.Contains(cont, "漏洞挖掘") || !strings.Contains(cont, "进行中") {
+		t.Errorf("进行中的轮次应注入精简版：%q", cont)
+	}
+	if strings.Contains(cont, "资产清单") {
+		t.Errorf("精简版不应携带全量 Instructions：%q", cont)
+	}
+
+	// 未开启的插件不受影响：逆向分析没触发过，不注入
+	if sec := a.engagedPluginSection(BuiltinReverseAnalysis, "继续", sess); sec != "" {
+		t.Errorf("未触发的插件不应注入：%q", sec)
+	}
+
+	// 关闭词：结束会话态，当轮不注入
+	a.updateEngagements(sess, "@结束审计 输出报告")
+	if sess.Engaged(BuiltinVulnerabilityResearch.ID) {
+		t.Fatal("关闭词应结束会话态")
+	}
+	if sec := a.engagedPluginSection(BuiltinVulnerabilityResearch, "@结束审计 输出报告", sess); sec != "" {
+		t.Errorf("关闭轮不应注入：%q", sec)
+	}
+
+	// 关闭后可再次触发（重新开启）
+	a.updateEngagements(sess, "再来一轮 @漏洞挖掘")
+	if !sess.Engaged(BuiltinVulnerabilityResearch.ID) {
+		t.Fatal("关闭后再次命中触发词应重新开启")
+	}
+
+	// 插件开关关闭时：触发词开不了会话态，也不注入
+	a.SetVulnerabilityResearchEnabled(false)
+	a.updateEngagements(sess, "@vuln_hunt")
+	if sec := a.engagedPluginSection(BuiltinVulnerabilityResearch, "@vuln_hunt", sess); sec != "" {
+		t.Errorf("插件关闭后不应注入：%q", sec)
+	}
+	a.SetVulnerabilityResearchEnabled(true)
+	if !a.builtinOnSnapshot()[BuiltinVulnerabilityResearch.ID] {
+		t.Fatal("重新开启后开关应为真")
+	}
+
+	// 触发词与关闭词同时出现：关闭优先
+	a.updateEngagements(sess, "@漏洞挖掘 @结束审计")
+	if sess.Engaged(BuiltinVulnerabilityResearch.ID) {
+		t.Fatal("关闭词与触发词同时命中时应以关闭为准")
 	}
 }

@@ -94,6 +94,10 @@ func (s *Server) handleBuiltinPlugins(w http.ResponseWriter, r *http.Request) {
 				"purpose":     p.Purpose,
 				"when_to_use": p.WhenToUse,
 				"enabled":     s.builtinEnabled(p.ID),
+				// 触发词随列表下发（无触发词的常驻插件为 null）：前端 @ 面板
+				// 插入真实 token，而不是拼 id —— 早先壳侧插 @vulnerability_research，
+				// 内核只认 @vuln_hunt，选了等于没选。
+				"triggers": p.Triggers,
 			}
 			// 插件可以带一个数值设置项（如目标模式的自循环轮数）。
 			// 描述符而不是硬编码：以后再加带数值项的插件，前端一行都不用改。

@@ -21,6 +21,15 @@ type BuiltinPlugin struct {
 	Purpose      string // 用途（一句话）
 	WhenToUse    string // 调用时机（何时该用 / 何时不该用）
 	Instructions string // 使用说明（注入给模型的操作步骤）
+	// Triggers 是 @ 触发词，与插件定义同源（数据驱动）。
+	// 历史上这些词硬编码在 pluginTriggered 的 switch 里，与壳侧 @ 面板插入的
+	// id 脱节 —— 壳选「漏洞挖掘」插入 @vulnerability_research，内核只认
+	// @vuln_hunt，注入永远不会发生。除原生触发词外必须带上 id 形态
+	//（老壳不认识 triggers 字段时仍插 id）。空 = 无触发词（常驻注入的插件）。
+	Triggers []string
+	// CloseTriggers 是关闭词：结束该插件的会话级「进行中」状态（仅带
+	// engagement 会话态的插件使用，见 updateEngagements）。
+	CloseTriggers []string
 }
 
 // BuiltinSkillCreator 是「Skill Creator」插件：让 AI 沉淀可复用技能。
@@ -100,6 +109,9 @@ var BuiltinVulnerabilityResearch = BuiltinPlugin{
 		"优先使用无害载荷和隔离账户；需要可能影响可用性的验证时先说明影响并取得确认。" +
 		"每个发现都记录入口、前置条件、请求与响应证据、影响、复现步骤、修复建议和复测结果；" +
 		"区分事实、推断和未验证项，不能把扫描器告警直接当成漏洞结论。",
+	Triggers: []string{"@vuln_hunt", "@security_audit", "@漏洞挖掘", "@vulnerability_research"},
+	// 关闭词带 @ 结束审计 / @ 结束漏洞挖掘 两种说法，降低记忆负担。
+	CloseTriggers: []string{"@结束审计", "@结束漏洞挖掘"},
 }
 
 var BuiltinReverseAnalysis = BuiltinPlugin{
@@ -114,6 +126,8 @@ var BuiltinReverseAnalysis = BuiltinPlugin{
 		"禁止持久化、横向移动、凭据窃取、数据外传、破坏宿主机或为绕过防护而提供可直接滥用的部署步骤；" +
 		"必要的本地调试与脱壳应限于用户控制的样本和环境。结论必须关联函数、输入、状态、输出等证据，" +
 		"明确标注置信度，不把反编译伪代码当作事实。报告包含样本标识、方法、关键路径、行为、局限和下一步。",
+	Triggers:      []string{"@reverse_analysis", "@逆向分析"},
+	CloseTriggers: []string{"@结束分析", "@结束逆向分析"},
 }
 
 // builtinPlugins 列出全部内置插件定义（新增内置插件时在此追加）。
@@ -236,7 +250,7 @@ func (a *Agent) goalPluginSection(lastInput string, sess *Session) string {
 // triggeredPluginSection 只在用户明确使用对应触发词时注入，避免高风险
 // 操作指南常驻到普通对话；插件开关关闭时即使输入带触发词也不生效。
 func (a *Agent) triggeredPluginSection(p BuiltinPlugin, lastInput string) string {
-	if !a.builtinOnSnapshot()[p.ID] || !pluginTriggered(p.ID, lastInput) {
+	if !a.builtinOnSnapshot()[p.ID] || !pluginTriggered(p, lastInput) {
 		return ""
 	}
 	return fmt.Sprintf(
@@ -245,15 +259,74 @@ func (a *Agent) triggeredPluginSection(p BuiltinPlugin, lastInput string) string
 		p.Name, p.Purpose, p.WhenToUse, p.Instructions)
 }
 
-func pluginTriggered(id, input string) bool {
-	lower := strings.ToLower(input)
-	var tokens []string
-	switch id {
-	case BuiltinVulnerabilityResearch.ID:
-		tokens = []string{"@vuln_hunt", "@security_audit", "@漏洞挖掘"}
-	case BuiltinReverseAnalysis.ID:
-		tokens = []string{"@reverse_analysis", "@逆向分析"}
+// updateEngagements 在用户输入落定时推进漏洞挖掘/逆向分析的会话态：
+// 命中关闭词 → 结束；命中触发词（且插件开关开着）→ 开启。
+//
+// 挂靠点选在 systemPromptFor 开头（每轮提示词组装的唯一入口，见 todos.go），
+// 而不是散在六处 SetLastUserInput 调用点；systemPromptFor 同时被运行循环与
+// 上下文预估（context.go）调用，同一输入下两次求值是幂等的（开→开、关→关）。
+func (a *Agent) updateEngagements(sess *Session, input string) {
+	if sess == nil {
+		return
 	}
+	for _, p := range []BuiltinPlugin{BuiltinVulnerabilityResearch, BuiltinReverseAnalysis} {
+		if pluginCloseTriggered(p, input) {
+			sess.SetEngaged(p.ID, false)
+			continue
+		}
+		if pluginTriggered(p, input) && a.builtinOnSnapshot()[p.ID] {
+			sess.SetEngaged(p.ID, true)
+		}
+	}
+}
+
+// engagedPluginSection 生成漏洞挖掘/逆向分析本轮的注入段（空串 = 本轮不注入）。
+//
+// 三种形态：
+//   - 触发轮：全量指南（triggeredPluginSection），沿用原格式；
+//   - 进行中的后续轮：精简版 —— 只有纪律要点与关闭方式。否则「@漏洞挖掘」
+//     第二轮说「继续」指南就消失，而安全测试恰恰是多轮长流程，指南消失的
+//     时机正是最需要纪律的时候；
+//   - 关闭词命中的轮次：不注入（会话态已在 updateEngagements 里关掉）。
+//
+// 精简版刻意不带 Instructions 全文，控制 token 预算；也不含工具 ID
+// （P0.5 防泄露纪律，见 builtin_plugins_test.go 的断言）。
+func (a *Agent) engagedPluginSection(p BuiltinPlugin, lastInput string, sess *Session) string {
+	if pluginCloseTriggered(p, lastInput) {
+		return ""
+	}
+	if sec := a.triggeredPluginSection(p, lastInput); sec != "" {
+		return sec
+	}
+	if sess == nil || !sess.Engaged(p.ID) || !a.builtinOnSnapshot()[p.ID] {
+		return ""
+	}
+	closeHint := ""
+	if len(p.CloseTriggers) > 0 {
+		closeHint = fmt.Sprintf(
+			"- 结束方式：用户输入「%s」即结束本流程；结束前把未验证的发现如实标注为未验证。\n",
+			p.CloseTriggers[0])
+	}
+	return fmt.Sprintf(
+		"## 内置插件：%s（进行中）\n"+
+			"- 纪律不变：先确认授权范围与禁止动作；每个发现记录入口、前置条件、证据与复现步骤；"+
+			"区分事实、推断和未验证项。\n%s",
+		p.Name, closeHint)
+}
+
+// pluginTriggered 报告输入是否命中插件触发词。数据驱动：读 BuiltinPlugin.Triggers，
+// 新增触发词改定义即可，不再有按 id 的硬编码表。
+func pluginTriggered(p BuiltinPlugin, input string) bool {
+	return containsToken(p.Triggers, input)
+}
+
+// pluginCloseTriggered 报告输入是否命中插件的关闭词（结束「进行中」状态）。
+func pluginCloseTriggered(p BuiltinPlugin, input string) bool {
+	return containsToken(p.CloseTriggers, input)
+}
+
+func containsToken(tokens []string, input string) bool {
+	lower := strings.ToLower(input)
 	for _, token := range tokens {
 		if strings.Contains(lower, strings.ToLower(token)) {
 			return true
