@@ -24,6 +24,7 @@ import (
 	"codeforge/pkg/llm"
 	"codeforge/pkg/logx"
 	"codeforge/pkg/platform"
+	bplugins "codeforge/pkg/plugins"
 	"codeforge/pkg/security"
 	"codeforge/pkg/server"
 	"codeforge/pkg/store"
@@ -412,75 +413,62 @@ func startCmd(configDir, workDir string, noOpen bool, resumeArg string) int {
 	// 注意：隐藏只影响可见面，不代表禁止执行 —— 执行放行由 Executor/Policy 判定。
 	ag.SetExposure(hiddenToolsExposure(cfg.Agent.HiddenTools))
 
-	// 内置插件：Skill Creator（配置 builtin_plugins.skill_creator，缺省开）
-	if cfg.BuiltinPlugins.SkillCreatorEnabled() {
-		builtin.RegisterSkillCreator(registry, fsys)
-		ag.SetSkillCreatorEnabled(true)
-		logx.Infof("内置插件已启用：Skill Creator（config: builtin_plugins.skill_creator=false 可关闭）")
-	}
-
-	// 内置插件：Multi-Agent（并发与能力限制见 config.subagents）
-	//
-	// 策略有三个落点，每次设置变更都要一起同步，否则会出现「界面显示 2、
-	// 实际放行 5」这种不一致：
-	//   1) Agent —— 子智能体工具白名单与任务提示词（newSubagent / subagentPrompt）
-	//   2) 调度器校验 —— 一次委派的数量上限（读 Agent 的策略，无需单独同步）
-	//   3) 委派工具 —— Description 与 InputSchema 里的 maxItems
+	// 内置插件内核 v2：单点注册、统一启停/设置与生命周期钩子（零散胶水已收口至 pkg/plugins）。
 	subagentRunner := agent.NewSubagentRunner(ag)
-	var subagentTool *builtin.SubagentsTool
-
+	subagentTool := builtin.NewSubagentsTool(subagentRunner)
 	applySubagentPolicy := func() {
 		policy := agent.NewSubagentPolicy(*cfg)
 		ag.SetSubagentPolicy(policy)
-		if subagentTool != nil {
-			subagentTool.SetMaxConcurrent(policy.MaxConcurrent)
-		}
+		subagentTool.SetMaxConcurrent(policy.MaxConcurrent)
 	}
-	applySubagentPolicy() // 主智能体侧先行生效（工具尚未注册时只影响后续创建的子智能体）
+	applySubagentPolicy()
 
-	if cfg.BuiltinPlugins.MultiAgentEnabled() {
-		subagentTool = builtin.RegisterSubagents(registry, subagentRunner)
-		applySubagentPolicy() // 把并发上限同步进工具描述与 schema
-		ag.SetMultiAgentEnabled(true)
-		logx.Infof("内置插件已启用：Multi-Agent（并发上限 %d，能力：写=%v 删=%v 记忆=%v；config: builtin_plugins.multi_agent=false 可关闭）",
-			cfg.SubagentMaxConcurrent(), cfg.SubagentAllowWrite(), cfg.SubagentAllowDelete(), cfg.SubagentAllowMemory())
-	}
-
-	// 内置插件：Plan 计划模式（纯 System Prompt 注入，无需注册工具）
-	if cfg.BuiltinPlugins.PlanEnabled() {
-		ag.SetPlanEnabled(true)
-		logx.Infof("内置插件已启用：Plan 计划模式（输入 @plan 出计划书；config: builtin_plugins.plan=false 可关闭）")
-	}
-
-	// 内置插件：目标模式（@goal_mode 触发，自主验证目标是否达成）。
-	//
-	// 审查者与工具必须一起注册：工具执行时要能从 ctx 取到账本（服务端装配），
-	// 缺任一方都会得到「内部错误」而不是可用功能。
 	goalVerifier := agent.NewGoalVerifier(ag)
-	var goalTool *builtin.GoalVerifyTool
-	applyGoalRounds := func() {
-		if goalTool != nil {
-			goalTool.SetMaxRounds(cfg.BuiltinPlugins.GoalModeRounds())
+	goalTool := builtin.NewGoalVerifyTool(goalVerifier)
+
+	pluginReg := bplugins.NewRegistry(bplugins.Runtime{
+		Tools: registry,
+		State: st,
+	})
+	for _, p := range []bplugins.Plugin{
+		bplugins.NewSkillCreatorPlugin(func() tools.Tool { return builtin.NewSkillCreatorTool(fsys) }),
+		bplugins.NewMultiAgentPlugin(func() tools.Tool { return subagentTool }, func(on bool) {
+			if on {
+				applySubagentPolicy()
+			}
+		}),
+		bplugins.NewPlanPlugin(),
+		bplugins.NewGoalModePlugin(
+			func(rounds int) tools.Tool {
+				goalTool.SetMaxRounds(rounds)
+				return goalTool
+			},
+			func(rounds int) { goalTool.SetMaxRounds(rounds) },
+		),
+		bplugins.NewVulnerabilityResearchPlugin(),
+		bplugins.NewReverseAnalysisPlugin(),
+	} {
+		if err := pluginReg.Register(p); err != nil {
+			logx.Fatalf("注册内置插件失败: %v", err)
 		}
 	}
-	if cfg.BuiltinPlugins.GoalModeEnabled() {
-		goalTool = builtin.RegisterGoalVerify(registry, goalVerifier)
-		applyGoalRounds()
-		ag.SetGoalModeEnabled(true)
-		logx.Infof("内置插件：目标模式已启用（@goal_mode 触发，自循环最多 %d 轮；关闭：config: builtin_plugins.goal_mode=false）",
-			cfg.BuiltinPlugins.GoalModeRounds())
+	// 按持久化配置恢复全部内置插件开关与动态设置。
+	for _, sp := range pluginReg.List() {
+		id := sp.Manifest.ID
+		if saved := cfg.BuiltinPlugins.PluginSettings(id); len(saved) > 0 {
+			if _, err := pluginReg.UpdateSettings(id, saved); err != nil {
+				logx.Warnf("恢复内置插件 %s 设置失败（沿用默认）: %v", id, err)
+			}
+		}
+		on := cfg.BuiltinPlugins.PluginEnabled(id, sp.Manifest.DefaultEnabled)
+		if err := pluginReg.SetEnabled(id, on); err != nil {
+			logx.Warnf("恢复内置插件 %s 开关失败: %v", id, err)
+		} else if on {
+			logx.Infof("内置插件已启用：%s（id=%s）", sp.Manifest.Name, id)
+		}
 	}
-
-	// 内置插件：漏洞挖掘（纯 System Prompt 注入，@vuln_hunt / @security_audit 触发）
-	if cfg.BuiltinPlugins.VulnerabilityResearchEnabled() {
-		ag.SetVulnerabilityResearchEnabled(true)
-		logx.Infof("内置插件已启用：漏洞挖掘（@vuln_hunt / @security_audit；config: builtin_plugins.vulnerability_research=false 可关闭）")
-	}
-	// 内置插件：逆向分析（纯 System Prompt 注入，@reverse_analysis 触发）
-	if cfg.BuiltinPlugins.ReverseAnalysisEnabled() {
-		ag.SetReverseAnalysisEnabled(true)
-		logx.Infof("内置插件已启用：逆向分析（@reverse_analysis；config: builtin_plugins.reverse_analysis=false 可关闭）")
-	}
+	ag.SetPluginRegistry(pluginReg)
+	executor.AddHook(pluginReg.ToolHook())
 
 	// 归档自动清理：启动即清一次 + 每天定时（归档满 10 天即删）
 	purgeArchived := func() {
@@ -503,58 +491,7 @@ func startCmd(configDir, workDir string, noOpen bool, resumeArg string) int {
 	srv := server.New(cfg, ag, executor, registry, fsys)
 	srv.SetPluginManager(manager)             // 供 /api/plugins 添加/启停后热加载
 	srv.SetSubagentApply(applySubagentPolicy) // 设置 → 子智能体：并发/能力变更即时生效
-	srv.SetBuiltinPluginApply(func(id string, on bool) {
-		// 内置插件开关的运行时应用：注册/注销工具 + 同步提示词注入
-		if id == agent.BuiltinSkillCreator.ID {
-			if on {
-				if _, ok := registry.Get("create_skill"); !ok {
-					builtin.RegisterSkillCreator(registry, fsys)
-				}
-			} else {
-				registry.Unregister("create_skill")
-			}
-			ag.SetSkillCreatorEnabled(on)
-		}
-		if id == agent.BuiltinMultiAgent.ID {
-			if on {
-				if _, ok := registry.Get("delegate_subagents"); !ok {
-					subagentTool = builtin.RegisterSubagents(registry, subagentRunner)
-					applySubagentPolicy() // 重新注册的工具要带上当前并发上限
-				}
-			} else {
-				registry.Unregister("delegate_subagents")
-				subagentTool = nil
-			}
-			ag.SetMultiAgentEnabled(on)
-		}
-		if id == agent.BuiltinPlan.ID {
-			// Plan 计划模式无专属工具：只同步 System Prompt 注入开关
-			ag.SetPlanEnabled(on)
-		}
-		if id == agent.BuiltinGoalMode.ID {
-			// 目标模式：注册/注销 goal_verify 工具 + 同步提示词开关。
-			// ⚠️ 工具与审查者是一对：工具执行时要能从 ctx 取到账本，
-			// 两者必须同进同出，否则会出现「开关显示开着、调用却报内部错误」。
-			if on {
-				if _, ok := registry.Get("goal_verify"); !ok {
-					goalTool = builtin.RegisterGoalVerify(registry, goalVerifier)
-					applyGoalRounds() // 注册时就得把轮数同步进 schema/描述
-				}
-			} else {
-				registry.Unregister("goal_verify")
-				goalTool = nil
-			}
-			ag.SetGoalModeEnabled(on)
-		}
-		if id == agent.BuiltinVulnerabilityResearch.ID {
-			// 漏洞挖掘插件没有专属工具，只同步按触发词生效的提示词开关。
-			ag.SetVulnerabilityResearchEnabled(on)
-		}
-		if id == agent.BuiltinReverseAnalysis.ID {
-			// 逆向分析插件没有专属工具，只同步按触发词生效的提示词开关。
-			ag.SetReverseAnalysisEnabled(on)
-		}
-	})
+	srv.SetBuiltinPluginRegistry(pluginReg)   // 设置 → 内置插件：由内核 v2 注册表统一驱动
 	if err := srv.Start(); err != nil {
 		logx.Fatalf("%v", err)
 	}

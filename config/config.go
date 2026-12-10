@@ -194,8 +194,15 @@ type AppearanceConf struct {
 	BackgroundBrightness int `yaml:"background_brightness"`
 }
 
-// BuiltinPluginsConfig 是内置插件（进程内实现、可开关的增强能力）的开关集。
+// BuiltinPluginEntry 是任意内置插件的通用持久化条目（支持任意后续插件，无需改结构体）。
+type BuiltinPluginEntry struct {
+	Enabled  *bool          `yaml:"enabled,omitempty"`
+	Settings map[string]any `yaml:"settings,omitempty"`
+}
+
+// BuiltinPluginsConfig 是内置插件（进程内实现、可开关的增强能力）的开关与设置集。
 // 指针字段：缺省（未配置）= 开启，写 false 才关闭。
+// Entries 为插件内核 v2 的通用映射，兼容旧 6 个强类型字段并支持任意新插件无改动持久化。
 type BuiltinPluginsConfig struct {
 	// SkillCreator：让 AI 在对话中动态创建/迭代工作区技能（SKILL.md）。
 	SkillCreator *bool `yaml:"skill_creator"`
@@ -210,12 +217,9 @@ type BuiltinPluginsConfig struct {
 	// ReverseAnalysis：本地样本逆向分析（@reverse_analysis 触发）。
 	ReverseAnalysis *bool `yaml:"reverse_analysis"`
 	// GoalModeMaxRounds：目标模式的自循环轮数上限（一次任务内最多验几次）。
-	//
-	// 为什么是轮数而不是时长：轮数是**语义**上限 —— 「验 5 次都不过就停下来问人」
-	// 这句话对用户是可预期的，而「最多跑 N 分钟」在模型快慢不同的机器上完全不可预期。
-	// 单轮耗时由审查者自己的步数预算与工具超时兜底（见 tools.TimeoutPolicy），
-	// 不在这里限制。
 	GoalModeMaxRounds int `yaml:"goal_mode_max_rounds"`
+	// Entries 存储按插件 ID 索引的通用启停与动态设置。
+	Entries map[string]BuiltinPluginEntry `yaml:"entries,omitempty"`
 }
 
 // NotifyConfig 是「任务完成」系统通知（Windows Toast / Linux notify-send）的开关与节流。
@@ -285,6 +289,105 @@ func (c BuiltinPluginsConfig) GoalModeRounds() int {
 		return GoalModeMaxRoundsCap
 	}
 	return n
+}
+
+// PluginEnabled 按插件 ID 返回启用状态（通用 Entries 优先，回退旧强类型字段，最后回退 defaultOn）。
+func (c BuiltinPluginsConfig) PluginEnabled(id string, defaultOn bool) bool {
+	if c.Entries != nil {
+		if e, ok := c.Entries[id]; ok && e.Enabled != nil {
+			return *e.Enabled
+		}
+	}
+	switch id {
+	case "skill_creator":
+		if c.SkillCreator != nil {
+			return *c.SkillCreator
+		}
+	case "multi_agent":
+		if c.MultiAgent != nil {
+			return *c.MultiAgent
+		}
+	case "plan":
+		if c.Plan != nil {
+			return *c.Plan
+		}
+	case "goal_mode":
+		if c.GoalMode != nil {
+			return *c.GoalMode
+		}
+	case "vulnerability_research":
+		if c.VulnerabilityResearch != nil {
+			return *c.VulnerabilityResearch
+		}
+	case "reverse_analysis":
+		if c.ReverseAnalysis != nil {
+			return *c.ReverseAnalysis
+		}
+	}
+	return defaultOn
+}
+
+// PluginSettings 返回某插件已落盘的设置项（兼容 legacy GoalModeMaxRounds）。
+func (c BuiltinPluginsConfig) PluginSettings(id string) map[string]any {
+	out := map[string]any{}
+	if id == "goal_mode" && c.GoalModeMaxRounds > 0 {
+		out["max_rounds"] = c.GoalModeRounds()
+	}
+	if c.Entries != nil {
+		if e, ok := c.Entries[id]; ok {
+			for k, v := range e.Settings {
+				out[k] = v
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// SetPluginEntry 写入通用内置插件配置并同步旧 6 个强类型字段，保证新老读取方零分叉。
+func (c *BuiltinPluginsConfig) SetPluginEntry(id string, enabled *bool, settings map[string]any) {
+	if c.Entries == nil {
+		c.Entries = map[string]BuiltinPluginEntry{}
+	}
+	cur := c.Entries[id]
+	if enabled != nil {
+		v := *enabled
+		cur.Enabled = &v
+		switch id {
+		case "skill_creator":
+			c.SkillCreator = &v
+		case "multi_agent":
+			c.MultiAgent = &v
+		case "plan":
+			c.Plan = &v
+		case "goal_mode":
+			c.GoalMode = &v
+		case "vulnerability_research":
+			c.VulnerabilityResearch = &v
+		case "reverse_analysis":
+			c.ReverseAnalysis = &v
+		}
+	}
+	if settings != nil {
+		copied := make(map[string]any, len(settings))
+		for k, v := range settings {
+			copied[k] = v
+		}
+		cur.Settings = copied
+		if id == "goal_mode" {
+			if raw, ok := settings["max_rounds"]; ok {
+				switch n := raw.(type) {
+				case int:
+					c.GoalModeMaxRounds = n
+				case float64:
+					c.GoalModeMaxRounds = int(n)
+				}
+			}
+		}
+	}
+	c.Entries[id] = cur
 }
 
 // 目标模式轮数上下界。

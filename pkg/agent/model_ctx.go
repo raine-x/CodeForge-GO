@@ -7,6 +7,8 @@ import (
 
 	"codeforge/config"
 	"codeforge/pkg/llm"
+	"codeforge/pkg/plugins"
+	"codeforge/pkg/tools"
 )
 
 type modelOverrideKey struct{}
@@ -68,6 +70,54 @@ func (a *Agent) SetMediaAdapter(fn MediaAdapter) {
 	a.rtMu.Lock()
 	a.mediaAdapter = fn
 	a.rtMu.Unlock()
+}
+
+// SetPluginRegistry 注入内置插件内核 v2 注册表。
+func (a *Agent) SetPluginRegistry(reg *plugins.Registry) {
+	a.rtMu.Lock()
+	a.pluginReg = reg
+	a.rtMu.Unlock()
+}
+
+// PluginRegistry 返回当前绑定的内置插件内核注册表（未注入时为 nil）。
+func (a *Agent) PluginRegistry() *plugins.Registry {
+	return a.pluginRegistrySnapshot()
+}
+
+func (a *Agent) pluginRegistrySnapshot() *plugins.Registry {
+	a.rtMu.RLock()
+	defer a.rtMu.RUnlock()
+	return a.pluginReg
+}
+
+// definitionsForTurn 结合静态 Exposure 与本步 BeforeModel 插件约束（只读硬锁 / 动态隐藏）生成下发工具表。
+func (a *Agent) definitionsForTurn(tc *plugins.TurnContext) []llm.ToolDef {
+	base := a.exposureFn()
+	if tc == nil || (!tc.ReadOnlyOnly && len(tc.HideTools) == 0) {
+		return a.registry.DefinitionsFor(base)
+	}
+	var readOnlySet map[string]bool
+	if tc.ReadOnlyOnly {
+		// 在 DefinitionsFor 持锁之前预计算只读工具集，避免回调内重入 Registry.mu 死锁。
+		readOnlySet = make(map[string]bool)
+		for _, t := range a.registry.List() {
+			if a.executor.EffectiveSideEffect(t.Name(), nil) == tools.SideEffectNone {
+				readOnlySet[t.Name()] = true
+			}
+		}
+	}
+	return a.registry.DefinitionsFor(func(name string) bool {
+		if base != nil && !base(name) {
+			return false
+		}
+		if tc.HideTools != nil && tc.HideTools[name] {
+			return false
+		}
+		if readOnlySet != nil {
+			return readOnlySet[name]
+		}
+		return true
+	})
 }
 
 func (a *Agent) mediaAdapterSnapshot() MediaAdapter {

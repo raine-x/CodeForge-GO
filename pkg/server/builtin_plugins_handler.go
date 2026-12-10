@@ -88,9 +88,14 @@ func (s *Server) builtinSetting(id string) *builtinSettingDesc {
 	}
 }
 
-// handleBuiltinPlugins 内置插件列表 / 开关（设置 → 插件）。
-// PATCH 立即生效：注册/注销工具 + 同步 System Prompt 注入；配置落盘重启后保持。
+// handleBuiltinPlugins 内置插件列表 / 开关 / 动态设置（设置 → 插件）。
+// 绑定了内核 v2 注册表（s.builtinPlugins）时全自动元数据驱动，无需按 ID 硬编码分支；
+// 未绑定时自动回落兼容旧路径。
 func (s *Server) handleBuiltinPlugins(w http.ResponseWriter, r *http.Request) {
+	if s.builtinPlugins != nil {
+		s.handleBuiltinPluginsV2(w, r)
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		items := make([]map[string]any, 0, 4)
@@ -174,6 +179,95 @@ func (s *Server) handleBuiltinPlugins(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": s.builtinEnabled(body.ID)})
+
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleBuiltinPluginsV2(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		snaps := s.builtinPlugins.List()
+		items := make([]map[string]any, 0, len(snaps))
+		for _, sp := range snaps {
+			m := sp.Manifest
+			item := map[string]any{
+				"id":              m.ID,
+				"name":            m.Name,
+				"purpose":         m.Purpose,
+				"when_to_use":     m.WhenToUse,
+				"enabled":         sp.Enabled,
+				"triggers":        m.Triggers,
+				"close_triggers":  m.CloseTriggers,
+				"activation":      string(m.Activation),
+				"settings_schema": m.SettingsSchema,
+				"settings":        sp.Settings,
+			}
+			if sp.Legacy != nil {
+				item["setting"] = sp.Legacy
+			}
+			items = append(items, item)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": items})
+
+	case http.MethodPatch:
+		var body struct {
+			ID       string         `json:"id"`
+			Enabled  *bool          `json:"enabled"`
+			Value    *int           `json:"value"`
+			Settings map[string]any `json:"settings"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.ID) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少 id"})
+			return
+		}
+		id := strings.TrimSpace(body.ID)
+		if body.Enabled == nil && body.Value == nil && len(body.Settings) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "没有可更新的字段"})
+			return
+		}
+		if _, ok := s.builtinPlugins.Get(id); !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "未知内置插件: " + id})
+			return
+		}
+
+		var updatedSettings map[string]any
+		if len(body.Settings) > 0 {
+			merged, err := s.builtinPlugins.UpdateSettings(id, body.Settings)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			updatedSettings = merged
+		}
+		if body.Value != nil {
+			merged, err := s.builtinPlugins.UpdateLegacyIntSetting(id, *body.Value)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			updatedSettings = merged
+		}
+		if body.Enabled != nil {
+			if err := s.builtinPlugins.SetEnabled(id, *body.Enabled); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+				return
+			}
+		}
+
+		snap := s.withCfgWrite(func(c *config.Config) {
+			c.BuiltinPlugins.SetPluginEntry(id, body.Enabled, updatedSettings)
+		})
+		if err := snap.SaveState(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存配置失败: " + err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"enabled":  s.builtinPlugins.IsEnabled(id),
+			"settings": s.builtinPlugins.Settings(id),
+		})
 
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)

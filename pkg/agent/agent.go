@@ -14,6 +14,7 @@ import (
 	"codeforge/pkg/errs"
 	"codeforge/pkg/llm"
 	"codeforge/pkg/logx"
+	"codeforge/pkg/plugins"
 	"codeforge/pkg/store"
 	"codeforge/pkg/tools"
 )
@@ -179,12 +180,13 @@ type Agent struct {
 	// 请统一挂到 rtMu，不要再开第三把。
 	rtMu sync.RWMutex
 
-	provider     llm.Provider     // 见 rtMu
-	workDir      string           // 见 rtMu
-	llmCfg       config.LLMConfig // 请求参数（MaxTokens/Temperature 等），见 rtMu
-	builtinOn    map[string]bool  // 内置插件启用表（key = 插件 ID），见 rtMu
-	modelPool    *llm.ModelPool   // 进程级模型热池（按 modelID 独立缓存 Provider），见 rtMu
-	mediaAdapter MediaAdapter     // 跨模型切换时的可选媒体转译回调，见 rtMu
+	provider     llm.Provider      // 见 rtMu
+	workDir      string            // 见 rtMu
+	llmCfg       config.LLMConfig  // 请求参数（MaxTokens/Temperature 等），见 rtMu
+	builtinOn    map[string]bool   // 内置插件启用表（key = 插件 ID），见 rtMu
+	modelPool    *llm.ModelPool    // 进程级模型热池（按 modelID 独立缓存 Provider），见 rtMu
+	mediaAdapter MediaAdapter      // 跨模型切换时的可选媒体转译回调，见 rtMu
+	pluginReg    *plugins.Registry // 内置插件内核 v2 注册表（含 Prompt/TurnHook/ToolHook），见 rtMu
 
 	// 子智能体运行策略（并发上限 / 能力限制），设置页可热更新；
 	// nil 表示使用 DefaultSubagentPolicy()。用锁保护是因为它会在
@@ -1132,6 +1134,9 @@ func (a *Agent) runLoopWithLimit(ctx context.Context, sess *Session, emit Emitte
 	//
 	// 连续空回合计数（判据与提示见循环内）：任意一轮产出正文或工具调用就归零。
 	emptyTurns := 0
+	goalVerifiedThisTurn := false
+	finishGateBlocks := 0
+	var transientNudges []llm.Message
 	// 步骤号会话级单调：每完成一步恰好追加一条助手消息，因此以「已有助手消息数」
 	// 为基准，本轮第 k 步 = stepBase + k。若每轮都从 1 重新计数，后续轮回的同号
 	// 检查点会被 (会话,步骤,路径) 主键的 INSERT OR IGNORE 静默丢弃，回滚映射
@@ -1151,7 +1156,22 @@ func (a *Agent) runLoopWithLimit(ctx context.Context, sess *Session, emit Emitte
 		}
 		emit(Event{Type: EventStep, Step: sessStep, ModelID: rm.ID})
 		bundle := a.systemPromptPartsFor(sess)
-		definitions := a.registry.DefinitionsFor(a.exposureFn())
+		pReg := a.pluginRegistrySnapshot()
+		turnCtx := &plugins.TurnContext{
+			SessionID:            sess.ID,
+			UserInput:            sess.LastUserInput(),
+			Step:                 sessStep,
+			ModelID:              rm.ID,
+			Goal:                 sess.Goal(),
+			GoalVerifiedThisTurn: goalVerifiedThisTurn,
+		}
+		if persist && pReg != nil {
+			if berr := pReg.RunBeforeModel(turnCtx); berr != nil {
+				a.save(sess, persist, emit)
+				return berr
+			}
+		}
+		definitions := a.definitionsForTurn(turnCtx)
 		overhead := requestOverhead(bundle.Combined(), definitions)
 
 		var stream <-chan llm.StreamEvent
@@ -1188,6 +1208,12 @@ func (a *Agent) runLoopWithLimit(ctx context.Context, sess *Session, emit Emitte
 			}
 			// 跨模型送模视图适配：剥离不兼容 ThoughtSig 与历史中目标模型不支持的媒体块，不改原历史。
 			messages = AdaptMessagesForModel(ctx, messages, rm.Config, a.mediaAdapterSnapshot())
+			if len(transientNudges) > 0 {
+				combined := make([]llm.Message, 0, len(messages)+len(transientNudges))
+				combined = append(combined, messages...)
+				combined = append(combined, transientNudges...)
+				messages = combined
+			}
 			req := llm.Request{
 				System:        bundle.Combined(),
 				DynamicSystem: bundle.Dynamic,
@@ -1255,15 +1281,31 @@ func (a *Agent) runLoopWithLimit(ctx context.Context, sess *Session, emit Emitte
 				ThoughtSig: tc.ThoughtSig,
 			})
 		}
-		if len(blocks) > 0 {
-			sess.appendMessages(llm.AssistantBlocksMessage(blocks))
-		}
-
 		if turn.Text != "" || len(turn.ToolCalls) > 0 {
 			emptyTurns = 0 // 本轮有产出，之前的空回合不再累计
 		}
 
 		if len(turn.ToolCalls) == 0 {
+			// BeforeFinish 插件门控（仅主循环生效，避免子智能体/审查者递归拦阻）。
+			// 在追加正式助手消息之前拦截：未通过验证时把草稿与纠偏提示仅放进本轮瞬态视图，
+			// 不污染持久化历史，且保证用户/助手消息严格交替。
+			if persist && pReg != nil && strings.TrimSpace(turn.Text) != "" && finishGateBlocks < 2 {
+				turnCtx.Goal = sess.Goal()
+				turnCtx.GoalVerifiedThisTurn = goalVerifiedThisTurn
+				if block, reason := pReg.RunBeforeFinish(turnCtx, turn.Text); block {
+					finishGateBlocks++
+					emit(Event{Type: EventInfo, ModelID: rm.ID, Text: reason})
+					if len(blocks) > 0 {
+						transientNudges = append(transientNudges, llm.AssistantBlocksMessage(blocks))
+					}
+					transientNudges = append(transientNudges, llm.TextMessage(llm.RoleUser, "[系统检查] "+reason))
+					continue
+				}
+			}
+			if len(blocks) > 0 {
+				sess.appendMessages(llm.AssistantBlocksMessage(blocks))
+			}
+			transientNudges = nil
 			// 收尾前再看一眼队列：模型自认为说完了，但用户可能刚好在这一步按了转向。
 			// 这里直接退出等于把用户的话吞掉（endRun 会丢弃未消费的指令），
 			// 所以并入之后继续跑下一轮，让指令一定有落点。
@@ -1295,6 +1337,16 @@ func (a *Agent) runLoopWithLimit(ctx context.Context, sess *Session, emit Emitte
 			a.save(sess, persist, emit)
 			emit(Event{Type: EventDone, ModelID: rm.ID})
 			return nil
+		}
+
+		if len(blocks) > 0 {
+			sess.appendMessages(llm.AssistantBlocksMessage(blocks))
+		}
+		transientNudges = nil
+		for _, tc0 := range turn.ToolCalls {
+			if a.registry.ResolveWire(tc0.Name) == "goal_verify" {
+				goalVerifiedThisTurn = true
+			}
 		}
 
 		if err := a.executeToolBatch(ctx, sess, sessStep, rm.ID, turn.ToolCalls, persist, emit); err != nil {

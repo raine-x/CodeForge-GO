@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	"codeforge/pkg/plugins"
 	"codeforge/pkg/store"
 )
 
@@ -69,7 +70,18 @@ func (a *Agent) systemPromptPartsFor(sess *Session) PromptBundle {
 	if sec := a.projectMemorySection(); sec != "" {
 		staticExtras = append(staticExtras, sec)
 	}
-	if sec := a.builtinPluginSection(); sec != "" {
+	pReg := a.pluginRegistrySnapshot()
+	var pluginDynamic []string
+	if pReg != nil {
+		tc := &plugins.TurnContext{UserInput: lastInput}
+		if sess != nil {
+			tc.SessionID = sess.ID
+			tc.Goal = sess.Goal()
+		}
+		stP, dyP := pReg.ComposePrompts(tc)
+		staticExtras = append(staticExtras, stP...)
+		pluginDynamic = dyP
+	} else if sec := a.builtinPluginSection(); sec != "" {
 		staticExtras = append(staticExtras, sec)
 	}
 	if idx := a.skillIndexOnly(); idx != "" {
@@ -84,19 +96,24 @@ func (a *Agent) systemPromptPartsFor(sess *Session) PromptBundle {
 	if matched := a.skillMatchedSections(lastInput); len(matched) > 0 {
 		dynamicExtras = append(dynamicExtras, matched...)
 	}
+	if len(pluginDynamic) > 0 {
+		dynamicExtras = append(dynamicExtras, pluginDynamic...)
+	}
 	if sess != nil {
-		a.updateEngagements(sess, lastInput)
 		if sec := a.TodoSection(sess.ID); sec != "" {
 			dynamicExtras = append(dynamicExtras, sec)
 		}
-		if sec := a.goalPluginSection(lastInput, sess); sec != "" {
-			dynamicExtras = append(dynamicExtras, sec)
-		}
-		if sec := a.engagedPluginSection(BuiltinVulnerabilityResearch, lastInput, sess); sec != "" {
-			dynamicExtras = append(dynamicExtras, sec)
-		}
-		if sec := a.engagedPluginSection(BuiltinReverseAnalysis, lastInput, sess); sec != "" {
-			dynamicExtras = append(dynamicExtras, sec)
+		if pReg == nil {
+			a.updateEngagements(sess, lastInput)
+			if sec := a.goalPluginSection(lastInput, sess); sec != "" {
+				dynamicExtras = append(dynamicExtras, sec)
+			}
+			if sec := a.engagedPluginSection(BuiltinVulnerabilityResearch, lastInput, sess); sec != "" {
+				dynamicExtras = append(dynamicExtras, sec)
+			}
+			if sec := a.engagedPluginSection(BuiltinReverseAnalysis, lastInput, sess); sec != "" {
+				dynamicExtras = append(dynamicExtras, sec)
+			}
 		}
 		if hint := sess.ContinueHint(); hint != "" {
 			dynamicExtras = append(dynamicExtras, hint)

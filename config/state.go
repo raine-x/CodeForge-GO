@@ -81,13 +81,14 @@ type StateSubagents struct {
 // GoalModeMaxRounds 例外，用值类型 —— 0 与「没配」含义不同（0 会被 GoalModeRounds
 // 归一成缺省值 5），而 omitempty 会把 0 一起吞掉，那正好是要表达的状态。
 type StateBuiltinPlugins struct {
-	SkillCreator          *bool `yaml:"skill_creator,omitempty"`
-	MultiAgent            *bool `yaml:"multi_agent,omitempty"`
-	Plan                  *bool `yaml:"plan,omitempty"`
-	GoalMode              *bool `yaml:"goal_mode,omitempty"`
-	VulnerabilityResearch *bool `yaml:"vulnerability_research,omitempty"`
-	ReverseAnalysis       *bool `yaml:"reverse_analysis,omitempty"`
-	GoalModeMaxRounds     int   `yaml:"goal_mode_max_rounds,omitempty"`
+	SkillCreator          *bool                         `yaml:"skill_creator,omitempty"`
+	MultiAgent            *bool                         `yaml:"multi_agent,omitempty"`
+	Plan                  *bool                         `yaml:"plan,omitempty"`
+	GoalMode              *bool                         `yaml:"goal_mode,omitempty"`
+	VulnerabilityResearch *bool                         `yaml:"vulnerability_research,omitempty"`
+	ReverseAnalysis       *bool                         `yaml:"reverse_analysis,omitempty"`
+	GoalModeMaxRounds     int                           `yaml:"goal_mode_max_rounds,omitempty"`
+	Entries               map[string]BuiltinPluginEntry `yaml:"entries,omitempty"`
 }
 
 // StateLLM 是 state.yaml 里 llm 段的内容。
@@ -188,7 +189,14 @@ func (c *Config) stateProjection() State {
 	if c.BuiltinPlugins.SkillCreator != nil || c.BuiltinPlugins.MultiAgent != nil ||
 		c.BuiltinPlugins.Plan != nil || c.BuiltinPlugins.GoalMode != nil ||
 		c.BuiltinPlugins.VulnerabilityResearch != nil || c.BuiltinPlugins.ReverseAnalysis != nil ||
-		c.BuiltinPlugins.GoalModeMaxRounds != 0 {
+		c.BuiltinPlugins.GoalModeMaxRounds != 0 || len(c.BuiltinPlugins.Entries) > 0 {
+		var entries map[string]BuiltinPluginEntry
+		if len(c.BuiltinPlugins.Entries) > 0 {
+			entries = make(map[string]BuiltinPluginEntry, len(c.BuiltinPlugins.Entries))
+			for k, v := range c.BuiltinPlugins.Entries {
+				entries[k] = v
+			}
+		}
 		s.BuiltinPlugins = &StateBuiltinPlugins{
 			SkillCreator:          c.BuiltinPlugins.SkillCreator,
 			MultiAgent:            c.BuiltinPlugins.MultiAgent,
@@ -197,6 +205,7 @@ func (c *Config) stateProjection() State {
 			VulnerabilityResearch: c.BuiltinPlugins.VulnerabilityResearch,
 			ReverseAnalysis:       c.BuiltinPlugins.ReverseAnalysis,
 			GoalModeMaxRounds:     c.BuiltinPlugins.GoalModeMaxRounds,
+			Entries:               entries,
 		}
 	}
 	if len(c.PinnedModels) > 0 {

@@ -28,6 +28,7 @@ import (
 	"codeforge/pkg/llm"
 	"codeforge/pkg/logx"
 	"codeforge/pkg/platform"
+	bplugins "codeforge/pkg/plugins"
 	"codeforge/pkg/tools"
 	"codeforge/pkg/tools/plugins"
 	"codeforge/web"
@@ -79,7 +80,9 @@ type Server struct {
 	plugins []config.PluginConfig
 	// pluginManager 供 /api/plugins 添加/启停后热加载。
 	pluginManager *plugins.Manager
-	// builtinApply 内置插件开关的运行时应用钩子（main.go 注入）。
+	// builtinPlugins 内置插件内核 v2 注册表（main.go 注入）。
+	builtinPlugins *bplugins.Registry
+	// builtinApply 内置插件开关的运行时应用钩子（无内核注册表时的兼容回退）。
 	builtinApply func(id string, on bool)
 	// subagentApply 子智能体策略变更后的运行时应用钩子（main.go 注入）。
 	subagentApply func()
@@ -95,6 +98,12 @@ type Server struct {
 
 // SetPluginManager 注入插件管理器（供 /api/plugins 热加载）。
 func (s *Server) SetPluginManager(m *plugins.Manager) { s.pluginManager = m }
+
+// SetBuiltinPluginRegistry 注入内置插件内核 v2 注册表（供 /api/builtin-plugins 统一驱动）。
+func (s *Server) SetBuiltinPluginRegistry(reg *bplugins.Registry) { s.builtinPlugins = reg }
+
+// BuiltinPluginRegistry 返回当前绑定的内置插件内核注册表。
+func (s *Server) BuiltinPluginRegistry() *bplugins.Registry { return s.builtinPlugins }
 
 // New 构造 Web 服务。
 func New(cfg *config.Config, ag *agent.Agent, executor *tools.Executor, registry *tools.Registry, fsys Undoer) *Server {

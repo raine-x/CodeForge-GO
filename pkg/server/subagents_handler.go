@@ -43,7 +43,7 @@ func (s *Server) handleSubagentPrefs(w http.ResponseWriter, r *http.Request) {
 		snap := s.withCfgWrite(func(c *config.Config) {
 			if body.Enabled != nil {
 				on := *body.Enabled
-				c.BuiltinPlugins.MultiAgent = &on
+				c.BuiltinPlugins.SetPluginEntry(agent.BuiltinMultiAgent.ID, &on, nil)
 			}
 			if body.MaxConcurrent != nil {
 				c.Subagents.MaxConcurrent = *body.MaxConcurrent
@@ -65,8 +65,12 @@ func (s *Server) handleSubagentPrefs(w http.ResponseWriter, r *http.Request) {
 				c.Subagents.AllowMemory = body.AllowMemory
 			}
 		})
-		if body.Enabled != nil && s.builtinApply != nil {
-			s.builtinApply(agent.BuiltinMultiAgent.ID, *body.Enabled)
+		if body.Enabled != nil {
+			if s.builtinPlugins != nil {
+				_ = s.builtinPlugins.SetEnabled(agent.BuiltinMultiAgent.ID, *body.Enabled)
+			} else if s.builtinApply != nil {
+				s.builtinApply(agent.BuiltinMultiAgent.ID, *body.Enabled)
+			}
 		}
 
 		if err := snap.SaveState(); err != nil {
