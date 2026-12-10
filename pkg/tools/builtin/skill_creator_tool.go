@@ -51,40 +51,18 @@ func (t *SkillCreatorTool) InputSchema() json.RawMessage {
 		Build()
 }
 
-// Execute 实现 tools.Tool。
-func (t *SkillCreatorTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
-	// 守卫顺序与其它文件工具一致：先确认选了工作区，再解析路径。
-	//
-	// 缺这一句的后果很具体：Root() 为空时
-	// filepath.Join("", ".codeforge", …) 是**相对路径**，
-	// 于是技能被写进**服务进程的工作目录** —— 用户在界面上看不到，
-	// 却在后续对话里生效（可通过 @技能名 唤起）。
-	if t.fs.noWorkspace() != nil {
-		return tools.Err("未选择工作区：请先在界面点击「选择工作区」后再创建技能"), nil
-	}
+type skillCreateParams struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name"`
+	Description string `json:"description"`
+	Triggers    string `json:"triggers"`
+	Content     string `json:"content"`
+}
 
-	var p struct {
-		Name        string `json:"name"`
-		DisplayName string `json:"display_name"`
-		Description string `json:"description"`
-		Triggers    string `json:"triggers"`
-		Content     string `json:"content"`
-	}
-	if err := json.Unmarshal(args, &p); err != nil {
-		return tools.Err("参数解析失败: %v", err), nil
-	}
-	p.Name = strings.TrimSpace(p.Name)
-	if !skillNameRe.MatchString(p.Name) {
-		return tools.Err("技能名 %q 不合法：需为小写字母/数字/-/_ 组成（1-40 字符，字母开头）", p.Name), nil
-	}
-	if strings.TrimSpace(p.Content) == "" {
-		return tools.Err("content（技能正文）不能为空"), nil
-	}
-
-	// frontmatter + 正文
+func renderSkillMarkdown(p skillCreateParams) string {
 	var sb strings.Builder
 	sb.WriteString("---\n")
-	fmt.Fprintf(&sb, "name: %s\n", p.Name)
+	fmt.Fprintf(&sb, "name: %s\n", strings.TrimSpace(p.Name))
 	if d := strings.TrimSpace(p.DisplayName); d != "" {
 		fmt.Fprintf(&sb, "display_name: %s\n", strings.ReplaceAll(d, "\n", " "))
 	}
@@ -97,6 +75,68 @@ func (t *SkillCreatorTool) Execute(ctx context.Context, args json.RawMessage) (*
 	sb.WriteString("enabled: true\n---\n\n")
 	sb.WriteString(strings.TrimSpace(p.Content))
 	sb.WriteString("\n")
+	return sb.String()
+}
+
+// OutsideScope 实现 tools.ScopeChecker：技能固定落在工作区 .codeforge/skills/<name>/SKILL.md。
+func (t *SkillCreatorTool) OutsideScope(args json.RawMessage) bool {
+	var p skillCreateParams
+	if err := json.Unmarshal(args, &p); err != nil {
+		return true
+	}
+	name := strings.TrimSpace(p.Name)
+	if !skillNameRe.MatchString(name) {
+		return false // 非法名会在 Execute 参数校验期被拒绝
+	}
+	return t.fs.outsidePath(filepath.Join(".codeforge", "skills", name, "SKILL.md"))
+}
+
+// PreviewDiff 实现 tools.DiffProvider，审批时展示将写入的 SKILL.md 差异。
+func (t *SkillCreatorTool) PreviewDiff(args json.RawMessage) (string, error) {
+	if t.fs.noWorkspace() != nil {
+		return "", errors.New("未选择工作区，无法预览 diff")
+	}
+	var p skillCreateParams
+	if err := json.Unmarshal(args, &p); err != nil {
+		return "", err
+	}
+	p.Name = strings.TrimSpace(p.Name)
+	if !skillNameRe.MatchString(p.Name) || strings.TrimSpace(p.Content) == "" {
+		return "", errors.New("技能参数不完整，无法预览 diff")
+	}
+	file, err := t.fs.ResolveChecked(filepath.Join(".codeforge", "skills", p.Name, "SKILL.md"))
+	if err != nil {
+		return "", err
+	}
+	old, _ := t.fs.backend().ReadFile(file)
+	return UnifiedDiff(file, file, string(old), renderSkillMarkdown(p)), nil
+}
+
+// Execute 实现 tools.Tool。
+func (t *SkillCreatorTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
+	// 守卫顺序与其它文件工具一致：先确认选了工作区，再解析路径。
+	//
+	// 缺这一句的后果很具体：Root() 为空时
+	// filepath.Join("", ".codeforge", …) 是**相对路径**，
+	// 于是技能被写进**服务进程的工作目录** —— 用户在界面上看不到，
+	// 却在后续对话里生效（可通过 @技能名 唤起）。
+	if t.fs.noWorkspace() != nil {
+		return tools.Err("未选择工作区：请先在界面点击「选择工作区」后再创建技能"), nil
+	}
+
+	var p skillCreateParams
+	if err := json.Unmarshal(args, &p); err != nil {
+		return tools.Err("参数解析失败: %v", err), nil
+	}
+	p.Name = strings.TrimSpace(p.Name)
+	if !skillNameRe.MatchString(p.Name) {
+		return tools.Err("技能名 %q 不合法：需为小写字母/数字/-/_ 组成（1-40 字符，字母开头）", p.Name), nil
+	}
+	if strings.TrimSpace(p.Content) == "" {
+		return tools.Err("content（技能正文）不能为空"), nil
+	}
+
+	rendered := renderSkillMarkdown(p)
 
 	// 路径经 ResolveChecked 过围栏。skillNameRe 已经挡住了名字里的路径穿越，
 	// 但这一段仍必须走围栏：工作区根自身可能是软链指向别处
@@ -122,7 +162,7 @@ func (t *SkillCreatorTool) Execute(ctx context.Context, args json.RawMessage) (*
 		}
 	}
 
-	if err := t.skillWrite(ctx, file, []byte(sb.String())); err != nil {
+	if err := t.skillWrite(ctx, file, []byte(rendered)); err != nil {
 		var stale *tools.ErrStaleContent
 		if errors.As(err, &stale) {
 			return tools.Err("技能文件 %s 已被外部修改，或本会话还没读取过它。"+

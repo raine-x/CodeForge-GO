@@ -73,6 +73,9 @@ func TestAllBuiltinToolsDeclareSideEffect(t *testing.T) {
 			}
 		}
 	}
+	if missing := reg.MissingDiffTools(); len(missing) > 0 {
+		t.Errorf("工作区写/删工具缺少 DiffProvider：%v", missing)
+	}
 }
 
 // TestReadOnlyModeSetIsNonEmpty 防止「全都没声明」这种空转状态。

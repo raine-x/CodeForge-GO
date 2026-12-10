@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"codeforge/pkg/errs"
+	"codeforge/pkg/logx"
 	"codeforge/pkg/security"
 )
 
@@ -36,6 +38,10 @@ type Executor struct {
 	// 可选而非必需：外置是优化，缺了它系统仍然正确（只是超限结果会被丢弃），
 	// 不该因为它没装配上就让整条工具链不可用。
 	toolOut *ToolOutStore
+
+	// hooks 是工具执行前后介入的确定性钩子链（供内置插件内核等注册）。
+	hooksMu sync.RWMutex
+	hooks   []ToolHook
 }
 
 // defaultMaxOutput 是 maxOutput 的兜底默认值（构造与限幅两条路径共用同一个数）。
@@ -115,15 +121,65 @@ func (e *Executor) Policy() *security.Policy { return e.policy }
 // 进 audit.jsonl —— 否则「智能体自己跑了什么」无从追溯。
 func (e *Executor) Audit() *security.AuditLogger { return e.audit }
 
+// AddHook 追加一个工具生命周期钩子（线程安全）。
+func (e *Executor) AddHook(h ToolHook) {
+	if h == nil {
+		return
+	}
+	e.hooksMu.Lock()
+	e.hooks = append(e.hooks, h)
+	e.hooksMu.Unlock()
+}
+
+// SetHooks 整体替换工具钩子链（线程安全）。
+func (e *Executor) SetHooks(hooks []ToolHook) {
+	e.hooksMu.Lock()
+	cp := make([]ToolHook, 0, len(hooks))
+	for _, h := range hooks {
+		if h != nil {
+			cp = append(cp, h)
+		}
+	}
+	e.hooks = cp
+	e.hooksMu.Unlock()
+}
+
+func (e *Executor) hooksSnapshot() []ToolHook {
+	e.hooksMu.RLock()
+	defer e.hooksMu.RUnlock()
+	if len(e.hooks) == 0 {
+		return nil
+	}
+	out := make([]ToolHook, len(e.hooks))
+	copy(out, e.hooks)
+	return out
+}
+
+// EffectiveSideEffect 返回本次调用的有效副作用等级（用于批并发分桶；未知工具按最严处理）。
+func (e *Executor) EffectiveSideEffect(name string, args json.RawMessage) SideEffect {
+	tool, ok := e.registry.Get(name)
+	if !ok {
+		return SideEffectDestructive
+	}
+	eff, declared := SideEffectFor(tool, args)
+	if !declared {
+		return SideEffectDestructive
+	}
+	return eff
+}
+
 // Evaluate 仅做安全判定，不执行工具。
 func (e *Executor) Evaluate(name string, args json.RawMessage) Decision {
 	action := extractAction(name, args)
 	tool, hasTool := e.registry.Get(name)
-	var readOnly bool
+	effect := SideEffectDestructive.String()
 	if hasTool {
-		readOnly = isReadOnlyCall(tool, args)
+		eff, declared := SideEffectFor(tool, args)
+		if declared {
+			effect = eff.String()
+		}
 	}
-	d, reason := e.policy.Evaluate(name, action, string(args), readOnly)
+	d, reason := e.policy.EvaluateWithEffect(name, action, string(args), effect)
 	if hasTool {
 		d, reason, _ = e.escalate(tool, name, args, d, reason)
 	}
@@ -134,7 +190,12 @@ func (e *Executor) Evaluate(name string, args json.RawMessage) Decision {
 // 第三个返回值是「本次调用是否指向工作区之外」，Execute 用它决定要不要给这一次
 // 执行注入围栏豁免（见 Execute 里 ScopeApproved 的两处注入）。
 func (e *Executor) decide(tool Tool, name, action string, args json.RawMessage) (security.Decision, string, bool) {
-	d, reason := e.policy.Evaluate(name, action, string(args), isReadOnlyCall(tool, args))
+	eff, declared := SideEffectFor(tool, args)
+	effect := SideEffectDestructive.String()
+	if declared {
+		effect = eff.String()
+	}
+	d, reason := e.policy.EvaluateWithEffect(name, action, string(args), effect)
 	return e.escalate(tool, name, args, d, reason)
 }
 
@@ -198,25 +259,118 @@ func (e *Executor) escalate(tool Tool, name string, args json.RawMessage, d secu
 	}
 }
 
-// Execute 按安全策略执行一次工具调用。
+// Execute 按安全策略执行一次工具调用（ExecuteRecord 的兼容包装）。
 func (e *Executor) Execute(ctx context.Context, name string, args json.RawMessage) (*ToolResult, error) {
+	rec, err := e.ExecuteRecord(ctx, "", name, args, nil)
+	if rec == nil {
+		return Err("工具无返回"), err
+	}
+	return rec.Result, err
+}
+
+// ExecuteRecord 执行一次工具调用并返回权威 ExecutionRecord。
+// 策略判定与 Diff 预览只执行一次，onBeforeRun 在判定完成、进入审批/执行前回调，
+// 使界面事件、审批卡片与实际执行看到同一份决策快照，彻底消除双重判定。
+func (e *Executor) ExecuteRecord(ctx context.Context, callID, name string, args json.RawMessage, onBeforeRun func(*ExecutionRecord)) (*ExecutionRecord, error) {
 	start := time.Now()
-	tool, ok := e.registry.Get(name)
-	if !ok {
-		return Err("未知工具: %s", name), nil
+	rec := &ExecutionRecord{
+		ToolCallID: callID,
+		ToolName:   name,
+		Args:       args,
+		SideEffect: SideEffectDestructive,
+	}
+	if sc, ok := SessionFrom(ctx); ok {
+		rec.SessionID = sc.SessionID
+		rec.Step = sc.Step
+		rec.ModelID = sc.ModelID
+	}
+	if id, _, ok := SubagentIdentityFrom(ctx); ok {
+		rec.AgentID = id
 	}
 
-	action := extractAction(name, args)
-	decision, reason, outOfScope := e.decide(tool, name, action, args)
-	entry := security.AuditEntry{Tool: name, Action: action, Decision: string(decision)}
+	tool, ok := e.registry.Get(name)
+	if !ok {
+		rec.Decision = security.Deny
+		rec.Reason = "未知工具"
+		rec.Result = Err("未知工具: %s", name)
+		rec.DurationMs = time.Since(start).Milliseconds()
+		return rec, nil
+	}
 
-	switch decision {
+	if eff, declared := SideEffectFor(tool, args); declared {
+		rec.SideEffect = eff
+	}
+	rec.Action = extractAction(name, args)
+	rec.Decision, rec.Reason, rec.OutOfScope = e.decide(tool, name, rec.Action, args)
+
+	// 前置工具钩子：允许在判定后进一步收紧（Deny / ForceAsk）或原地调整参数；
+	// 已是 Deny 的调用不可被钩子降级放行。
+	hooks := e.hooksSnapshot()
+	for _, h := range hooks {
+		act, hookReason := h.BeforeTool(ctx, rec)
+		if act == HookDeny {
+			rec.Decision = security.Deny
+			if strings.TrimSpace(hookReason) != "" {
+				rec.Reason = hookReason
+			} else if rec.Reason == "" {
+				rec.Reason = "操作被前置钩子拒绝"
+			}
+			break
+		}
+		if act == HookForceAsk && rec.Decision == security.Allow {
+			rec.Decision = security.Ask
+			if strings.TrimSpace(hookReason) != "" {
+				rec.Reason = hookReason
+			}
+		}
+	}
+	// 钩子可能更新了 rec.Args，统一以 rec.Args 作为后续预览与执行的入参。
+	args = rec.Args
+
+	// 一次性计算 unified diff 与统计：同时服务于前端工具卡片和审批弹窗。
+	if dp, ok := tool.(DiffProvider); ok {
+		if rawDiff, err := dp.PreviewDiff(args); err == nil && rawDiff != "" {
+			rec.Diff, rec.DiffStats = computeDiffStats(rawDiff)
+		}
+	}
+
+	if onBeforeRun != nil {
+		onBeforeRun(rec)
+	}
+
+	writeAudit := func(success bool, errMsg string) {
+		rec.DurationMs = time.Since(start).Milliseconds()
+		entry := security.AuditEntry{
+			SessionID:  rec.SessionID,
+			AgentID:    rec.AgentID,
+			ModelID:    rec.ModelID,
+			Step:       rec.Step,
+			ToolCallID: rec.ToolCallID,
+			Tool:       rec.ToolName,
+			Action:     rec.Action,
+			Decision:   string(rec.Decision),
+			Approved:   rec.Approved,
+			Success:    success,
+			Error:      errMsg,
+			DurationMs: rec.DurationMs,
+		}
+		if aerr := e.audit.Log(entry); aerr != nil {
+			rec.AuditErr = aerr
+			logx.Errorf("审计日志写入失败（会话=%s 工具=%s）：%v", rec.SessionID, rec.ToolName, aerr)
+		}
+	}
+	runAfterHooks := func() {
+		for _, h := range hooks {
+			h.AfterTool(ctx, rec)
+		}
+	}
+
+	switch rec.Decision {
 	case security.Deny:
-		entry.Success = false
-		entry.Error = "denied"
-		entry.DurationMs = time.Since(start).Milliseconds()
-		_ = e.audit.Log(entry)
-		return Err("操作被安全策略拒绝：%s", reason), nil
+		rec.Result = Err("操作被安全策略拒绝：%s", rec.Reason)
+		writeAudit(false, "denied")
+		runAfterHooks()
+		return rec, nil
 
 	case security.Ask:
 		approver := e.approver
@@ -224,31 +378,23 @@ func (e *Executor) Execute(ctx context.Context, name string, args json.RawMessag
 			approver = a
 		}
 		if approver == nil {
-			entry.Success = false
-			entry.Error = "no-approver"
-			entry.DurationMs = time.Since(start).Milliseconds()
-			_ = e.audit.Log(entry)
-			return Err("该操作需要人工审批，但当前无可用审批通道"), nil
+			rec.ApprovalErr = "no-approver"
+			rec.Result = Err("该操作需要人工审批，但当前无可用审批通道")
+			writeAudit(false, "no-approver")
+			runAfterHooks()
+			return rec, nil
 		}
-		req := ApprovalRequest{Tool: name, Action: action, Reason: reason, Detail: string(args)}
-		// 子智能体发起的审批带上子任务身份：并行委派时界面上会同时挂多张卡片，
-		// 没有这个字段它们长得一模一样，用户批错那张照样授权一次真实的写入。
-		// 用 SubagentIdentityFrom 而不是 SubagentScopeFrom：后者的 ok 依赖
-		// len(Allowed)>0（围栏语义），而 explore 子任务不必声明 paths。
+		req := ApprovalRequest{
+			Tool:   name,
+			Action: rec.Action,
+			Reason: rec.Reason,
+			Detail: string(args),
+			Diff:   rec.Diff,
+		}
 		if id, mode, ok := SubagentIdentityFrom(ctx); ok {
 			req.SubagentID = id
 			req.SubagentMode = mode
 		}
-		if dp, ok := tool.(DiffProvider); ok {
-			if diff, err := dp.PreviewDiff(args); err == nil {
-				req.Diff = diff
-			}
-		}
-		// 审批有**自己**的上界，不借用 timeout。
-		// 此前这里直接传 Execute 的入参 ctx，而生产链路的 ctx 由 WebSocket
-		// 连接生命周期决定、没有 deadline —— 审批卡片被遗忘就会永久挂住
-		// 执行器与 goroutine。approvalTimeout 补上这个缺口；
-		// 若调用方 ctx 更短（如用户关页面），WithTimeout 仍以先到的为准。
 		approvalTimeout := e.approvalTimeout
 		if approvalTimeout <= 0 {
 			approvalTimeout = DefaultApprovalTimeout
@@ -258,64 +404,56 @@ func (e *Executor) Execute(ctx context.Context, name string, args json.RawMessag
 		timedOut := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
 		cancelApproval()
 		if err != nil {
-			entry.Success = false
-			// 审计留原始错误（要可追溯），给用户/模型的说明则翻译成人话
-			entry.Error = "approval-error: " + err.Error()
-			entry.DurationMs = time.Since(start).Milliseconds()
-			_ = e.audit.Log(entry)
+			rec.ApprovalErr = err.Error()
 			if timedOut {
-				// 超时**不是拒绝**。两者在界面上必须能区分：
-				// 「用户说不」和「没人管」对下一次决策的含义完全不同。
-				return Err("请求操作审批超时（超过 %s 无人处理，该操作未执行）", approvalTimeout), nil
+				rec.Result = Err("请求操作审批超时（超过 %s 无人处理，该操作未执行）", approvalTimeout)
+			} else {
+				rec.Result = Err("%s", errs.FriendlyOr("请求操作审批", err))
 			}
-			return Err("%s", errs.FriendlyOr("请求操作审批", err)), nil
+			writeAudit(false, "approval-error: "+err.Error())
+			runAfterHooks()
+			return rec, nil
 		}
-		entry.Approved = &approved
+		rec.Approved = &approved
 		if !approved {
-			entry.Success = false
-			entry.Error = "rejected"
-			entry.DurationMs = time.Since(start).Milliseconds()
-			_ = e.audit.Log(entry)
-			return Err("用户拒绝了该操作"), nil
+			rec.ApprovalErr = "rejected"
+			rec.Result = Err("用户拒绝了该操作")
+			writeAudit(false, "rejected")
+			runAfterHooks()
+			return rec, nil
 		}
-		// ⚠️ 只有「这次审批确实放行了一个越界目标」才注入围栏豁免。
-		// 早先这里对**任何**被批准的 Ask 都注入，于是「因命中 ask 规则而批准的一次
-		// 区内操作」会顺带把工具内部的 checkScope 关掉（FS.ResolveChecked 见
-		// ScopeApproved 即跳过）—— 工作区围栏等于形同虚设。
-		if outOfScope {
+		if rec.OutOfScope {
 			ctx = WithScopeApproved(ctx)
 		}
 	}
 
-	// auto / readonly 模式自动放行越界：同样只对这一次调用豁免围栏。
-	if outOfScope && decision == security.Allow {
+	if rec.OutOfScope && rec.Decision == security.Allow {
 		ctx = WithScopeApproved(ctx)
 	}
 
 	res, err := e.run(ctx, tool, args)
 	if err != nil {
-		entry.Success = false
-		entry.Error = err.Error() // 审计留原始错误
-		entry.DurationMs = time.Since(start).Milliseconds()
-		_ = e.audit.Log(entry)
 		if res != nil {
-			// 也要限幅：这条短路返回的是工具自己产出的结果，
-			// 可能一样超大（插件驱动的 invokeFn 理论上能同时给 res 和 err）。
-			// 不限幅的话一个走错分支的大结果就能绕过全部防护。
-			return e.truncate(ctx, res), nil
+			rec.Result = e.truncate(ctx, res)
+		} else {
+			rec.Result = Err("%s", errs.FriendlyOr("执行工具 "+name, err))
 		}
-		// 给模型/用户的说明带上工具名与成因 —— 光说「工具执行失败」等于没说
-		return Err("%s", errs.FriendlyOr("执行工具 "+name, err)), nil
+		writeAudit(false, err.Error())
+		runAfterHooks()
+		return rec, nil
 	}
 	res = e.truncate(ctx, res)
+	rec.Result = res
+	runAfterHooks()
 
-	entry.Success = res == nil || res.Success
+	res = rec.Result
+	success := res == nil || res.Success
+	errMsg := ""
 	if res != nil && !res.Success {
-		entry.Error = res.Error
+		errMsg = res.Error
 	}
-	entry.DurationMs = time.Since(start).Milliseconds()
-	_ = e.audit.Log(entry)
-	return res, nil
+	writeAudit(success, errMsg)
+	return rec, nil
 }
 
 type runOutcome struct {

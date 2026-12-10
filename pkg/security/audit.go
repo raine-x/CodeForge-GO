@@ -12,6 +12,11 @@ import (
 // AuditEntry 是一条审计记录。
 type AuditEntry struct {
 	Time       string `json:"time"`
+	SessionID  string `json:"session_id,omitempty"`
+	AgentID    string `json:"agent_id,omitempty"`
+	ModelID    string `json:"model_id,omitempty"`
+	Step       int    `json:"step,omitempty"`
+	ToolCallID string `json:"tool_call_id,omitempty"`
 	Tool       string `json:"tool"`
 	Action     string `json:"action"`
 	Decision   string `json:"decision"`

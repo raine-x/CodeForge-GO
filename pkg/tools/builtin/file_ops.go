@@ -1950,6 +1950,28 @@ func (t *DeleteFileTool) InputSchema() json.RawMessage {
 // OutsideScope 实现 tools.ScopeChecker。
 func (t *DeleteFileTool) OutsideScope(args json.RawMessage) bool { return t.fs.OutsideScopePath(args) }
 
+// PreviewDiff 返回删除前的 Unified Diff（全部原内容标为删除行，避免盲批）。
+func (t *DeleteFileTool) PreviewDiff(args json.RawMessage) (string, error) {
+	var p struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(args, &p); err != nil {
+		return "", err
+	}
+	if t.fs.noWorkspace() != nil {
+		return "", errors.New("未选择工作区，无法预览 diff")
+	}
+	path, err := t.fs.ResolveChecked(p.Path)
+	if err != nil {
+		return "", err
+	}
+	old, err := t.fs.backend().ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return UnifiedDiff(path, path, string(old), ""), nil
+}
+
 // Execute 实现 tools.Tool。
 func (t *DeleteFileTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
 	if r := t.fs.noWorkspace(); r != nil {
@@ -1983,8 +2005,9 @@ func RegisterFS(reg *tools.Registry, fs *FS) {
 // 编译期确认两个写工具都带着先读后写闸门：压缩路径按 tools.ReadGate
 // 批量作废登记，漏实现就等于压缩后重新放任凭记忆改写。
 var (
-	_ tools.ReadGate = (*EditFileTool)(nil)
-	_ tools.ReadGate = (*WriteFileTool)(nil)
+	_ tools.ReadGate     = (*EditFileTool)(nil)
+	_ tools.ReadGate     = (*WriteFileTool)(nil)
+	_ tools.DiffProvider = (*DeleteFileTool)(nil)
 )
 
 // skipDir 判断是否跳过某些目录（供检索与遍历共用）。

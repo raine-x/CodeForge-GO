@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -33,6 +34,49 @@ func (r *Registry) Register(t Tool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.tools[t.Name()] = t
+}
+
+// RegisterStrict 注册工具并在注册期校验安全契约：
+// 凡作用于工作区（实现 ScopeChecker）且声明 Write/Destructive 的工具必须实现 DiffProvider。
+func (r *Registry) RegisterStrict(t Tool) error {
+	if t == nil {
+		return fmt.Errorf("不能注册空工具")
+	}
+	if err := validateToolContract(t); err != nil {
+		return err
+	}
+	r.Register(t)
+	return nil
+}
+
+// MissingDiffTools 返回已注册工具中「工作区写/删类却缺少 DiffProvider」的工具名列表（供测试与 /api/doctor 使用）。
+func (r *Registry) MissingDiffTools() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var missing []string
+	for _, t := range r.tools {
+		if err := validateToolContract(t); err != nil {
+			missing = append(missing, t.Name())
+		}
+	}
+	sort.Strings(missing)
+	return missing
+}
+
+func validateToolContract(t Tool) error {
+	meta, ok := MetadataOf(t)
+	if !ok {
+		return nil
+	}
+	if _, scoped := t.(ScopeChecker); !scoped {
+		return nil
+	}
+	if meta.SideEffect == SideEffectWrite || meta.SideEffect == SideEffectDestructive {
+		if _, hasDiff := t.(DiffProvider); !hasDiff {
+			return fmt.Errorf("工作区写/删工具 %s 缺少 DiffProvider 实现，拒绝盲批", t.Name())
+		}
+	}
+	return nil
 }
 
 // Unregister 注销一个工具。
