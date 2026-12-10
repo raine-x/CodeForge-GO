@@ -35,6 +35,9 @@ type SessionRow struct {
 	// 必须落盘：不存的话每次重启归零，重启后第一次请求用最乐观的估算判定，
 	// 于是「每次启动的第一次都炸上下文」（2026-09-21 反馈）。
 	TokenFactor float64
+
+	// ModelID 是该会话绑定的模型 ID（空串 = 使用全局默认模型）。
+	ModelID string
 }
 
 // SessionMetaRow 是会话元信息。
@@ -45,6 +48,7 @@ type SessionMetaRow struct {
 	Workspace     string    `json:"workspace"`
 	WorkspaceName string    `json:"workspace_name"`
 	Title         string    `json:"title"`
+	ModelID       string    `json:"model_id,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 	MessageCount  int       `json:"message_count"`
@@ -63,12 +67,12 @@ func (s *Store) CreateSession(id, workspace, title string, now time.Time) error 
 func (s *Store) GetSession(id string) (*SessionRow, bool, error) {
 	row := s.db.QueryRow(
 		`SELECT id, workspace, title, created_at, updated_at,
-		        compressed_up_to, summary_text, token_factor
+		        compressed_up_to, summary_text, token_factor, model_id
 		   FROM sessions WHERE id = ?`, id)
 	var r SessionRow
 	var created, updated int64
 	if err := row.Scan(&r.ID, &r.Workspace, &r.Title, &created, &updated,
-		&r.CompressedUpTo, &r.SummaryText, &r.TokenFactor); err != nil {
+		&r.CompressedUpTo, &r.SummaryText, &r.TokenFactor, &r.ModelID); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, false, nil
 		}
@@ -77,6 +81,14 @@ func (s *Store) GetSession(id string) (*SessionRow, bool, error) {
 	r.CreatedAt = time.Unix(created, 0)
 	r.UpdatedAt = time.Unix(updated, 0)
 	return &r, true, nil
+}
+
+// SetSessionModel 更新单个会话绑定的模型 ID（空串 = 恢复跟随全局默认模型）。
+func (s *Store) SetSessionModel(id, modelID string) error {
+	_, err := s.db.Exec(
+		`UPDATE sessions SET model_id = ?, updated_at = ? WHERE id = ?`,
+		strings.TrimSpace(modelID), time.Now().Unix(), id)
+	return err
 }
 
 // SaveSession 整体写入会话（元信息 + 全量消息替换）。
@@ -90,10 +102,10 @@ func (s *Store) SaveSession(sess SessionRow) error {
 
 	if _, err := tx.Exec(
 		`UPDATE sessions
-		    SET title = ?, updated_at = ?, compressed_up_to = ?, summary_text = ?, token_factor = ?
+		    SET title = ?, updated_at = ?, compressed_up_to = ?, summary_text = ?, token_factor = ?, model_id = ?
 		  WHERE id = ?`,
 		sess.Title, sess.UpdatedAt.Unix(), sess.CompressedUpTo, sess.SummaryText,
-		sess.TokenFactor, sess.ID); err != nil {
+		sess.TokenFactor, strings.TrimSpace(sess.ModelID), sess.ID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM messages WHERE session_id = ?`, sess.ID); err != nil {
@@ -142,7 +154,7 @@ func (s *Store) SessionMessages(id string) ([]llm.Message, error) {
 // workspace 为空返回全部工作区；archived=false 只返回未归档，true 只返回已归档。
 // 顺带 LEFT JOIN workspace_names 带上项目显示名（没有自定义名时为 ”）。
 func (s *Store) ListSessions(workspace string, archived bool) ([]SessionMetaRow, error) {
-	q := `SELECT s.id, s.workspace, COALESCE(n.name, ''), s.title, s.created_at, s.updated_at,
+	q := `SELECT s.id, s.workspace, COALESCE(n.name, ''), s.title, s.model_id, s.created_at, s.updated_at,
 	      s.archived_at, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS cnt
 	      FROM sessions s LEFT JOIN workspace_names n ON n.workspace = s.workspace
 	      WHERE s.archived_at ` + opArchived(archived)
@@ -163,7 +175,7 @@ func (s *Store) ListSessions(workspace string, archived bool) ([]SessionMetaRow,
 	for rows.Next() {
 		var m SessionMetaRow
 		var created, updated int64
-		if err := rows.Scan(&m.ID, &m.Workspace, &m.WorkspaceName, &m.Title,
+		if err := rows.Scan(&m.ID, &m.Workspace, &m.WorkspaceName, &m.Title, &m.ModelID,
 			&created, &updated, &m.ArchivedAt, &m.MessageCount); err != nil {
 			return nil, err
 		}

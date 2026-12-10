@@ -134,9 +134,10 @@ const (
 //   - 未命中 = InputTokens − CachedTokens；
 //   - Anthropic 的 input_tokens 不含缓存三段，总数 = input + cache_creation + cache_read。
 type Usage struct {
-	InputTokens  int `json:"input_tokens"`  // 输入 tokens 总数（含缓存命中部分）
-	CachedTokens int `json:"cached_tokens"` // 其中命中上游缓存的部分
-	OutputTokens int `json:"output_tokens"` // 输出 tokens
+	InputTokens         int `json:"input_tokens"`                    // 输入 tokens 总数（含缓存命中部分）
+	CachedTokens        int `json:"cached_tokens"`                   // 其中命中上游缓存的部分
+	CacheCreationTokens int `json:"cache_creation_tokens,omitempty"` // 写入上游提示缓存的部分
+	OutputTokens        int `json:"output_tokens"`                   // 输出 tokens
 }
 
 // StreamEvent 是统一流式事件。
@@ -154,12 +155,16 @@ type StreamEvent struct {
 
 // Request 是一次对话请求。
 type Request struct {
-	System      string
-	Messages    []Message
-	Tools       []ToolDef
-	MaxTokens   int
-	Temperature float64
-	// Thinking 思考强度：low / medium / high（空字符串表示不启用）。
+	// System 是稳定可缓存的系统提示前缀（基础指令、项目规范、长期记忆等）。
+	System string
+	// DynamicSystem 是随轮次/步骤变化的动态系统提示（任务清单、技能正文、目标轮次等）。
+	// 与 System 分离以最大化上游前缀缓存命中率。
+	DynamicSystem string
+	Messages      []Message
+	Tools         []ToolDef
+	MaxTokens     int
+	Temperature   float64
+	// Thinking 思考强度：low / medium / high 或数字预算（空字符串表示不启用）。
 	Thinking string
 }
 

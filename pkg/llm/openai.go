@@ -178,8 +178,17 @@ type oaiMessage struct {
 
 func (p *OpenAIProvider) buildPayload(req Request) map[string]any {
 	messages := make([]oaiMessage, 0, len(req.Messages)+1)
-	if req.System != "" {
-		messages = append(messages, oaiMessage{Role: "system", Content: req.System})
+	// 静态段在前、动态段在后，合并成单条 system 消息：既兼容只允许单条 system 的
+	// 严格模板网关，也保持 OpenAI / DeepSeek 自动前缀缓存的静态前缀命中。
+	sysText := strings.TrimSpace(req.System)
+	if dyn := strings.TrimSpace(req.DynamicSystem); dyn != "" {
+		if sysText != "" {
+			sysText += "\n\n"
+		}
+		sysText += dyn
+	}
+	if sysText != "" {
+		messages = append(messages, oaiMessage{Role: "system", Content: sysText})
 	}
 	for _, m := range req.Messages {
 		messages = append(messages, convertOAIMessages(m)...)

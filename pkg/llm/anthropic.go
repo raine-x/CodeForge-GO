@@ -74,16 +74,17 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request) (<-chan Str
 }
 
 func (p *AnthropicProvider) buildPayload(req Request) (map[string]any, error) {
-	system := req.System
+	staticSystem := strings.TrimSpace(req.System)
+	dynamicSystem := strings.TrimSpace(req.DynamicSystem)
 	messages := make([]map[string]any, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		if m.Role == RoleSystem {
 			for _, b := range m.Content {
 				if b.Type == BlockText && b.Text != "" {
-					if system != "" {
-						system += "\n\n"
+					if dynamicSystem != "" {
+						dynamicSystem += "\n\n"
 					}
-					system += b.Text
+					dynamicSystem += b.Text
 				}
 			}
 			continue
@@ -100,14 +101,38 @@ func (p *AnthropicProvider) buildPayload(req Request) (map[string]any, error) {
 		}
 	}
 
+	// 多轮对话历史前缀缓存断点：在倒数第二条消息的最后一个内容块上打 ephemeral，
+	// 使每轮 ReAct 追加新 tool_result 时，之前的所有历史前缀都能命中缓存。
+	if len(messages) >= 2 {
+		if prevBlocks, ok := messages[len(messages)-2]["content"].([]map[string]any); ok && len(prevBlocks) > 0 {
+			prevBlocks[len(prevBlocks)-1]["cache_control"] = map[string]any{"type": "ephemeral"}
+		}
+	}
+
 	payload := map[string]any{
 		"model":      p.model,
 		"max_tokens": clampMaxTokens(req.MaxTokens),
 		"stream":     true,
 		"messages":   messages,
 	}
-	if system != "" {
-		payload["system"] = system
+	// 系统提示拆成「可缓存静态段 + 不缓存动态段」：静态段打 ephemeral，
+	// 动态段（Todo/技能正文/目标轮次）不打缓存标记，避免每步刷新导致整段缓存失效。
+	var sysBlocks []map[string]any
+	if staticSystem != "" {
+		sysBlocks = append(sysBlocks, map[string]any{
+			"type":          "text",
+			"text":          staticSystem,
+			"cache_control": map[string]any{"type": "ephemeral"},
+		})
+	}
+	if dynamicSystem != "" {
+		sysBlocks = append(sysBlocks, map[string]any{
+			"type": "text",
+			"text": dynamicSystem,
+		})
+	}
+	if len(sysBlocks) > 0 {
+		payload["system"] = sysBlocks
 	}
 	// 扩展思考：开启后 Anthropic 要求 temperature=1 且 max_tokens > budget_tokens
 	// 预算值按 ThinkingSpec 规整（数字优先，兼容旧枚举 low/medium/high）
@@ -136,6 +161,8 @@ func (p *AnthropicProvider) buildPayload(req Request) (map[string]any, error) {
 				"input_schema": json.RawMessage(schema),
 			})
 		}
+		// 最后一个工具定义打缓存断点，整张稳定工具表进入提示缓存。
+		tools[len(tools)-1]["cache_control"] = map[string]any{"type": "ephemeral"}
 		payload["tools"] = tools
 	}
 	return payload, nil
@@ -247,8 +274,9 @@ func (p *AnthropicProvider) consume(ctx context.Context, r io.Reader, out chan<-
 		case "message_start":
 			u := ev.Message.Usage
 			usage = &Usage{
-				InputTokens:  u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens,
-				CachedTokens: u.CacheReadInputTokens,
+				InputTokens:         u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens,
+				CachedTokens:        u.CacheReadInputTokens,
+				CacheCreationTokens: u.CacheCreationInputTokens,
 			}
 		case "content_block_start":
 			if ev.Block.Type == BlockToolUse {

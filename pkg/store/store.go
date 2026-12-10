@@ -153,6 +153,39 @@ func (s *Store) migrate() error {
 		// 不落盘的话重启后就分不清哪句是提问、哪句是插话：界面回放会把插话
 		// 渲染成普通用户消息，「重新生成 / 编辑重发」也可能定位到插话上。
 		`ALTER TABLE messages ADD COLUMN origin TEXT NOT NULL DEFAULT ''`,
+		// 会话独立绑定的模型 ID（空串 = 跟随全局默认模型）。
+		`ALTER TABLE sessions ADD COLUMN model_id TEXT NOT NULL DEFAULT ''`,
+		// 分模型 Token 估算校准系数：不同模型分词器差异大，按 (会话, 模型) 独立记录。
+		`CREATE TABLE IF NOT EXISTS session_model_factors (
+			session_id TEXT NOT NULL,
+			model_id   TEXT NOT NULL,
+			factor     REAL NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL,
+			PRIMARY KEY (session_id, model_id),
+			FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+		)`,
+		// 通用插件会话态 KV 槽：供内置插件内核持久化各自会话状态，无需改 Session 结构。
+		`CREATE TABLE IF NOT EXISTS plugin_session_states (
+			session_id TEXT NOT NULL,
+			plugin_id  TEXT NOT NULL,
+			payload    TEXT NOT NULL DEFAULT '{}',
+			updated_at INTEGER NOT NULL,
+			PRIMARY KEY (session_id, plugin_id),
+			FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+		)`,
+		// 按 (会话, 模型) 聚合的持久化用量账本，供 /api/cost 统计展示。
+		`CREATE TABLE IF NOT EXISTS session_model_usage (
+			session_id            TEXT NOT NULL,
+			model_id              TEXT NOT NULL,
+			input_tokens          INTEGER NOT NULL DEFAULT 0,
+			cached_tokens         INTEGER NOT NULL DEFAULT 0,
+			cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+			output_tokens         INTEGER NOT NULL DEFAULT 0,
+			requests              INTEGER NOT NULL DEFAULT 0,
+			updated_at            INTEGER NOT NULL,
+			PRIMARY KEY (session_id, model_id),
+			FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+		)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
