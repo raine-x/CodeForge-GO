@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -22,15 +21,7 @@ import (
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
 	WriteBufferSize: 4096,
-	CheckOrigin: func(r *http.Request) bool {
-		origin := r.Header.Get("Origin")
-		if origin == "" {
-			return true
-		}
-		return strings.Contains(origin, "127.0.0.1") ||
-			strings.Contains(origin, "localhost") ||
-			strings.Contains(origin, "[::1]")
-	},
+	CheckOrigin:     checkWSOrigin,
 }
 
 // wsMessage 是客户端上行消息。
@@ -43,6 +34,8 @@ type wsMessage struct {
 	ApprovalID  string   `json:"approval_id"`
 	Approved    bool     `json:"approved"`
 	Thinking    string   `json:"thinking"` // 思考强度：low/medium/high
+	ModelID     string   `json:"model_id"` // 可选：单轮模型覆盖（不改会话绑定与全局默认）
+	LastSeq     int64    `json:"last_seq"` // 可选：断线重连后请求补放的起始事件序号
 	Hidden      bool     `json:"hidden"`   // 页面是否不可见（visibility 消息携带）
 
 	// ---- 编辑重发 / 回滚 ----
@@ -58,10 +51,9 @@ type wsMessage struct {
 
 // wsClient 表示一个浏览器 WebSocket 连接。
 type wsClient struct {
-	srv      *Server
-	conn     *websocket.Conn
-	writeMu  sync.Mutex
-	approver *wsApprover
+	srv     *Server
+	conn    *websocket.Conn
+	writeMu sync.Mutex
 
 	// runs 是**按会话 id** 的运行表，不是单个 cancel 槽。
 	//
@@ -175,11 +167,25 @@ func (c *wsClient) stopSession(sessionID string) bool {
 	r := c.runs[sessionID]
 	delete(c.runs, sessionID)
 	c.runsMu.Unlock()
-	if r == nil || r.superseded {
-		return false
+	stopped := false
+	if r != nil && !r.superseded {
+		r.cancel()
+		stopped = true
 	}
-	r.cancel()
-	return true
+	if c.srv.cancelDetached(sessionID) {
+		stopped = true
+	}
+	return stopped
+}
+
+// detachSession 将指定会话的运行槽从本连接剥离（不取消 ctx），
+// 供页面刷新期间有未决审批或其他在线标签页时交由服务端继续托管。
+func (c *wsClient) detachSession(sessionID string) *sessionRun {
+	c.runsMu.Lock()
+	r := c.runs[sessionID]
+	delete(c.runs, sessionID)
+	c.runsMu.Unlock()
+	return r
 }
 
 // runningSessionIDs 列出本连接上正在跑的会话。
@@ -216,12 +222,26 @@ func (c *wsClient) sendErr(action string, err error) {
 // 红色报错会诱导用户去改自己的提问，而实际上什么都不用改。
 // 用 type 区分而不是让前端去猜文案，是因为文案随时可能被改写，
 // 一旦前端靠字符串匹配判断，这条分流就静默失效了。
-func (c *wsClient) sendRunErr(action string, err error) {
+func (c *wsClient) sendRunErr(sessionID, action string, err error) {
 	kind := "error"
 	if errs.Classify(err) == errs.KindRateLimit {
 		kind = "warn"
 	}
-	c.send(map[string]any{"type": kind, "error": errs.FriendlyOr(action, err)})
+	c.broadcastFrame(map[string]any{
+		"type":       kind,
+		"session_id": sessionID,
+		"error":      errs.FriendlyOr(action, err),
+	})
+}
+
+// broadcastFrame 将会话运行期的帧投递到服务端当前所有活跃 WS 连接
+// （保证页面刷新重连后的新连接能无缝接续未决审批与后台会话事件）。
+func (c *wsClient) broadcastFrame(v any) {
+	if c.srv != nil && c.srv.approvals != nil {
+		c.srv.approvals.Broadcast(v)
+		return
+	}
+	c.send(v)
 }
 
 // handleWS 处理 WebSocket 连接：接收用户消息、推送事件流、处理 HITL 决策。
@@ -232,23 +252,37 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	client := &wsClient{srv: s, conn: conn, pageHidden: true}
-	client.approver = &wsApprover{client: client, pending: map[string]chan bool{}}
+	s.approvals.RegisterClient(client)
 
 	defer func() {
-		// 断连时停掉**本连接上所有**正在跑的会话。
-		// 这里不能只停一个 —— runs 是按会话分的，断连意味着整批都没人接收事件了。
+		s.approvals.UnregisterClient(client)
+		// 断连时检查本连接上正在跑的会话：
+		// 若该会话存在未决 HITL 审批，或仍有其他浏览器标签页在线，则转交服务端托管（不立即中断），
+		// 使刷新页面后重连仍可继续审批并接收后续事件；否则立即取消以释放资源。
+		hasOtherClients := s.approvals.ClientCount() > 0
 		for _, sid := range client.runningSessionIDs() {
+			if s.approvals.HasPending(sid) || hasOtherClients {
+				if r := client.detachSession(sid); r != nil && !r.superseded {
+					s.detachRun(sid, r.cancel)
+				}
+				continue
+			}
 			client.stopSession(sid)
 		}
 		_ = conn.Close()
 	}()
 
 	client.send(map[string]any{
-		"type":     "ready",
-		"sessions": s.agent.History().List("", false), // 侧栏按工作区分组展示全部
-		"tools":    s.registry.Names(),
-		"config":   s.configView(),
+		"type":             "ready",
+		"sessions":         s.agent.History().List("", false), // 侧栏按工作区分组展示全部
+		"tools":            s.registry.Names(),
+		"config":           s.configView(),
+		"running_sessions": s.agent.RunningSessionIDs(),
 	})
+	// 重连即刻补推所有未决 HITL 审批卡片（刷新页面不丢失审批）。
+	for _, pa := range s.approvals.PendingAll() {
+		client.send(pa)
+	}
 
 	for {
 		_, data, err := conn.ReadMessage()
@@ -442,12 +476,42 @@ func (c *wsClient) dispatch(msg wsMessage) {
 		c.send(c.srv.contextUsage(sess.ID))
 		c.send(c.srv.todoEvent(sess.ID))       // 切会话：回放该会话的任务清单
 		c.send(c.srv.checkpointEvent(sess.ID)) // 回放可编辑白名单（编辑按钮的数据源）
+		for _, pa := range c.srv.approvals.PendingFor(sess.ID) {
+			c.send(pa)
+		}
 		if blocked != "" {
 			c.send(map[string]any{"type": "workspace_blocked", "text": blocked})
 		}
 
+	case "replay":
+		// 断线重连后按 last_seq 补放指定会话错过的实时事件帧。
+		if msg.SessionID == "" {
+			return
+		}
+		frames, gap := c.srv.events.ReplayAfter(msg.SessionID, msg.LastSeq)
+		latest := c.srv.events.LatestSeq(msg.SessionID)
+		if gap {
+			c.send(map[string]any{
+				"type":       "replay_gap",
+				"session_id": msg.SessionID,
+				"latest_seq": latest,
+			})
+		} else {
+			for _, f := range frames {
+				c.send(f)
+			}
+			c.send(map[string]any{
+				"type":       "replay_done",
+				"session_id": msg.SessionID,
+				"latest_seq": latest,
+			})
+		}
+		for _, pa := range c.srv.approvals.PendingFor(msg.SessionID) {
+			c.send(pa)
+		}
+
 	case "hitl_decision":
-		c.approver.resolve(msg.ApprovalID, msg.Approved)
+		c.srv.approvals.Resolve(msg.ApprovalID, msg.Approved)
 
 	case "context":
 		// 前端打开上下文进度条明细时主动拉一次最新占用（会话可能刚被切换）。
@@ -524,10 +588,14 @@ func (c *wsClient) startUserMessage(msg wsMessage) {
 	// ⚠️ 曾经这里是 c.stop()：停掉「本连接上最近起的那一轮」，不分会话 ——
 	// 于是「在 B 会话发消息」会先把「A 会话正在跑的那轮」杀掉，
 	// 同一连接上也无法并行跑两个会话。
+	modelOverride := strings.TrimSpace(msg.ModelID)
 	go c.run(sessionID, msg.Thinking, "用户消息", msg.Text, func(ctx context.Context, emit func(agent.Event)) error {
 		media, err := readAttachmentMedia(ws, msg.Attachments)
 		if err != nil {
 			return err
+		}
+		if modelOverride != "" {
+			ctx = agent.WithModelOverride(ctx, modelOverride)
 		}
 		return c.srv.agent.RunWithMedia(ctx, sessionID, msg.Text, media, emit)
 	})
@@ -546,9 +614,11 @@ func (c *wsClient) run(sessionID, thinking, trigger, label string, agentFn func(
 	// 防重入改成按会话：只清**本会话**的旧槽（不同会话各占一个槽，并行跑）。
 	// 清槽不 join —— 旧轮异步收尾，它用 owns() 挡掉迟到的 idle，不会覆盖新一轮。
 	ctx, cancel := context.WithCancel(context.Background())
+	c.srv.cancelDetached(sessionID)
 	c.beginRun(sessionID, cancel)
 	mySeq := c.runFor(sessionID).seq
 	defer cancel()
+	defer c.srv.clearDetached(sessionID)
 
 	logx.Runf("会话=%s 触发=%s 输入=%q", sessionID, trigger, clipText(label, 80))
 
@@ -560,23 +630,24 @@ func (c *wsClient) run(sessionID, thinking, trigger, label string, agentFn func(
 	owns := func() bool { return c.isCurrent(sessionID, mySeq) }
 	defer c.endRunIfCurrent(sessionID, mySeq)
 
-	// 将本连接的审批器注入 context，使 HITL 请求路由到当前浏览器。
-	ctx = tools.WithApprover(ctx, c.approver)
-	// 记录审批所属会话：用户切走后审批卡片仍能标注来源。
-	c.approver.setSession(sessionID)
+	// 将服务端审批托管器的会话视图注入 context，确保刷新页面与多会话并行下均不丢失、不串号。
+	ctx = tools.WithApprover(ctx, c.srv.approvals.ForSession(sessionID))
 	// 注入子智能体事件转发槽：SubagentRunner 里的实时进度经此推给前端。
 	ctx = tools.WithSubagentSink(ctx, func(sev tools.SubagentEvent) {
 		if ctx.Err() != nil {
 			return // 主任务已取消：不再转发子智能体事件
 		}
-		c.send(map[string]any{"type": "subagent", "subagent": sev})
+		seq := c.srv.events.NextSeq(sessionID)
+		frame := map[string]any{"type": "subagent", "session_id": sessionID, "event_seq": seq, "subagent": sev}
+		c.srv.events.Record(sessionID, seq, frame)
+		c.broadcastFrame(frame)
 	})
 	// 注入任务清单刷新槽：todo_write 落库后向前端实时推送最新清单。
 	ctx = tools.WithTodoSink(ctx, func(sid string) {
 		if ctx.Err() != nil {
 			return
 		}
-		c.send(c.srv.todoEvent(sid))
+		c.broadcastFrame(c.srv.todoEvent(sid))
 	})
 	// 注册目标模式账本：goal_verify 要把判定记到**本轮这个会话**上。
 	// 装错会话的话，注入的「目标未通过」提示段永远为空，那条强约束静默失效 ——
@@ -589,69 +660,45 @@ func (c *wsClient) run(sessionID, thinking, trigger, label string, agentFn func(
 		ctx = agent.WithThinking(ctx, thinking)
 	}
 
-	// 主动打断引发的中间层错误不作为故障下发（前端点击 ▶ 打断属正常操作）。
-	//
-	// 这里顺带**实时刷新上下文占用**：此前只在「新建 / 切换会话」与「本轮 idle」
-	// 时下发，轮次进行中进度条一直不动，跑完才「跳」一下 —— 用户看不到上下文
-	// 正在被消耗，也就无从预判什么时候会触发压缩（2026-09-21 反馈）。
-	//
-	// ⚠️ 能在这里安全读取会话：emit 是 agent 在**自己的 goroutine 里同步调用**的，
-	// 与它修改 sess.Messages 是同一个 goroutine，不存在数据竞争。
-	// 若改成另起 goroutine 去轮询，就必须先给 Session 加锁。
 	emit := func(ev agent.Event) {
 		if ev.Type == agent.EventError && ctx.Err() != nil {
 			return
 		}
-		// 统一给事件打上会话号：Agent 层不知道会话是谁（一个 Agent 服务多个会话），
-		// 由 WS 层在这里补。前端靠它判断「这帧是不是当前视图的」——
-		// 之前 Event 没有这个字段，case 'history' 只能无条件重建视图，
-		// 而下面 EventEdit 时主动补的那一帧是非请求触发的，
-		// 运行中切会话就会把整屏拽回旧会话（loadSession 允许运行中调用）。
 		ev.SessionID = sessionID
-		// 历史刚被截断（编辑重发 / 断点重试）：除了转发这一帧，还要下发一份
-		// **权威快照**，让前端按库里的样子重建视图。
-		//
-		// 为什么不能只靠前端自己删：截断点由服务端算（按「最近 N 条纯文本提问」定位），
-		// 前端只能靠 DOM 里的 .msg-user 倒着数，两边口径会漂；而且前端「清空整列只留
-		// 这一条提问」的旧做法会把**编辑点之前的历史**也一起抹掉，看起来就像记录丢了
-		//（2026-09-22 反馈）。给快照就没有猜的余地。
+		ev.Seq = c.srv.events.NextSeq(sessionID)
+		c.srv.events.Record(sessionID, ev.Seq, ev)
 		if ev.Type == agent.EventEdit {
-			c.send(ev)
-			c.send(c.srv.historyEvent(sessionID))
+			c.broadcastFrame(ev)
+			c.broadcastFrame(c.srv.historyEvent(sessionID))
 			return
 		}
-		c.send(ev)
+		c.broadcastFrame(ev)
 		if pushesContextOn(ev.Type) {
-			c.send(c.srv.contextUsage(sessionID))
+			c.broadcastFrame(c.srv.contextUsage(sessionID))
 		}
 	}
 
-	c.send(map[string]any{"type": "session", "session_id": sessionID})
-	c.send(map[string]any{"type": "busy", "session_id": sessionID})
+	c.broadcastFrame(map[string]any{"type": "session", "session_id": sessionID})
+	busySeq := c.srv.events.NextSeq(sessionID)
+	busyFrame := map[string]any{"type": "busy", "session_id": sessionID, "event_seq": busySeq}
+	c.srv.events.Record(sessionID, busySeq, busyFrame)
+	c.broadcastFrame(busyFrame)
 
 	runErr := agentFn(ctx, emit)
 	if !owns() {
-		// 已被新一轮取代（用户打断后立刻又发了话）：这一轮的收尾全部作废，
-		// 由接管它的那一轮负责发 idle / 刷新占用 / 通知。
 		logx.Debugf("会话=%s 本轮已被更新的轮次取代，跳过收尾事件", sessionID)
 		return
 	}
 	if runErr != nil && ctx.Err() == nil {
-		// 走 errs.FriendlyOr：上游 429 / 401 会被翻译成「被上游限流…」
-		// 「鉴权失败，去检查密钥」，而不是把 {"code":"1305",...} 甩到界面上。
-		//
-		// 同一个文件里的 sendErr 就是这么做的（ws_handler.go:94），只是只用在
-		// 250/263/320 三处非 LLM 错误上 —— LLM 主链路一直漏着。
-		//
-		// FriendlyOr 对未识别的错误原样返回，所以既有的前端断言不受影响。
-		c.sendRunErr("生成回复", runErr)
+		c.sendRunErr(sessionID, "生成回复", runErr)
 	}
-	c.send(map[string]any{"type": "idle", "session_id": sessionID})
-	c.send(map[string]any{"type": "sessions", "items": c.srv.agent.History().List("", false)})
-	// 本轮结束后刷新上下文占用：进度条要跟着对话一起长。
-	c.send(c.srv.contextUsage(sessionID))
-	// 刷新可编辑白名单：又多了几条用户消息，编辑按钮该跟着往后挪。
-	c.send(c.srv.checkpointEvent(sessionID))
+	idleSeq := c.srv.events.NextSeq(sessionID)
+	idleFrame := map[string]any{"type": "idle", "session_id": sessionID, "event_seq": idleSeq}
+	c.srv.events.Record(sessionID, idleSeq, idleFrame)
+	c.broadcastFrame(idleFrame)
+	c.broadcastFrame(map[string]any{"type": "sessions", "items": c.srv.agent.History().List("", false)})
+	c.broadcastFrame(c.srv.contextUsage(sessionID))
+	c.broadcastFrame(c.srv.checkpointEvent(sessionID))
 
 	// 任务结束后发送系统通知。通知失败只记日志，不影响对话结果；主动取消不算完成通知。
 	if ctx.Err() == nil {
@@ -668,9 +715,10 @@ func (c *wsClient) run(sessionID, thinking, trigger, label string, agentFn func(
 func (c *wsClient) notifyDone(sessionID string, runErr error) {
 	now := time.Now()
 
+	snap := c.srv.cfgSnapshot()
 	c.notifyMu.Lock()
-	reason := notifySkipReason(c.srv.cfg.NotifyEnabled(), c.visibilityKnown, c.pageHidden,
-		c.lastNotify, now, c.srv.cfg.NotifyMinInterval())
+	reason := notifySkipReason(snap.NotifyEnabled(), c.visibilityKnown, c.pageHidden,
+		c.lastNotify, now, snap.NotifyMinInterval())
 	if reason == "" {
 		c.lastNotify = now
 	}
@@ -775,6 +823,19 @@ func pushesContextOn(t string) bool {
 func (s *Server) contextUsage(sessionID string) map[string]any {
 	sess, _ := s.agent.History().Get(sessionID)
 	st := s.agent.ContextStat(sess)
+	snap := s.cfgSnapshot()
+
+	effID, effName, _, _ := s.agent.EffectiveModelFor(sess)
+	if effID == "" {
+		effID = snap.LLM.Model
+	}
+	if effName == "" {
+		effName = snap.LLM.DisplayName
+	}
+	sessModelID := ""
+	if sess != nil {
+		sessModelID = sess.ModelIDSnapshot()
+	}
 
 	// 千分比取整再除 10 = 一位小数的百分比（避免为此引入 math 依赖）。
 	percent := float64(0)
@@ -782,23 +843,25 @@ func (s *Server) contextUsage(sessionID string) map[string]any {
 		percent = float64(st.Used*1000/st.Budget) / 10
 	}
 	return map[string]any{
-		"type":         "context",
-		"session_id":   sessionID,
-		"used":         st.Used,
-		"raw":          st.Raw,
-		"budget":       st.Budget,
-		"messages":     st.Messages,
-		"percent":      percent,
-		"compressed":   st.Compressed,
-		"over_budget":  st.OverBudget,
-		"summarized":   st.Summarized,
-		"window":       st.Window,
-		"reserve":      st.Reserve,
-		"model":        s.cfg.LLM.DisplayName,
-		"model_id":     s.cfg.LLM.Model,
-		"total_tokens": st.TotalTokens, // 累计消耗（输入+输出，内存态）
-		"cache_hit":    st.CacheHit,    // 累计缓存命中 tokens
-		"cache_miss":   st.CacheMiss,   // 累计缓存未命中 tokens
+		"type":             "context",
+		"session_id":       sessionID,
+		"used":             st.Used,
+		"raw":              st.Raw,
+		"budget":           st.Budget,
+		"messages":         st.Messages,
+		"percent":          percent,
+		"compressed":       st.Compressed,
+		"over_budget":      st.OverBudget,
+		"summarized":       st.Summarized,
+		"window":           st.Window,
+		"reserve":          st.Reserve,
+		"model":            effName,
+		"model_id":         effID,
+		"session_model_id": sessModelID,
+		"default_model_id": snap.LLM.Model,
+		"total_tokens":     st.TotalTokens, // 累计消耗（输入+输出，内存态）
+		"cache_hit":        st.CacheHit,    // 累计缓存命中 tokens
+		"cache_miss":       st.CacheMiss,   // 累计缓存未命中 tokens
 	}
 }
 
@@ -879,83 +942,6 @@ func clipText(s string, max int) string {
 // 却把 A 会话正在跑的任务杀掉」「同一连接无法并行跑两个会话」的根因。
 // 现在按会话分开：stopSession(sessionID) 只停那一个会话，
 // 运行表是 wsClient.runs（见结构体注释）。
-
-// ---------------------------------------------------------------------------
-// HITL 审批器（实现 tools.Approver）
-// ---------------------------------------------------------------------------
-
-type wsApprover struct {
-	client  *wsClient
-	mu      sync.Mutex
-	next    int
-	pending map[string]chan bool
-	// sessionID 是当前审批所属的会话：前端可能已切到别的会话查看，
-	// 审批卡片要能标注来源，避免被误认为当前会话的操作。
-	sessionID string
-}
-
-// setSession 记录本轮任务所属会话（在 run 启动时调用）。
-func (a *wsApprover) setSession(id string) {
-	a.mu.Lock()
-	a.sessionID = id
-	a.mu.Unlock()
-}
-
-// currentSession 返回当前审批所属会话（无则空串）。
-func (a *wsApprover) currentSession() string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.sessionID
-}
-
-// RequestApproval 向浏览器推送审批请求并阻塞等待决策。
-func (a *wsApprover) RequestApproval(ctx context.Context, req tools.ApprovalRequest) (bool, error) {
-	a.mu.Lock()
-	a.next++
-	id := fmt.Sprintf("ap_%d", a.next)
-	ch := make(chan bool, 1)
-	a.pending[id] = ch
-	a.mu.Unlock()
-
-	defer func() {
-		a.mu.Lock()
-		delete(a.pending, id)
-		a.mu.Unlock()
-	}()
-
-	a.client.send(map[string]any{
-		"type":        "hitl_request",
-		"approval_id": id,
-		"session_id":  a.currentSession(),
-		"tool":        req.Tool,
-		"action":      req.Action,
-		"reason":      req.Reason,
-		"detail":      req.Detail,
-		"diff":        req.Diff,
-		// 子任务身份：并行委派时界面上会同时挂多张审批卡，靠它区分
-		// （中文短语与 session_id 都相同，光看那两个分不出来）。
-		"subagent_id":   req.SubagentID,
-		"subagent_mode": req.SubagentMode,
-	})
-
-	select {
-	case approved := <-ch:
-		return approved, nil
-	case <-ctx.Done():
-		return false, ctx.Err()
-	}
-}
-
-// resolve 处理前端返回的审批决策。
-func (a *wsApprover) resolve(id string, approved bool) {
-	a.mu.Lock()
-	ch, ok := a.pending[id]
-	a.mu.Unlock()
-	if !ok {
-		return
-	}
-	select {
-	case ch <- approved:
-	default:
-	}
-}
+//
+// HITL 审批器已迁移至服务端 ApprovalBroker（见 approval_broker.go），
+// 刷新页面或多标签页切换不再丢失未决审批。

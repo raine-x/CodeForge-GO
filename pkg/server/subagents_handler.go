@@ -40,38 +40,36 @@ func (s *Server) handleSubagentPrefs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// 总开关：与内置插件页共用同一字段与同一套运行时应用逻辑。
-		if body.Enabled != nil {
-			on := *body.Enabled
-			s.cfg.BuiltinPlugins.MultiAgent = &on
-			if s.builtinApply != nil {
-				s.builtinApply(agent.BuiltinMultiAgent.ID, on)
+		snap := s.withCfgWrite(func(c *config.Config) {
+			if body.Enabled != nil {
+				on := *body.Enabled
+				c.BuiltinPlugins.MultiAgent = &on
 			}
-		}
-		if body.MaxConcurrent != nil {
-			// 越界值不报错而是收敛：设置页范围有限，正常不会越界；
-			// 手改 local.yaml 写了 99 时按硬上限处理，比拒绝保存更不容易卡住。
-			s.cfg.Subagents.MaxConcurrent = *body.MaxConcurrent
-		}
-		if body.MaxSteps != nil {
-			// 0 = 继承主 loop 的 max_steps；负数按 0 处理（同样是「继承」）。
-			n := *body.MaxSteps
-			if n < 0 {
-				n = 0
+			if body.MaxConcurrent != nil {
+				c.Subagents.MaxConcurrent = *body.MaxConcurrent
 			}
-			s.cfg.Subagents.MaxSteps = n
-		}
-		if body.AllowWrite != nil {
-			s.cfg.Subagents.AllowWrite = body.AllowWrite
-		}
-		if body.AllowDelete != nil {
-			s.cfg.Subagents.AllowDelete = body.AllowDelete
-		}
-		if body.AllowMemory != nil {
-			s.cfg.Subagents.AllowMemory = body.AllowMemory
+			if body.MaxSteps != nil {
+				n := *body.MaxSteps
+				if n < 0 {
+					n = 0
+				}
+				c.Subagents.MaxSteps = n
+			}
+			if body.AllowWrite != nil {
+				c.Subagents.AllowWrite = body.AllowWrite
+			}
+			if body.AllowDelete != nil {
+				c.Subagents.AllowDelete = body.AllowDelete
+			}
+			if body.AllowMemory != nil {
+				c.Subagents.AllowMemory = body.AllowMemory
+			}
+		})
+		if body.Enabled != nil && s.builtinApply != nil {
+			s.builtinApply(agent.BuiltinMultiAgent.ID, *body.Enabled)
 		}
 
-		if err := s.cfg.SaveState(); err != nil {
+		if err := snap.SaveState(); err != nil {
 			logx.Warnf("子智能体设置已生效但写回运行状态失败（重启后需重新设置）: %v", err)
 		}
 		if s.subagentApply != nil {
@@ -86,18 +84,17 @@ func (s *Server) handleSubagentPrefs(w http.ResponseWriter, r *http.Request) {
 
 // subagentPrefsView 汇总子智能体的当前设置（并发返回收敛后的实际值，而非原始配置）。
 func (s *Server) subagentPrefsView() map[string]any {
+	snap := s.cfgSnapshot()
 	return map[string]any{
-		"enabled":        s.cfg.BuiltinPlugins.MultiAgentEnabled(),
-		"max_concurrent": s.cfg.SubagentMaxConcurrent(),
-		"max_allowed":    config.SubagentConcurrencyCap,
-		// max_steps 原样回显（0 = 继承），steps_effective 给「实际会用多少」，
-		// 前端据此把继承态显示成「跟随主循环（当前 N 步）」。
-		"max_steps":         s.cfg.Subagents.MaxSteps,
+		"enabled":           snap.BuiltinPlugins.MultiAgentEnabled(),
+		"max_concurrent":    snap.SubagentMaxConcurrent(),
+		"max_allowed":       config.SubagentConcurrencyCap,
+		"max_steps":         snap.Subagents.MaxSteps,
 		"max_steps_allowed": config.SubagentStepCap,
-		"steps_inherit":     s.cfg.Subagents.MaxSteps <= 0,
-		"steps_effective":   s.cfg.SubagentMaxSteps(s.cfg.Agent.MaxSteps),
-		"allow_write":       s.cfg.SubagentAllowWrite(),
-		"allow_delete":      s.cfg.SubagentAllowDelete(),
-		"allow_memory":      s.cfg.SubagentAllowMemory(),
+		"steps_inherit":     snap.Subagents.MaxSteps <= 0,
+		"steps_effective":   snap.SubagentMaxSteps(snap.Agent.MaxSteps),
+		"allow_write":       snap.SubagentAllowWrite(),
+		"allow_delete":      snap.SubagentAllowDelete(),
+		"allow_memory":      snap.SubagentAllowMemory(),
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 
+	"codeforge/config"
 	"codeforge/pkg/logx"
 	"codeforge/pkg/platform"
 )
@@ -34,11 +35,12 @@ var bgTypes = map[string]string{
 func (s *Server) handleAppearance(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		app := s.cfgSnapshot().Appearance
 		writeJSON(w, http.StatusOK, map[string]any{
-			"background_set": s.cfg.Appearance.BackgroundPath != "" &&
-				fileExists(s.cfg.Appearance.BackgroundPath),
-			"blur":       s.cfg.Appearance.BackgroundBlur,
-			"brightness": s.cfg.Appearance.BackgroundBrightness,
+			"background_set": app.BackgroundPath != "" &&
+				fileExists(app.BackgroundPath),
+			"blur":       app.BackgroundBlur,
+			"brightness": app.BackgroundBrightness,
 		})
 
 	case http.MethodPost:
@@ -52,45 +54,54 @@ func (s *Server) handleAppearance(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体解析失败: " + err.Error()})
 			return
 		}
-		if body.Clear {
-			s.cfg.Appearance.BackgroundPath = ""
-		} else if p := strings.TrimSpace(body.BackgroundPath); p != "" {
-			if !fileExists(p) {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "背景图文件不存在: " + p})
-				return
+		if !body.Clear {
+			if p := strings.TrimSpace(body.BackgroundPath); p != "" {
+				if !fileExists(p) {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": "背景图文件不存在: " + p})
+					return
+				}
+				if !isBackgroundImage(p) {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": "背景图必须是图片文件"})
+					return
+				}
 			}
-			if !isBackgroundImage(p) {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "背景图必须是图片文件"})
-				return
-			}
-			s.cfg.Appearance.BackgroundPath = p
 		}
-		if body.Blur != nil {
-			n := *body.Blur
-			if n < 0 {
-				n = 0
+		snap := s.withCfgWrite(func(c *config.Config) {
+			if body.Clear {
+				c.Appearance.BackgroundPath = ""
+			} else if p := strings.TrimSpace(body.BackgroundPath); p != "" {
+				c.Appearance.BackgroundPath = p
 			}
-			if n > 40 {
-				n = 40
+			if body.Blur != nil {
+				n := *body.Blur
+				if n < 0 {
+					n = 0
+				}
+				if n > 40 {
+					n = 40
+				}
+				c.Appearance.BackgroundBlur = n
 			}
-			s.cfg.Appearance.BackgroundBlur = n
+			if body.Brightness != nil {
+				n := *body.Brightness
+				if n < 20 {
+					n = 20
+				}
+				if n > 100 {
+					n = 100
+				}
+				c.Appearance.BackgroundBrightness = n
+			}
+		})
+		if err := snap.SaveState(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "外观设置保存失败: " + err.Error()})
+			return
 		}
-		if body.Brightness != nil {
-			n := *body.Brightness
-			if n < 20 {
-				n = 20
-			}
-			if n > 100 {
-				n = 100
-			}
-			s.cfg.Appearance.BackgroundBrightness = n
-		}
-		s.saveState(w, "外观设置保存失败")
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":         true,
-			"background": s.cfg.Appearance.BackgroundPath != "",
-			"blur":       s.cfg.Appearance.BackgroundBlur,
-			"brightness": s.cfg.Appearance.BackgroundBrightness,
+			"background": snap.Appearance.BackgroundPath != "",
+			"blur":       snap.Appearance.BackgroundBlur,
+			"brightness": snap.Appearance.BackgroundBrightness,
 		})
 
 	default:
@@ -104,7 +115,7 @@ func (s *Server) handleAppearanceBackground(w http.ResponseWriter, r *http.Reque
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	p := s.cfg.Appearance.BackgroundPath
+	p := s.cfgSnapshot().Appearance.BackgroundPath
 	if p == "" {
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -192,7 +203,7 @@ func (s *Server) handleAppearancePick(w http.ResponseWriter, r *http.Request) {
 // 工作区根。ConfigDir 为空时更糟 —— filepath.Join("", "x") 会得到 "x"，
 // 直接把图片写到进程的工作目录去（AGENTS.md 记过同类坑：ConfigDir 为空不得拼路径落盘）。
 func (s *Server) bgPickDest() (string, error) {
-	base := strings.TrimSpace(s.cfg.DataDir)
+	base := strings.TrimSpace(s.cfgSnapshot().DataDir)
 	if base == "" {
 		return "", fmt.Errorf("未配置数据目录（data_dir 为空），无法保存选中的图片")
 	}
@@ -250,8 +261,11 @@ func (s *Server) finishBackgroundPick(w http.ResponseWriter, path string, err er
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "背景图必须是图片文件"})
 		return
 	}
-	s.cfg.Appearance.BackgroundPath = p
-	if !s.saveState(w, "外观设置保存失败") {
+	snap := s.withCfgWrite(func(c *config.Config) {
+		c.Appearance.BackgroundPath = p
+	})
+	if err := snap.SaveState(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "外观设置保存失败: " + err.Error()})
 		return
 	}
 	// background:true 是给前端的「已落库」确认信号（前端据此决定是否补一次显式保存）。
@@ -262,7 +276,8 @@ func (s *Server) finishBackgroundPick(w http.ResponseWriter, path string, err er
 // 返回 false 表示已写出 500 响应，调用方必须立即 return
 // （否则会二次写 body，产出拼接的坏 JSON）。
 func (s *Server) saveState(w http.ResponseWriter, what string) bool {
-	if err := s.cfg.SaveState(); err != nil {
+	snap := s.cfgSnapshot()
+	if err := snap.SaveState(); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": what + ": " + err.Error()})
 		return false
 	}

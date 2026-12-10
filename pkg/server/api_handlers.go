@@ -61,13 +61,15 @@ func (s *Server) handlePerm(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		mode := strings.ToLower(strings.TrimSpace(body.Mode))
-		if mode != "readonly" && mode != "ask" && mode != "auto" {
+		if mode != "readonly" && mode != "ask" && mode != "accept_edits" && mode != "auto" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效权限模式: " + body.Mode})
 			return
 		}
 		s.executor.Policy().SetMode(mode)
-		s.cfg.Security.PermissionMode = mode
-		_ = s.cfg.SaveState()
+		snap := s.withCfgWrite(func(c *config.Config) {
+			c.Security.PermissionMode = mode
+		})
+		_ = snap.SaveState()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": mode})
 
 	default:
@@ -110,7 +112,8 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		next := *s.cfg
+		cur := s.cfgSnapshot()
+		next := cur
 		if body.MaxSteps != nil {
 			var n int
 			if err := json.Unmarshal(body.MaxSteps, &n); err != nil || n < 1 {
@@ -165,7 +168,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 
 		var provider llm.Provider
-		if next.LLM != s.cfg.LLM {
+		if next.LLM != cur.LLM {
 			var err error
 			provider, err = llm.NewProvider(next.LLM)
 			if err != nil {
@@ -177,12 +180,19 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存配置失败: " + err.Error()})
 			return
 		}
-		s.cfg.LLM = next.LLM
+		s.withCfgWrite(func(c *config.Config) {
+			c.LLM = next.LLM
+			if body.MaxSteps != nil {
+				c.Agent.MaxSteps = next.Agent.MaxSteps
+			}
+		})
 		if body.MaxSteps != nil {
-			s.cfg.Agent.MaxSteps = next.Agent.MaxSteps
 			s.agent.SetMaxSteps(next.Agent.MaxSteps)
 		}
 		if provider != nil {
+			if s.modelPool != nil {
+				s.modelPool.InvalidateAll()
+			}
 			s.agent.SetProvider(provider)
 			s.agent.SetLLMConfig(next.LLM)
 			s.SyncContextWindow()
@@ -196,37 +206,38 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 
 // configView 返回脱敏后的配置视图（绝不返回 API Key 明文）。
 func (s *Server) configView() map[string]any {
+	snap := s.cfgSnapshot()
 	workDir := ""
 	if s.fs != nil {
 		workDir = s.fs.Root()
 	}
+	pinned := snap.PinnedModels
+	if pinned == nil {
+		pinned = []string{}
+	}
 	return map[string]any{
-		"provider":     s.cfg.LLM.Provider,
-		"permission":   s.executor.Policy().Mode(),
-		"base_url":     s.cfg.LLM.BaseURL,
-		"model":        s.cfg.LLM.Model,
-		"display_name": s.cfg.LLM.DisplayName,
-		"max_tokens":   s.cfg.LLM.MaxTokens,
-		"max_steps":    s.cfg.Agent.MaxSteps,
-		"temperature":  s.cfg.LLM.Temperature,
-		// 重试策略：前端设置页可调（次数 / 间隔模式 / 基础间隔）。
-		"retry_max_attempts": s.cfg.LLM.MaxAttempts,
-		"retry_mode":         s.cfg.LLM.RetryMode,
-		"retry_interval_sec": s.cfg.LLM.RetryBackoffMs / 1000,
-		"api_key_set":        s.cfg.LLM.APIKey != "",
-		"api_key_masked":     s.cfg.MaskedAPIKey(),
+		"provider":           snap.LLM.Provider,
+		"permission":         s.executor.Policy().Mode(),
+		"base_url":           snap.LLM.BaseURL,
+		"model":              snap.LLM.Model,
+		"display_name":       snap.LLM.DisplayName,
+		"max_tokens":         snap.LLM.MaxTokens,
+		"max_steps":          snap.Agent.MaxSteps,
+		"temperature":        snap.LLM.Temperature,
+		"retry_max_attempts": snap.LLM.MaxAttempts,
+		"retry_mode":         snap.LLM.RetryMode,
+		"retry_interval_sec": snap.LLM.RetryBackoffMs / 1000,
+		"api_key_set":        snap.LLM.APIKey != "",
+		"api_key_masked":     snap.MaskedAPIKey(),
 		"platform":           platformName(),
 		"work_dir":           workDir,
 		"tools":              s.registry.Names(),
-		// 当前生效模型是否仍在模型库中：删除模型库最后一条后 local.yaml 的
-		// 生效配置仍在（对话可用），但界面应提示「库已空、去设置里添加」，
-		// 而不是照常显示模型名。
+		"pinned_models":      pinned,
 		"model_in_library": func() bool {
-			_, ok := s.ModelStore().Find(s.cfg.LLM.Model)
-			return ok || strings.TrimSpace(s.cfg.LLM.Model) == ""
+			_, ok := s.ModelStore().Find(snap.LLM.Model)
+			return ok || strings.TrimSpace(snap.LLM.Model) == ""
 		}(),
-		// 思考强度分级：随上游协议动态返回（steps 枚举 / range 区间 / none 不支持）
-		"thinking": llm.ThinkingSpecFor(s.cfg.LLM.Provider),
+		"thinking": llm.ThinkingSpecFor(snap.LLM.Provider),
 	}
 }
 
@@ -757,7 +768,8 @@ func (s *Server) handleMemory(w http.ResponseWriter, r *http.Request) {
 
 // pluginsPath 返回 plugins.yaml 路径（与配置文件同目录）。
 func (s *Server) pluginsPath() string {
-	return filepath.Join(s.cfg.ConfigDir(), "plugins.yaml")
+	snap := s.cfgSnapshot()
+	return filepath.Join(snap.ConfigDir(), "plugins.yaml")
 }
 
 // handlePlugins MCP/插件管理：列表 / 添加（热加载）/ 启停 / 删除。

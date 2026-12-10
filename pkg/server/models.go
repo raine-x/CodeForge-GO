@@ -251,7 +251,8 @@ func (s *Server) resolveEntryKey(m config.ModelEntry, supplied string) string {
 // 供应商那个漏掉了 active 与 key_plain —— 前端一旦改走那个入口，供应商页的
 // 「查看密钥」就会静默失效，且不报任何错。统一到这里，避免再次分叉。
 func (s *Server) modelLibraryPayload() map[string]any {
-	active := s.cfg.LLM.Model
+	snap := s.cfgSnapshot()
+	active := snap.LLM.Model
 	ps := s.ProviderStore()
 	models := s.ModelStore().SanitizedResolved(ps)
 	providers := ps.Sanitized()
@@ -268,14 +269,6 @@ func (s *Server) modelLibraryPayload() map[string]any {
 		}
 	}
 
-	// 供应商明文 key：**每个都回填**，不再只给「当前生效模型所属」那一个。
-	//
-	// 早先只回填 active 那一个，结果是：切到别的供应商，密钥框就是空的 ——
-	// 用户看到的现象是「已经保存的供应商，下次打开不显示 APIKEY 了」，以为没存上。
-	// 供应商页本来就是用来核对/修改密钥的地方，全部回填才符合预期。
-	//
-	// 暴露面没有变大：这份载荷只发给同源的本地页面，密钥框是 type=password
-	// （默认掩码，点眼睛才显示明文），所以截图里也不会直接露出密钥。
 	for _, pv := range providers {
 		id, _ := pv["id"].(string)
 		p, ok := ps.Find(id)
@@ -286,10 +279,15 @@ func (s *Server) modelLibraryPayload() map[string]any {
 			pv["key_plain"] = v
 		}
 	}
+	pinned := snap.PinnedModels
+	if pinned == nil {
+		pinned = []string{}
+	}
 	return map[string]any{
 		"models":    models,
 		"providers": providers,
 		"active":    active,
+		"pinned":    pinned,
 	}
 }
 
@@ -364,9 +362,12 @@ func (s *Server) handleModelSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存模型库失败: " + err.Error()})
 		return
 	}
+	if s.modelPool != nil {
+		s.modelPool.Invalidate(m.ID)
+	}
 	// 编辑的是当前生效模型 → 实时热切换（与「应用」等价），改动即刻生效，
 	// 免去用户再点一次「应用」。非当前模型只入库，待「应用」时再切换。
-	if m.ID == s.cfg.LLM.Model {
+	if m.ID == s.cfgSnapshot().LLM.Model {
 		if err := s.applyModelEntry(m, m.KeyValue); err != nil {
 			writeErr(w, http.StatusBadRequest, "保存模型", err)
 			return
@@ -413,6 +414,9 @@ func (s *Server) handleModelDelete(w http.ResponseWriter, r *http.Request) {
 	if err := store.Save(); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存模型库失败: " + err.Error()})
 		return
+	}
+	if s.modelPool != nil {
+		s.modelPool.Invalidate(body.Model)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":     true,
@@ -490,6 +494,143 @@ func (s *Server) handleModelApply(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": s.configView()})
 }
 
+// handleSessionModel 为指定会话独立绑定/切换模型（不改全局默认配置、不影响其他会话）。
+//
+//	POST /api/sessions/model  {session_id, model_id}
+//
+// model_id 为空串表示解除会话级绑定，跟随全局默认模型。
+func (s *Server) handleSessionModel(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		SessionID string `json:"session_id"`
+		ModelID   string `json:"model_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体解析失败"})
+		return
+	}
+	sid := strings.TrimSpace(req.SessionID)
+	if sid == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少 session_id"})
+		return
+	}
+	sess, found := s.agent.History().Get(sid)
+	if !found || sess == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "会话不存在: " + sid})
+		return
+	}
+
+	modelID := strings.TrimSpace(req.ModelID)
+	displayName := ""
+	if modelID != "" {
+		m, ok := s.ModelStore().Find(modelID)
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]any{
+				"error": "模型不在库中，请先在「设置 → 模型」里添加: " + modelID,
+			})
+			return
+		}
+		if s.modelPool != nil {
+			h, err := s.modelPool.Get(modelID)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, "切换会话模型", err)
+				return
+			}
+			displayName = h.DisplayName
+		} else {
+			displayName = m.DisplayName()
+		}
+		// 目标模型窗口更小时，先安全自动压缩一次，避免下一轮直接超窗。
+		if m.CtxIn > 0 {
+			if over := s.agent.SessionOverflowFor(sess, m.CtxIn); over > 0 {
+				if _, err := s.agent.CompressNow(r.Context(), sid); err != nil {
+					logx.Warnf("会话=%s 切换会话模型前自动压缩失败：%v", sid, err)
+				}
+				if sess2, ok2 := s.agent.History().Get(sid); ok2 && sess2 != nil {
+					if over2 := s.agent.SessionOverflowFor(sess2, m.CtxIn); over2 > 0 {
+						writeJSON(w, http.StatusConflict, map[string]any{
+							"ok": false,
+							"error": fmt.Sprintf(
+								"已尝试压缩上下文，但仍放不进该模型的窗口（压缩后约 %s tokens，模型上限 %s tokens）。",
+								humanTokens(s.agent.RequestViewTokens(sess2)),
+								humanTokens(m.CtxIn)),
+							"code": "context_overflow",
+						})
+						return
+					}
+				}
+			}
+		}
+	} else {
+		snap := s.cfgSnapshot()
+		displayName = snap.LLM.DisplayName
+		if displayName == "" {
+			displayName = snap.LLM.Model
+		}
+	}
+
+	if err := s.agent.History().SetSessionModel(sid, modelID); err != nil {
+		writeErr(w, http.StatusInternalServerError, "保存会话模型绑定", err)
+		return
+	}
+	ctxView := s.contextUsage(sid)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"session_id":   sid,
+		"model_id":     modelID,
+		"display_name": displayName,
+		"context":      ctxView,
+	})
+}
+
+// handleModelsPinned 查询或保存输入栏快速切换区固定的常用模型 ID 列表。
+//
+//	GET  /api/models/pinned -> {pinned: [...]}
+//	POST /api/models/pinned {models: [...]} -> {ok: true, pinned: [...]}
+func (s *Server) handleModelsPinned(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		pinned := s.cfgSnapshot().PinnedModels
+		if pinned == nil {
+			pinned = []string{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"pinned": pinned})
+
+	case http.MethodPost:
+		var body struct {
+			Models []string `json:"models"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体解析失败"})
+			return
+		}
+		seen := make(map[string]bool, len(body.Models))
+		clean := make([]string, 0, len(body.Models))
+		for _, id := range body.Models {
+			id = strings.TrimSpace(id)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			clean = append(clean, id)
+		}
+		snap := s.withCfgWrite(func(c *config.Config) {
+			c.PinnedModels = clean
+		})
+		if err := snap.SaveState(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存常用模型失败: " + err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "pinned": clean})
+
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
 // humanTokens 把 token 数格式化成易读单位（12.3k / 1.2M），供提示文案使用。
 func humanTokens(n int) string {
 	if n >= 1000000 {
@@ -514,31 +655,24 @@ func (s *Server) applyModelEntry(m config.ModelEntry, supplied string) error {
 	if key == "" {
 		return fmt.Errorf("该模型没有可用密钥（环境变量未设置，供应商与条目上都没有明文），请在设置中补填")
 	}
-	llm := &s.cfg.LLM
-	llm.Model = m.ID
-	llm.DisplayName = m.DisplayName()
-	llm.BaseURL = strings.TrimSpace(e.BaseURL)
-	llm.Provider = e.Protocol
-	llm.APIKey = key
-	// 模型条目里设置的「输出上限」（tokens，无单位直填）落到实际请求的 max_tokens；
-	// 未设置（0）时保留现有配置值。
-	if m.CtxOut > 0 {
-		llm.MaxTokens = m.CtxOut
-	}
-	// 多模态能力声明：整体覆盖，含 nil。
-	//
-	// ⚠️ 必须无条件赋值 —— 见 config.ResolveModelCredentials 里同名注释：
-	// 新条目没声明而不清空，会把上一个模型的能力扣到新模型头上。
-	llm.Vision = m.Vision
-	llm.Video = m.Video
-	// RPM 整体覆盖（含 0），理由同 vision/video：不能把上一个模型的值留下来。
-	llm.RPM = m.RPM
+	snap := s.withCfgWrite(func(c *config.Config) {
+		llmCfg := &c.LLM
+		llmCfg.Model = m.ID
+		llmCfg.DisplayName = m.DisplayName()
+		llmCfg.BaseURL = strings.TrimSpace(e.BaseURL)
+		llmCfg.Provider = e.Protocol
+		llmCfg.APIKey = key
+		if m.CtxOut > 0 {
+			llmCfg.MaxTokens = m.CtxOut
+		}
+		llmCfg.Vision = m.Vision
+		llmCfg.Video = m.Video
+		llmCfg.RPM = m.RPM
+	})
 	if err := s.rebuildProvider(); err != nil {
 		return err
 	}
-	// 运行状态写 state.yaml。这里也是明文密钥的落盘点：阶段 3 把 llm 段缩成
-	// 一个 model id 之后，密钥就只留在 providers.yaml / models.yaml 里了。
-	if err := s.cfg.SaveState(); err != nil {
+	if err := snap.SaveState(); err != nil {
 		logx.Warnf("模型已切换但写回运行状态失败（重启后需重新应用）: %v", err)
 	}
 	return nil

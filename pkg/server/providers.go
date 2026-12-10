@@ -167,10 +167,13 @@ func (s *Server) handleProviderSave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存供应商库失败: " + err.Error()})
 		return
 	}
+	if s.modelPool != nil {
+		s.modelPool.InvalidateAll()
+	}
 
 	// 当前生效模型若挂在这个供应商下，把改动立刻应用到运行配置。
 	hot := false
-	if m, ok := s.ModelStore().Find(s.cfg.LLM.Model); ok &&
+	if m, ok := s.ModelStore().Find(s.cfgSnapshot().LLM.Model); ok &&
 		strings.EqualFold(strings.TrimSpace(m.ProviderID), p.ID) {
 		if err := s.applyModelEntry(m, ""); err == nil {
 			hot = true
@@ -226,6 +229,9 @@ func (s *Server) handleProviderDelete(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存模型库失败: " + err.Error()})
 			return
 		}
+	}
+	if s.modelPool != nil {
+		s.modelPool.InvalidateAll()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,

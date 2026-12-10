@@ -177,6 +177,9 @@ type Config struct {
 	// 内置插件开关（增强能力，见 BuiltinPluginsConfig）。
 	BuiltinPlugins BuiltinPluginsConfig `yaml:"builtin_plugins"`
 
+	// PinnedModels 是用户固定在输入栏快速切换区的常用模型 ID 列表。
+	PinnedModels []string `yaml:"pinned_models,omitempty"`
+
 	// configDir 记录配置目录，供 Save 使用。
 	configDir string `yaml:"-"`
 }

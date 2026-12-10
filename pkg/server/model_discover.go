@@ -47,15 +47,16 @@ func (s *Server) handleModelDiscover(w http.ResponseWriter, r *http.Request) {
 	// 也保证了「列出上游模型」用的就是该供应商真实生效的那一份配置。
 	req = s.applyProviderDefaults(req)
 
+	snapLLM := s.cfgSnapshot().LLM
 	proto := config.NormalizeModelProtocol(req.Protocol)
 	base := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
 	if base == "" {
-		base = strings.TrimRight(strings.TrimSpace(s.cfg.LLM.BaseURL), "/")
+		base = strings.TrimRight(strings.TrimSpace(snapLLM.BaseURL), "/")
 	}
 	key := strings.TrimSpace(req.resolveKey())
 	keyFromActive := false
 	if key == "" {
-		if v := strings.TrimSpace(s.cfg.LLM.APIKey); v != "" {
+		if v := strings.TrimSpace(snapLLM.APIKey); v != "" {
 			key, keyFromActive = v, true
 		}
 	}
@@ -367,6 +368,11 @@ func (s *Server) handleModelSaveBatch(w http.ResponseWriter, r *http.Request) {
 		if err := store.Save(); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存模型库失败: " + err.Error()})
 			return
+		}
+		if s.modelPool != nil {
+			for _, id := range added {
+				s.modelPool.Invalidate(id)
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

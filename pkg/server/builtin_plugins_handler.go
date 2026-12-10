@@ -16,19 +16,20 @@ func (s *Server) SetBuiltinPluginApply(fn func(id string, on bool)) { s.builtinA
 
 // builtinEnabled 返回内置插件当前启用状态（配置为唯一权威）。
 func (s *Server) builtinEnabled(id string) bool {
+	bp := s.cfgSnapshot().BuiltinPlugins
 	switch id {
 	case agent.BuiltinSkillCreator.ID:
-		return s.cfg.BuiltinPlugins.SkillCreatorEnabled()
+		return bp.SkillCreatorEnabled()
 	case agent.BuiltinMultiAgent.ID:
-		return s.cfg.BuiltinPlugins.MultiAgentEnabled()
+		return bp.MultiAgentEnabled()
 	case agent.BuiltinPlan.ID:
-		return s.cfg.BuiltinPlugins.PlanEnabled()
+		return bp.PlanEnabled()
 	case agent.BuiltinGoalMode.ID:
-		return s.cfg.BuiltinPlugins.GoalModeEnabled()
+		return bp.GoalModeEnabled()
 	case agent.BuiltinVulnerabilityResearch.ID:
-		return s.cfg.BuiltinPlugins.VulnerabilityResearchEnabled()
+		return bp.VulnerabilityResearchEnabled()
 	case agent.BuiltinReverseAnalysis.ID:
-		return s.cfg.BuiltinPlugins.ReverseAnalysisEnabled()
+		return bp.ReverseAnalysisEnabled()
 	default:
 		return false
 	}
@@ -36,23 +37,29 @@ func (s *Server) builtinEnabled(id string) bool {
 
 // setBuiltinEnabled 写回开关状态并持久化到 state.yaml。
 func (s *Server) setBuiltinEnabled(id string, on bool) error {
-	switch id {
-	case agent.BuiltinSkillCreator.ID:
-		s.cfg.BuiltinPlugins.SkillCreator = &on
-	case agent.BuiltinMultiAgent.ID:
-		s.cfg.BuiltinPlugins.MultiAgent = &on
-	case agent.BuiltinPlan.ID:
-		s.cfg.BuiltinPlugins.Plan = &on
-	case agent.BuiltinGoalMode.ID:
-		s.cfg.BuiltinPlugins.GoalMode = &on
-	case agent.BuiltinVulnerabilityResearch.ID:
-		s.cfg.BuiltinPlugins.VulnerabilityResearch = &on
-	case agent.BuiltinReverseAnalysis.ID:
-		s.cfg.BuiltinPlugins.ReverseAnalysis = &on
-	default:
+	known := true
+	snap := s.withCfgWrite(func(c *config.Config) {
+		switch id {
+		case agent.BuiltinSkillCreator.ID:
+			c.BuiltinPlugins.SkillCreator = &on
+		case agent.BuiltinMultiAgent.ID:
+			c.BuiltinPlugins.MultiAgent = &on
+		case agent.BuiltinPlan.ID:
+			c.BuiltinPlugins.Plan = &on
+		case agent.BuiltinGoalMode.ID:
+			c.BuiltinPlugins.GoalMode = &on
+		case agent.BuiltinVulnerabilityResearch.ID:
+			c.BuiltinPlugins.VulnerabilityResearch = &on
+		case agent.BuiltinReverseAnalysis.ID:
+			c.BuiltinPlugins.ReverseAnalysis = &on
+		default:
+			known = false
+		}
+	})
+	if !known {
 		return nil // 未知插件：仅运行态应用，不落盘
 	}
-	return s.cfg.SaveState()
+	return snap.SaveState()
 }
 
 // builtinSettingDesc 描述插件的一个数值可调项（当前只有目标模式的自循环轮数）。
@@ -74,7 +81,7 @@ func (s *Server) builtinSetting(id string) *builtinSettingDesc {
 	}
 	return &builtinSettingDesc{
 		Label: "自循环轮数",
-		Value: s.cfg.BuiltinPlugins.GoalModeRounds(),
+		Value: s.cfgSnapshot().BuiltinPlugins.GoalModeRounds(),
 		Min:   1,
 		Max:   config.GoalModeMaxRoundsCap,
 		Unit:  "轮",
@@ -141,7 +148,9 @@ func (s *Server) handleBuiltinPlugins(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "该插件没有可调项: " + body.ID})
 				return
 			}
-			s.cfg.BuiltinPlugins.GoalModeMaxRounds = *body.Value
+			s.withCfgWrite(func(c *config.Config) {
+				c.BuiltinPlugins.GoalModeMaxRounds = *body.Value
+			})
 			// 立刻同步进工具：轮数写在 schema 与 Description 里，
 			// 不同步的话模型会按旧数字规划，界面上显示的也是旧值。
 			if s.builtinApply != nil {
@@ -158,7 +167,8 @@ func (s *Server) handleBuiltinPlugins(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			// 只改了数值也要落盘，否则重启后回默认值。
-			if err := s.cfg.SaveState(); err != nil {
+			snap := s.cfgSnapshot()
+			if err := snap.SaveState(); err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存配置失败: " + err.Error()})
 				return
 			}

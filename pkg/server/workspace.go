@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"codeforge/config"
 	"codeforge/pkg/agent"
 	"codeforge/pkg/logx"
 )
@@ -87,8 +88,10 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 // 使选择在重启后依然生效。失败只记日志，不阻断切换本身。
 func (s *Server) persistWorkDir(dir string) {
 	dir = filepath.Clean(dir)
-	s.cfg.Agent.WorkDir = dir
-	if err := s.cfg.SaveState(); err != nil {
+	snap := s.withCfgWrite(func(c *config.Config) {
+		c.Agent.WorkDir = dir
+	})
+	if err := snap.SaveState(); err != nil {
 		logx.Warnf("工作区已切换但写回运行状态失败（重启后需重新选择）: %v", err)
 	}
 }
@@ -190,9 +193,10 @@ func (s *Server) anySessionRunning() bool {
 func (s *Server) handleNotifyPrefs(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		snap := s.cfgSnapshot()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"enabled":         s.cfg.NotifyEnabled(),
-			"min_interval_ms": s.cfg.NotifyMinInterval().Milliseconds(),
+			"enabled":         snap.NotifyEnabled(),
+			"min_interval_ms": snap.NotifyMinInterval().Milliseconds(),
 		})
 
 	case http.MethodPost:
@@ -208,11 +212,13 @@ func (s *Server) handleNotifyPrefs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		on := *body.Enabled
-		s.cfg.Notify.Enabled = &on
-		if err := s.cfg.SaveState(); err != nil {
+		snap := s.withCfgWrite(func(c *config.Config) {
+			c.Notify.Enabled = &on
+		})
+		if err := snap.SaveState(); err != nil {
 			logx.Warnf("通知开关已生效但写回运行状态失败（重启后需重新设置）: %v", err)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": s.cfg.NotifyEnabled()})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": snap.NotifyEnabled()})
 
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)

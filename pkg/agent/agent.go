@@ -60,6 +60,7 @@ type Event struct {
 	// 整屏拽回旧会话（loadSession 是允许运行中调用的）。
 	SessionID   string            `json:"session_id,omitempty"`
 	ModelID     string            `json:"model_id,omitempty"`
+	Seq         int64             `json:"event_seq,omitempty"`
 	Step        int               `json:"step,omitempty"`
 	Text        string            `json:"text,omitempty"`
 	ToolCallID  string            `json:"tool_call_id,omitempty"`

@@ -49,6 +49,7 @@ type Undoer interface {
 
 // Server 是 CodeForge 的 Web 服务。
 type Server struct {
+	cfgMu    sync.RWMutex
 	cfg      *config.Config
 	agent    *agent.Agent
 	executor *tools.Executor
@@ -63,6 +64,16 @@ type Server struct {
 	// providerStore 是模型连接信息的归属地（config/providers.yaml）：
 	// 模型条目只留 id，Base URL / 协议 / 密钥由它统一持有。
 	providerStore *config.ProviderStore
+	// modelPool 按 model_id 懒加载并热缓存 LLM Provider 句柄，支持多会话独立切模。
+	modelPool *llm.ModelPool
+
+	// approvals 托管全部活跃 WS 连接与未决 HITL 审批（刷新页面不丢失审批）。
+	approvals *ApprovalBroker
+	// events 维护每会话单调递增 event_seq 的有界事件环形缓冲（断线重连补放）。
+	events *EventLog
+	// detachedRuns 保存 WS 断连时仍有未决审批或其它活跃标签页的后台会话取消句柄。
+	detachedMu   sync.Mutex
+	detachedRuns map[string]context.CancelFunc
 
 	// plugins 是插件配置（侧栏 MCP 入口展示用）。
 	plugins []config.PluginConfig
@@ -96,8 +107,15 @@ func New(cfg *config.Config, ag *agent.Agent, executor *tools.Executor, registry
 		token:         randomToken(),
 		modelStore:    config.NewModelStore(modelStorePath(cfg)),
 		providerStore: config.NewProviderStore(providerStorePath(cfg)),
+		approvals:     NewApprovalBroker(),
+		events:        NewEventLog(),
+		detachedRuns:  make(map[string]context.CancelFunc),
 		plugins:       cfg.Plugins,
 		done:          make(chan struct{}),
+	}
+	s.modelPool = llm.NewModelPool(s.resolveModelConfig)
+	if s.agent != nil {
+		s.agent.SetModelPool(s.modelPool)
 	}
 	// 把旧 models.yaml（每条模型各自保存 base_url + 密钥）归并成供应商。
 	// 失败只记日志不阻断启动：迁移不了顶多维持旧格式，模型照常可用。
@@ -108,6 +126,133 @@ func New(cfg *config.Config, ag *agent.Agent, executor *tools.Executor, registry
 	// 从第一轮对话就生效，而不是等用户在设置里点一次「应用」。
 	s.SyncContextWindow()
 	return s
+}
+
+// cfgSnapshot 返回配置的并发安全值拷贝（深拷贝可变切片字段）。
+func (s *Server) cfgSnapshot() config.Config {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	if s.cfg == nil {
+		return config.Config{}
+	}
+	cp := *s.cfg
+	if len(s.cfg.PinnedModels) > 0 {
+		cp.PinnedModels = append([]string(nil), s.cfg.PinnedModels...)
+	}
+	return cp
+}
+
+// withCfgWrite 在写锁内修改 s.cfg 并返回修改后的值拷贝（供锁外 SaveState）。
+func (s *Server) withCfgWrite(fn func(*config.Config)) config.Config {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if s.cfg == nil {
+		return config.Config{}
+	}
+	fn(s.cfg)
+	cp := *s.cfg
+	if len(s.cfg.PinnedModels) > 0 {
+		cp.PinnedModels = append([]string(nil), s.cfg.PinnedModels...)
+	}
+	return cp
+}
+
+// ModelPool 返回多模型热缓存池。
+func (s *Server) ModelPool() *llm.ModelPool { return s.modelPool }
+
+// Approvals 返回服务端审批托管中心。
+func (s *Server) Approvals() *ApprovalBroker { return s.approvals }
+
+// Events 返回会话事件序号环形缓冲。
+func (s *Server) Events() *EventLog { return s.events }
+
+// resolveModelConfig 根据 model_id 从模型库/供应商库解析完整 LLMConfig 与上下文窗口。
+func (s *Server) resolveModelConfig(modelID string) (config.LLMConfig, int, int, error) {
+	id := strings.TrimSpace(modelID)
+	if id == "" {
+		return config.LLMConfig{}, 0, 0, fmt.Errorf("模型 id 不能为空")
+	}
+	snap := s.cfgSnapshot()
+	if m, ok := s.ModelStore().Find(id); ok {
+		resolved := s.resolveModel(m)
+		key := s.resolveEntryKey(m, "")
+		if key == "" {
+			if strings.EqualFold(id, snap.LLM.Model) && strings.TrimSpace(snap.LLM.APIKey) != "" {
+				key = strings.TrimSpace(snap.LLM.APIKey)
+			} else {
+				return config.LLMConfig{}, 0, 0, fmt.Errorf("模型 %s 没有可用密钥（请检查供应商/模型密钥或环境变量）", id)
+			}
+		}
+		llmCfg := snap.LLM
+		llmCfg.Model = m.ID
+		llmCfg.DisplayName = m.DisplayName()
+		llmCfg.BaseURL = strings.TrimSpace(resolved.BaseURL)
+		llmCfg.Provider = resolved.Protocol
+		llmCfg.APIKey = key
+		if m.CtxOut > 0 {
+			llmCfg.MaxTokens = m.CtxOut
+		}
+		llmCfg.Vision = m.Vision
+		llmCfg.Video = m.Video
+		llmCfg.RPM = m.RPM
+		return llmCfg, m.CtxIn, m.CtxOut, nil
+	}
+	if strings.EqualFold(id, snap.LLM.Model) && strings.TrimSpace(snap.LLM.Model) != "" {
+		return snap.LLM, 0, 0, nil
+	}
+	return config.LLMConfig{}, 0, 0, fmt.Errorf("模型不在模型库中: %s", id)
+}
+
+func (s *Server) detachRun(sessionID string, cancel context.CancelFunc) {
+	if sessionID == "" || cancel == nil {
+		return
+	}
+	s.detachedMu.Lock()
+	old := s.detachedRuns[sessionID]
+	s.detachedRuns[sessionID] = cancel
+	s.detachedMu.Unlock()
+	if old != nil {
+		old()
+	}
+}
+
+func (s *Server) cancelDetached(sessionID string) bool {
+	if sessionID == "" {
+		return false
+	}
+	s.detachedMu.Lock()
+	cancel, ok := s.detachedRuns[sessionID]
+	delete(s.detachedRuns, sessionID)
+	s.detachedMu.Unlock()
+	if ok && cancel != nil {
+		cancel()
+		return true
+	}
+	return false
+}
+
+func (s *Server) clearDetached(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	s.detachedMu.Lock()
+	delete(s.detachedRuns, sessionID)
+	s.detachedMu.Unlock()
+}
+
+func (s *Server) cancelAllDetached() {
+	s.detachedMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(s.detachedRuns))
+	for id, fn := range s.detachedRuns {
+		cancels = append(cancels, fn)
+		delete(s.detachedRuns, id)
+	}
+	s.detachedMu.Unlock()
+	for _, fn := range cancels {
+		if fn != nil {
+			fn()
+		}
+	}
 }
 
 // modelStorePath 返回模型库落盘路径。
@@ -135,20 +280,22 @@ func (s *Server) Done() <-chan struct{} { return s.done }
 func (s *Server) Token() string { return s.token }
 
 // Port 返回监听端口（唯一来源：全局配置文件 config/default.yaml 的 server.port）。
-func (s *Server) Port() int { return s.cfg.Server.Port }
+func (s *Server) Port() int { return s.cfgSnapshot().Server.Port }
 
 // Addr 返回监听地址。
 func (s *Server) Addr() string {
-	return net.JoinHostPort(s.cfg.Server.Host, strconv.Itoa(s.cfg.Server.Port))
+	sc := s.cfgSnapshot().Server
+	return net.JoinHostPort(sc.Host, strconv.Itoa(sc.Port))
 }
 
 // URL 返回访问地址（不含任何 Token 参数）。
 func (s *Server) URL() string {
-	host := s.cfg.Server.Host
+	sc := s.cfgSnapshot().Server
+	host := sc.Host
 	if host == "" || host == "0.0.0.0" || host == "::" {
 		host = "127.0.0.1"
 	}
-	return fmt.Sprintf("http://%s:%d/", host, s.Port())
+	return fmt.Sprintf("http://%s:%d/", host, sc.Port)
 }
 
 // Routes 构造 HTTP 路由表（便于测试注入）。
@@ -161,6 +308,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/tree", s.requireAuth(s.handleTree))
 	mux.HandleFunc("/api/sessions", s.requireAuth(s.handleSessions))
 	mux.HandleFunc("/api/sessions/rewind", s.requireAuth(s.handleRewind))
+	mux.HandleFunc("/api/sessions/model", s.requireAuth(s.handleSessionModel))
 	mux.HandleFunc("/api/workspaces", s.requireAuth(s.handleWorkspaces))
 	mux.HandleFunc("/api/memory", s.requireAuth(s.handleMemory))
 	mux.HandleFunc("/api/skills", s.requireAuth(s.handleSkills))
@@ -186,6 +334,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/models/save", s.requireAuth(s.handleModelSave))
 	mux.HandleFunc("/api/models/delete", s.requireAuth(s.handleModelDelete))
 	mux.HandleFunc("/api/models/apply", s.requireAuth(s.handleModelApply))
+	mux.HandleFunc("/api/models/pinned", s.requireAuth(s.handleModelsPinned))
 	mux.HandleFunc("/api/providers/list", s.requireAuth(s.handleProviderList))
 	mux.HandleFunc("/api/providers/save", s.requireAuth(s.handleProviderSave))
 	mux.HandleFunc("/api/providers/delete", s.requireAuth(s.handleProviderDelete))
@@ -208,7 +357,7 @@ func (s *Server) Start() error {
 			return fmt.Errorf("监听 %s 失败：端口已被占用。"+
 				"请执行 codeforge stop 关闭现有实例（或手动关闭占用进程），"+
 				"或修改全局配置 config/default.yaml 中的 server.port（当前 %d）",
-				addr, s.cfg.Server.Port)
+				addr, s.Port())
 		}
 		return fmt.Errorf("监听 %s 失败: %w", addr, err)
 	}
@@ -244,6 +393,7 @@ func isAddrInUse(err error) bool {
 // Shutdown 优雅关闭服务。
 func (s *Server) Shutdown(ctx context.Context) error {
 	defer s.shutdownMu.Do(func() { close(s.done) })
+	s.cancelAllDetached()
 	if s.srv == nil {
 		return nil
 	}
@@ -368,12 +518,18 @@ func randomToken() string {
 // （MaxTokens/Temperature 随模型条目「输出上限」等热切换）与上下文窗口
 // （压缩阈值随之切换）。
 func (s *Server) rebuildProvider() error {
-	p, err := llm.NewProvider(s.cfg.LLM)
+	llmCfg := s.cfgSnapshot().LLM
+	p, err := llm.NewProvider(llmCfg)
 	if err != nil {
 		return err
 	}
-	s.agent.SetProvider(p)
-	s.agent.SetLLMConfig(s.cfg.LLM)
+	if s.modelPool != nil {
+		s.modelPool.InvalidateAll()
+	}
+	if s.agent != nil {
+		s.agent.SetProvider(p)
+		s.agent.SetLLMConfig(llmCfg)
+	}
 	s.SyncContextWindow()
 	return nil
 }
@@ -385,8 +541,12 @@ func (s *Server) rebuildProvider() error {
 // agent.context_token_budget，导致换小窗口模型时压缩不触发、直接超窗。
 // 未配置（0）时传 0，Agent 侧自动回退到 context_token_budget。
 func (s *Server) SyncContextWindow() {
+	if s.agent == nil {
+		return
+	}
 	window := 0
-	if m, ok := s.ModelStore().Find(s.cfg.LLM.Model); ok {
+	model := s.cfgSnapshot().LLM.Model
+	if m, ok := s.ModelStore().Find(model); ok {
 		window = m.CtxIn
 	}
 	s.agent.SetContextWindow(window)

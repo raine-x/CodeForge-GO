@@ -17,9 +17,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"gopkg.in/yaml.v3"
 )
+
+var stateWriteMu sync.Mutex
 
 // stateEnvKey 允许覆盖状态文件位置。测试必须用它，
 // 否则每个跑到的用例都会写真实用户的 ~/.codeforge/state.yaml。
@@ -142,6 +145,7 @@ type State struct {
 	Notify         *StateNotify         `yaml:"notify,omitempty"`
 	Subagents      *StateSubagents      `yaml:"subagents,omitempty"`
 	BuiltinPlugins *StateBuiltinPlugins `yaml:"builtin_plugins,omitempty"`
+	PinnedModels   []string             `yaml:"pinned_models,omitempty"`
 }
 
 // stateProjection 从当前配置取出程序自有字段。
@@ -195,6 +199,9 @@ func (c *Config) stateProjection() State {
 			GoalModeMaxRounds:     c.BuiltinPlugins.GoalModeMaxRounds,
 		}
 	}
+	if len(c.PinnedModels) > 0 {
+		s.PinnedModels = append([]string(nil), c.PinnedModels...)
+	}
 	return s
 }
 
@@ -202,16 +209,43 @@ func (c *Config) stateProjection() State {
 //
 // 这是运行状态唯一的写盘入口：8 个设置处理器过去各自 `cfg.Save(local.yaml)`，
 // 现在都改成调它，local.yaml 从此对程序只读。
+// 使用串行锁 + 同目录临时文件原子替换，防止并发保存导致状态文件写坏。
 func (c *Config) SaveState() error {
 	data, err := yaml.Marshal(c.stateProjection())
 	if err != nil {
 		return fmt.Errorf("序列化运行状态失败: %w", err)
 	}
 	path := StatePath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("创建状态目录失败: %w", err)
 	}
-	return os.WriteFile(path, data, 0o600)
+	stateWriteMu.Lock()
+	defer stateWriteMu.Unlock()
+	tmp, err := os.CreateTemp(dir, ".state-*.tmp")
+	if err != nil {
+		return os.WriteFile(path, data, 0o600)
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return os.WriteFile(path, data, 0o600)
+	}
+	return nil
 }
 
 // LoadStateInto 把 state.yaml 合并进 cfg（文件不存在则静默跳过）。
