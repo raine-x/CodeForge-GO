@@ -1,210 +1,153 @@
-# CodeForge-Go · AGENTS.md
+# Agent guide
+
+CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态编译（`CGO_ENABLED=0`）、低内存占用、浏览器即界面，覆盖 Windows amd64、Linux amd64 与 Android ARM64（Termux）。前端为无构建步骤的手写静态文件（`go:embed` 内嵌），数据落盘于用户级 SQLite（`~/.codeforge/data.db`）与 JSONL 审计日志。
+
+凡改动本文件所约束的任何规则或对外接口，必须在同一个 commit 中同步更新对应文档。
 
 ## 编译准则
-改动后就编译，编译产物放在bin/
-目标平台：windos-exe,windows-msi,linux-amd64,android-arm64,只允许产出codeforge产物，不允许其他产物
- 
+
+改动后就编译，编译产物放在 `bin/`。
+目标平台：`windows-exe`、`windows-msi`、`linux-amd64`、`android-arm64`，只允许产出 `codeforge` 产物，不允许其他产物。
+
 ## GIT
 
-用户未声明时,不要push，可以commit
+用户未声明时，不要 push，可以 commit。
 
 **提交信息格式**：
 
 - **首行**：一句简短的中文，概括这次更改完成了什么。
 - **正文**：分条列出改动点，每条只写第一句话，不展开补充说明。
-- **不要**加 `fix:` / `feat:` / `fix(scope):` 这类前缀（与 Conventional Commits 相反）。
+- **不要**加 `fix:` / `feat:` / `fix(scope):` 这类前缀。
 - 改动点只有一条时可以只写首行；有多条时正文必须列出来。
 
-**示例（正确）**：
+示例（正确）：
 
-```
-修复安卓上内置选择器点好几次弹不出来
-
-- 列举期间显示读取中，read_error 单独告警
-- 旧响应按序号丢弃，避免过期结果覆盖新结果
-```
-
-```
+```text
 修复目录读取错误提示的跨平台测试：平台判定改为显式传参
 
 - describeTreeReadError 不再内部调用 platform.IsTermux，改为由调用方传入平台判定
 - 补安卓平台读非存储路径的交叉组合用例，覆盖平台与路径两个独立条件
 ```
 
-**示例（错误）**：
+示例（错误）：`fix(server): 修复安卓选择器` 或在正文展开大段原因说明。
 
-```
-fix(server): 修复安卓选择器
-```
+## Layout
 
-```
-修复安卓选择器。这个修复了用户点击多次弹不出来的情况，因为之前没有做防抖处理，
-现在加上了防抖，具体的逻辑在 handlePickFolder 里，同时单元测试也补了对应的用例。
-```
+- `cmd/agent/` — CLI 入口、参数解析、进程生命周期、内存软上限与装配。
+- `config/` — 配置加载、`${VAR}` 环境变量展开（`env_expand.go`）、状态回写（`state.go`）、模型库与供应商库。
+- `pkg/agent/` — ReAct 主循环、会话历史、四档上下文压缩、检查点、能力门、子智能体、目标模式、内置插件与技能。
+- `pkg/backend/` — 纯 IO 执行环境抽象（10 方法）及本机实现，不包含工作区围栏判断。
+- `pkg/errs/` — 错误分类（`Classify` / `Kind`）与面向用户的中文翻译。
+- `pkg/llm/` — OpenAI 兼容与 Anthropic SSE 适配、流式重试与客户端预约式 RPM 滑动窗口。
+- `pkg/logx/` — 跨平台结构化日志。
+- `pkg/platform/` — 平台差异封装（Shell 选择、进程组、系统通知、Termux 检测）。
+- `pkg/security/` — 三级策略判定引擎（`Allow / Ask / Deny`）与 JSONL 审计日志。
+- `pkg/server/` — HTTP REST API、WebSocket 实时流、HITL 审批与附件处理。
+- `pkg/store/` — 纯 Go SQLite（`modernc.org/sqlite`）持久化与表迁移。
+- `pkg/tools/` — 工具接口、注册表、统一执行器（`Executor`）、角色工厂（`Role`）与大结果外置（`ToolOutStore`）。
+- `pkg/tools/builtin/` — 内置工具实现与会话级文件守卫（`FS`：围栏、指纹 CAS、撤销栈）。
+- `pkg/tools/plugins/` — 外部插件驱动（MCP stdio、MCP Streamable HTTP、HTTP Webhook、wazero WASM）。
+- `web/dist/` — 无构建前端源码（`index.html`、`app.css`、`ui.js`、`drag.js`），经 `web/embed.go` 内嵌；`web/test/` 存放零依赖 Node 回归测试。
+- `API.md` — 对外暴露功能的权威接口清单。
+- `docs/` — 发布流程与架构分析结论。
 
-> 提交历史本身是给读者看的文档。只写「优化GUI表现」「阶段性修复」这类无法理解的
-> 首行，等于把这段历史从可读降级成噪声。
+调用链：`浏览器 ui.js -> pkg/server (HTTP/WS) -> pkg/agent (ReAct) -> pkg/tools Executor -> pkg/security / pkg/tools/builtin -> pkg/backend`，并行连接 `pkg/llm` 与 `pkg/store`。
 
+## Single sources of truth
 
+| Concern | Declared in | Consumed / checked by |
+| --- | --- | --- |
+| 对外暴露功能与协议清单 | `API.md` | 前端、外部集成与后续重构（见 Common changes） |
+| HTTP 路由与鉴权 | `pkg/server/server.go` (`Routes`) | `pkg/server/*`, `API.md` |
+| WebSocket 上下行帧 | `pkg/server/ws_handler.go`, `pkg/agent/agent.go` (`Event`) | `web/dist/ui.js`, `API.md` |
+| CLI 子命令与参数 | `cmd/agent/main.go` | 启停/续跑流程, `API.md` |
+| 外部插件协议 | `pkg/tools/plugins/driver_*.go` | `PluginManager`, `API.md` |
+| 工具副作用等级 | 各工具 `Metadata() Metadata` | `Executor`, `pkg/tools/builtin/side_effect_test.go` |
+| 工作区文件围栏 | `builtin.FS.checkScope` + `backend.Backend.Realpath` | 所有内置文件/命令工具, `pkg/tools/builtin/layering_test.go` |
+| 界面可写配置持久化 | `config/state.go` (`stateProjection` / `SaveState`) | `pkg/server/*`（禁止调用废弃的 `SaveWholeConfig`） |
+| 环境变量展开 | `config/env_expand.go` (`expandEnvYAML`) | `providers.yaml` / `models.yaml` / `local.yaml` |
+| 权限策略与工具可见面 | `security.Policy` 与 `agent.hidden_tools`（刻意分离） | `Executor`, `Registry.DefinitionsFor` |
+| 子智能体策略上限 | `config/config.go` (`SubagentConcurrencyCap` / `SubagentStepCap`) | `Agent`, `SubagentRunner`, `delegate_subagents` schema |
+| 前端回归测试集合 | `Makefile` (`test-web`) | `render_md.test.js`, `attachments.test.js`, `picker.test.js` |
 
-> 给所有改这个仓库的 AI 看（Gemini / DeepSeek / GLM / Claude 等），开工前先读完。
-> 基线：`master@d9234a0`。行号会漂移，**以函数名、类型名为准**，找不到就 grep。
-> 三类内容：**硬规则**（现在必须遵守）、**复用清单**（先找现成的，别重造）、**迁移中**（目标状态，别在旧结构上继续堆）。
-> 改变了本文任何规则的改动，必须在同一个 commit 里更新本文件。
+### 现有对外暴露功能概览（完整定义见 `API.md`）
 
----
+- **HTTP API（37 条路由）**：系统（`/`、`/api/health`、`/api/shutdown`）、配置与策略（`/api/config`、`/api/perm`、`/api/notify`）、供应商与模型库（`/api/providers/*`、`/api/models/*`）、工作区与文件（`/api/workspace`、`/api/workspaces`、`/api/tree`、`/api/pick_folder`、`/api/pick_file`、`/api/stage_file`、`/api/upload_file`）、会话与回滚（`/api/sessions`、`/api/sessions/rewind`、`/api/context/compress`、`/api/undo`、`/api/diff`）、能力管理（`/api/memory`、`/api/skills`、`/api/plugins`、`/api/builtin-plugins`、`/api/subagents`）、外观与平台（`/api/appearance*`、`/api/termux/tools`）。
+- **WebSocket（`/ws`）**：15 类客户端上行消息（对话、转向、重试/继续/编辑重发、回滚、会话管理、审批决策、上下文与可见性）与服务端状态帧 / Agent 执行流帧。
+- **CLI 入口**：`start` / `stop` / `restart` 子命令与 `-config` / `-workdir` / `-no-open` / `-continue` / `-resume` 选项。
+- **外部插件协议**：MCP stdio（`mcp`）、MCP Streamable HTTP（`mcp-http`）、HTTP Webhook（`http`）、wazero WASM ABI（`wasm`）。
+- **模型可见能力**：16 个内置工具、6 个内置插件（`skill_creator`、`multi_agent`、`plan`、`goal_mode`、`vulnerability_research`、`reverse_analysis`）及工作区技能约定（`.codeforge/skills/<slug>/SKILL.md`）。
 
-## 1. 项目速览
+### 复用清单（新增能力前先查找复用）
 
-- Go 编写的 Agent 框架。目标：跨平台（Windows amd64 / Linux amd64 / Android arm64）、纯静态编译（`CGO_ENABLED=0`）、低内存、浏览器界面。
-- 前端：`web/dist/ui.js` 单文件 IIFE，**没有构建步骤**，`go:embed` 内嵌。
-- 存储：SQLite（`~/.codeforge/data.db`）；审计日志为 JSONL。
+| 需要 | 复用位置 |
+| --- | --- |
+| 错误分类与友好文案 | `pkg/errs` (`Classify` / `Kind` / `FriendlyOr`) |
+| 平台差异与进程组 | `pkg/platform` (`Shell` / `StartGrouped` / `CloseGroup`) |
+| 会话运行域透传 | `pkg/tools` (`SessionFrom` / `WithSession`) |
+| 安全字符串截断 | `pkg/tools/executor.go` (`truncateString`) |
+| 审计日志（nil 安全） | `pkg/security` (`AuditLogger`) |
+| 远端工具适配 | `pkg/tools/plugins/loader.go` (`RemoteTool`) |
+| 文件撤销抽象 | `pkg/server/server.go` (`Undoer`) |
+| 上下文预算与四档压缩 | `pkg/agent` (`prepareMessagesBudget` / `Compress`) |
+| 系统提示与项目记忆 | `pkg/agent/prompt.go`, `pkg/agent/project_memory.go`（`AGENTS.md` 优先于 `CLAUDE.md`） |
+| 媒体能力门 | `pkg/agent/capability.go` (`mediaVerdict` / `ForgetMediaCapability`) |
+| 客户端 RPM 节流 | `pkg/llm/ratelimit.go` (`reserve` / `AcquireSlot`) |
+| 多格式文档文本抽取 | `pkg/tools/builtin/doc_extract.go` (`extractDocText`) |
+| 大工具结果无损外置 | `pkg/tools/spill.go` (`ToolOutStore` + `tool_result_read`) |
 
-一次对话的调用链：
+## Common changes
 
-```
-浏览器 ui.js → 传输 pkg/server(WebSocket) → 编排 pkg/agent(ReAct 循环)
-  → 执行 pkg/tools Executor → 策略 pkg/security / 内置工具 pkg/tools/builtin
-编排 → LLM pkg/llm(SSE)      各处 → 存储 pkg/store
-```
+- **新增、修改或删除对外暴露功能**：必须在同一个 commit 中同步更新 `API.md`（覆盖 HTTP 路由、请求/响应字段、WS 帧、CLI 参数、外部插件协议、内置工具、内置插件触发词或技能约定）。
+- **新增或修改内置工具**：
+  - 必须实现 `Metadata() Metadata` 声明 `SideEffect`（`none` / `write` / `external` / `destructive`），不得依赖已废弃的 `ReadOnlyTool` 或名字表。
+  - 逐个核对可选能力接口（`ScopeChecker` / `DiffProvider` / `ReadGate` / `TimeoutPolicy`），漏实现会导致静默降级（如写工具漏 `DiffProvider` 会导致盲批）。
+  - 严禁直接调用 `os.*` / `exec.*` / `filepath.Walk` / `filepath.EvalSymlinks`，一律通过 `backend.Backend`（受 `layering_test.go` AST 断言约束；仅撤销 scratch、命令扫描宿主 `~`、宿主浏览器渲染三类例外须登记在 `allowed` 表）。
+  - 所有写工作区工具必须完整执行五件套：`noWorkspace()` + `ResolveChecked*` + `casWrite`/`casEdit`/`casRemove` + `snapshot` + `markReadSeen`。
+- **新增 YAML 配置加载点**：必须接入 `expandEnvYAML`；未设置的环境变量按空处理并在启动日志点名，不中断启动。界面可改项统一走 `config/state.go` 的 `SaveState`，禁止调用 `SaveWholeConfig()`。
+- **修改子智能体策略或目标模式**：子智能体上限必须在 Agent、调度器、工具 schema 三处同步；目标模式审查者必须与 `goal_verify` 一并注册并传入真实 `audit`。
+- **修改前端 `web/dist/ui.js`**：新增请求优先走统一 `api()` 封装，避免裸 `fetch`；改动后必须运行 `make test-web` 全部测试（源码结构断言需同步更新）。
 
----
+## Boundaries
 
-## 2. 硬规则
+### 执行与安全
 
-### 工具与执行
+- 所有工具调用必须经 `Executor.Execute`，不得绕过；派生执行器统一走 `NewExecutorFor`，严禁向 `audit` 传 `nil`。
+- 策略规则解析失败按拒绝处理（fail-closed）；`WithScopeApproved` 仅在审批确实放行越界目标时注入；人工审批使用独立超时（`DefaultApprovalTimeout` = 15 分钟），必须区分「超时」与「拒绝」。
+- `pathLocks` 必须留在 `builtin.FS`（锁序 `pathLock -> Guard.mu`），不得下沉到 `Backend`；`Backend` 严禁增加 `IsInScope`/`CheckScope`；撤销副本（`~/.codeforge/undo`）与外置结果（`~/.codeforge/toolout`）属进程级 scratch，不进 `Backend`。
+- 文件写/改/删均须先读后写并走路径锁内 CAS，落盘与撤销还原必须原子写入（同目录临时文件 + rename）；写/改/撤后刷新指纹，上下文压缩后调 `ForgetReads`。
+- 工具输出超过 `maxOutput` 时必须保持合法 JSON。
+- `Backend.Exec` 启动子进程必须配合进程组管理（`StartGrouped` / `CloseGroup`）与 `cmd.WaitDelay`。
 
-1. 工具调用**只经 `Executor.Execute`**，它负责策略判定、审批、围栏、审计、截断。不要绕过它直接调工具。
-2. 构造 Executor 时 **audit 不许传 nil**。历史：子智能体曾传 nil，操作不进审计且不报错。
-3. **每个工具必须实现 `Metadata() Metadata` 声明 `SideEffect`**（none / write / external / destructive）。有逐工具回归测试兜底（`pkg/tools/builtin/side_effect_test.go`，漏声明直接 CI 红）。**副作用等级只能由工具自己声明** —— 历史上有过一张按名字硬编码的只读表，已删：它在两个方向上都错（真只读的工具被误拒；零声明的工具被凭名字放行，而工具名是插件可控的）。未声明或取值非法一律按最严处理（只读模式下拒绝）。
-3a. 工具的**其余**可选能力（`ScopeChecker` / `DiffProvider` / `ReadGate` / `TimeoutPolicy`，见 `pkg/tools/tool.go`）目前仍是运行时类型断言，**漏实现是静默降级**，例如漏 `DiffProvider` = 用户盲批。新增写类工具必须逐个核对。`ReadOnlyTool` 已废弃，请改用 3。
-3b. 工具的**越界检查、审批 diff** 仍靠上述可选接口发现 —— 这部分尚未有编译期或注册期校验，是已知缺口。
-4. 内置工具里**禁止**出现直接的 `os.*` / `exec.*` / `filepath.Walk` / `filepath.EvalSymlinks` 调用 —— 一律走 `backend.Backend`（2.7 已落地，有 AST 断言 `pkg/tools/builtin/layering_test.go` 兜底，违规直接 CI 红）。平台差异放 `pkg/platform`。进程组与 `WaitDelay` 由 `Backend.Exec` 负责：`StartGrouped` / `CloseGroup`（Unix `Setpgid` + 负 pgid 发信号，Windows Job Object + `taskkill /T` 补竞态窗口），`cmd.WaitDelay` 必须一起设，否则孙进程攥着管道会让 `cmd.Wait()` 永久阻塞。例外只有三类，且必须登记在断言的 `allowed` 表里并写清理由：撤销副本 scratch（进程级、跨工作区）、命令文本扫描读宿主 `~`、服务端渲染宿主浏览器。
-5. 文件写入必须走 `FS.casWrite` / `casEdit` / `casRemove`。它们把「读当前 → 比对指纹 → 写」收进同一把按路径的锁；自己 `os.WriteFile` 配一次写前检查会留下窗口，并发写会静默互相覆盖（两次都"成功"，后写的覆盖先写的，不留任何痕迹）。**不存在「只检查不写」的读门禁** —— 原先的 `requireReadSeen` 已删除，其职责由 `casCheckReadGate` 承担（在临界区内，比对用的就是写前那次读的内容，还多一道存在性断言）。落盘一律用 `atomicWriteFile`（同目录临时文件 + rename）—— 直接 `os.WriteFile` 是"打开→截断→写"，进程写一半被杀会留下半截文件。**撤销还原（`FS.restore`）同样必须走 `atomicWriteFileAt`**（委托 `Backend.WriteFile`），它还原的是用户写之前的版本，半截文件丢了就再也回不去。
-5a. 写前校验的完整语义：未读过 → 拒；读取后被外部改动（`seenEntry` 存 SHA-256 指纹 + 大小）→ 拒；写入时文件存在性与调用方判断不符 → 拒。写完、编辑完、撤销后都必须刷新指纹，否则连续第二次写会被误判成外部修改而永久锁死。上下文压缩后必须调 `ForgetReads` 清登记。
-5b. `delete_file` 同样要先读。删没读过的文件与覆盖它是同一类丢数据，且更不可逆。
-5c. **所有写工作区的工具都必须走 `noWorkspace()` + `ResolveChecked*` + `casWrite`/`casEdit`/`casRemove` + `snapshot` + `markReadSeen` 五件套**，没有例外。历史反例：`create_skill` 曾只读 `fs.Root()` 然后裸 `os.WriteFile`，后果是未选工作区时技能写进**进程 CWD**（`filepath.Join("", …)` 是相对路径），且完全绕过撤销栈与围栏。审查新写类工具时按这五项逐条核对，别只看它有没有 `Metadata()`。
-6. 工具结果超过 `maxOutput` 时，输出必须仍是合法 JSON，不能在半截 JSON 处硬切。大结果由工具自己分页或限流，Executor 的截断只是兜底。
-7. 文件围栏**只有一份实现**：`FS.checkScope`（词法层 `within` + 软链层 `resolveReal`），专防"区内软链指向区外、且目标尚不存在"的写入绕过。`Backend` 只提供 `Realpath`（逐级向上解析），**不许**加 `IsInScope` / `CheckScope` 之类的方法 —— 加了就等于邀请每个后端自己实现一遍围栏。改围栏必须带攻击用例测试；`pkg/tools/builtin/layering_test.go` 会在出现第 5 份实现时报警。
-8. `WithScopeApproved` 只在审批确实放行了越界目标时才注入。历史 bug：被注入到了不该注入的地方。
+### 编排、多模态与限流
 
-### 策略与配置
+- Agent 不持有会话 ID（`Event.SessionID` 由 WS 层补齐，会话信息经 `tools.SessionFrom(ctx)` 传递）。
+- `Compress` 必须深拷贝输入，绝不写回原历史。
+- 错误用 `%w` 包装，按 `errs.Classify` 驱动重试、压缩与告警分流，禁止依赖错误文案字符串匹配。
+- 媒体附件先过能力门再入历史，被拒时从历史摘除；`vision`/`video` 保持三态 `*bool`（前端未声明时不传该字段；`rpm` 留空则显式传 `0`）；图片失败中止整轮，视频提示并跳过继续；不做本地视频抽帧，`read_file` 遇视频明确报错。
+- 客户端 RPM 预约式滑动窗口必须在同把锁内先占位再等待（含重试与测试连接）；上游 429 独立采用固定 10 秒退避；限流最终失败走 `EventWarn`（`errs.KindRateLimit`），不走 `EventError`。
 
-9. `agent.hidden_tools`（Exposure，控制发给 LLM 的工具表）与 `security.Policy`（控制是否放行）是**刻意分离**的：隐藏不等于禁止。不要合并成一个开关。
-10. **禁止调用 `Config.SaveWholeConfig()`**（原名 `Save`，已改名并标 `Deprecated`，旧名删除后调用即编译失败）。它整份序列化，yaml 对切片是替换而非合并，会静默吃掉规则。历史：`security.rules` 曾因此丢过 `todo_write`、`web_*`。界面可改项走 `stateProjection` + `SaveState`（`pkg/config/state.go` 头部有纪律说明）。
-10a. **密钥只从系统环境变量读，程序不读任何密钥文件**（`LoadDotEnv` 及其辅助函数已移除，有测试钉住源码里不得再出现）。配置文件里用 `${VAR}` 引用环境变量 —— `config/providers.yaml` / `models.yaml` / `local.yaml` 三个加载点都过 `expandEnvYAML`。**新增 yaml 字段不需要改展开逻辑**（它在 Unmarshal 之前处理原始字节），但**新增 yaml 加载点必须接上**，否则那个文件里的 `${…}` 会静默当字面量。
-10b. **未设置的环境变量按空处理 + 启动日志点名，不报错终止。** 前者让「配了十项错一项」时其余九项仍可用；后者是因为症状是「明明配了却连不上」、错误指向 401，完全看不出是变量没设。留 `${VAR}` 字面量是最坏解 —— 会变成一把字面量是 `${VAR}` 的密钥去请求上游。
-11. 策略规则的条件解析失败 = 拒绝（fail-closed），不是跳过。
-11a. **RPM 限制有两套机制，别混**（详见硬规则 16e）。
+### 密钥、依赖与数据安全
 
-### 审批
+- 密钥只从系统环境变量读取，严禁引入 `.env` 或密钥文件读取逻辑。
+- 严禁提交明文密钥、`local.yaml`、`models.yaml`、`providers.yaml`、会话数据库、审计日志或真实用户数据。
+- 尽量不新增第三方依赖，坚持 `CGO_ENABLED=0` 静态编译目标；确需新增时须在提交说明写清理由。
 
-11a. 人工审批有**自己**的超时（`DefaultApprovalTimeout` = 15 分钟，`SetApprovalTimeout` 可覆盖），不借用工具执行超时。判定审批超时用 `errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil`，**不要**把超时当成拒绝返回 —— 两者在界面上必须能区分。
+## Verification
 
-### 编排与会话
+- 常规提交前必跑：`gofmt -l .`、`go vet ./...`、`go test ./...`、`make test-web`（含 `render_md.test.js`、`attachments.test.js`、`picker.test.js`）。实时 LLM 端到端测试默认跳过，需 `CODEFORGE_E2E=1`。
+- 本机无 gcc 时 `go test -race` 不可用，并发不变式通过确定性并发压力用例与结构性断言保障。
+- 全平台静态编译：`CGO_ENABLED=0 go build -trimpath -ldflags "-s -w"`（目标 Windows amd64 / Linux amd64 / Android arm64；若构建 Windows MSI 须具备对应安装包定义）。
+- 流程纪律：每次改动独立 commit、范围仅限任务本身；修 bug 先补失败测试；纯重构测红即回滚；安全相关改动未全绿不得合入；汇报时如实说明已运行的检查及未验证边界。
 
-12. 子智能体相关的策略上限在三处落点生效（Agent / 调度器 / 工具 schema）。改一处必须三处同步，否则会出现"界面显示 2、实际放行 5"。
-13. Agent 自己不知道会话 id：`Event.SessionID` 由 WS 层补，会话信息经 `tools.SessionFrom(ctx)` 传递。不要在 Agent 上加会话字段。
-14. `Compress` 必须对输入深拷贝，**绝不写回原历史**。历史 bug：浅拷贝导致发一次请求顺手删掉自己的历史。
-15. 目标模式：审查者与 `goal_verify` 工具必须**一起**注册；审查者的 audit 传真 logger。
-16. 错误用 `%w` 包装，`errs.Classify` 才能生效。按 Kind 驱动重试、压缩、上报，不要在调用点靠字符串匹配。
-16a. **附件（图片/视频）必须过能力门**（`pkg/agent/capability.go`），且顺序不能改：先过门再入历史 → 被拒时从历史摘掉媒体块。历史里留着媒体块 = 这个会话之后每轮都被同一个上游错误拒绝，用户只能新建会话。
-16b. **能力声明是三态**（`vision` / `video`，`*bool`）：`nil` = 不知道（照常发送，被拒后记住）、`true` = 支持、`false` = 不支持（发之前就拦）。**别改成裸 bool** —— models.yaml 由设置页生成且被 gitignore，绝大多数条目没写这两个字段；裸 bool 会把「没写」读成 false，让每一个模型都从此收不到图，而用户没有任何入口纠正。前端「不声明」时必须**不下发该字段**（而非下发 null/false），测试有断言钉住。
-16c. 图片与视频的处置**刻意不同**：图片送不出去 → **中止**整轮（图往往就是问题本身，丢掉继续答 = 自信的错误答案）；视频 → **提示 + 忽略 + 继续**（视频通常是补充材料，且能力在发之前就能判定，没有上游失败可中止）。
-16d. 本项目**不做本地视频抽帧**。抽帧需要真解码器，而标准库没有，且零依赖 + `CGO_ENABLED=0` 是产品目标。视频只做**原生透传**（整段交给上游，由它自己抽帧/转写音轨），仅对声明 `video: true` 的模型有效。`read_file` 遇到视频必须**明确报「读不了」**，不能落到 `string(data)` 那步吐乱码 —— 模型会认真地照着乱码编出一段描述。
-16e. **限速是两套机制，作用域不同**：
-- **客户端 RPM**（`ModelEntry.RPM`，默认 0 = 不限制）：**发请求之前**就错开，从不撞墙。实现在 `pkg/llm/ratelimit.go`，是**预约式滑动窗口**：每个请求进来就算出「你最早可在什么时刻发」并立刻占位，然后各自 sleep。**必须先占位再等待** —— 改成「等到点了再占位」，并发的 N 个请求会同时通过检查、限流当场失效。
-- **上游 429**（没配 RPM 时）：事后补救，固定等 **10 秒**（`rateLimitRetryDelay`）而不是走 1→2→3→6s 的退避序列 —— 那个序列封顶 6s，而绝大多数网关的限流窗口是**一分钟**，等 6 秒几乎必然再撞一次。
-- **每次 HTTP 尝试都计入 RPM，包括退避重试**（重试同样消耗配额）；设置页「测试连接」也计入（同一把密钥，用户在那里连点十次就会打满随后对话要用的额度）。
-16f. `rateLimiter.reserve` 的**整个函数体必须在同一把锁内**。曾经漏了这把锁：串行调用（含 20000 轮乱序压力）完全正常，只有真并发下约 60% 概率违反不变式 —— 那类 bug 肉眼看不出来，靠 `TestReserveUnderConcurrencyNeverOverruns` 才暴露。这台机器**没有 gcc，`go test -race` 跑不了**，并发正确性只能靠并发用例反复跑。
-16g. **限流的最终失败走黄色警告（`EventWarn` / WS `warn` 帧），不是红色 `error`**。理由：`error` 帧在前端会 `dropOptimisticBubble` —— 限流时用户那句提问还等着回答，把它抹掉比标红更糟；而红色又会诱导用户去改自己的提问。分流靠 `errs.KindRateLimit`，**不靠文案匹配**（文案随时会被改写，一改这条分流就静默失效）。
+## Active migrations and known limits
 
-### 前端
-
-17. 改 `ui.js` 后必须跑 `node web/test/render_md.test.js` 和 `node web/test/attachments.test.js`（`make test-web` 现已同时跑这两个）。测试里有对源码文本的正则断言，改函数名或结构要同步测试。
-18. 新增接口请求优先走统一封装（若已有 `api()`），不要再新增裸 `fetch`。
-
----
-
-## 3. 复用清单（先找现成的）
-
-| 需要 | 用这个 | 位置 |
-|---|---|---|
-| 错误分类 | `errs.Classify` / `Kind` | `pkg/errs` |
-| 选 shell、平台差异 | `platform.Shell()` 等 | `pkg/platform` |
-| 取会话信息 | `tools.SessionFrom(ctx)` | `pkg/tools` |
-| 截断字符串（不切坏汉字） | `truncateString` | `pkg/tools/executor.go` |
-| 审计（nil 接收者安全） | `security.AuditLogger` | `pkg/security` |
-| 配置持久化 | `stateProjection` / `SaveState` | `pkg/config/state.go` |
-| 把远端能力适配成 `tools.Tool` | `RemoteTool` | `pkg/tools/plugins/loader.go` |
-| 撤销 | `Undoer` 接口 | `pkg/server/server.go` |
-| 上下文预算与压缩 | `prepareMessagesBudget` / `Compress`（四档） | `pkg/agent` |
-| 系统提示与项目记忆 | `prompt.go` / `project_memory.go`（AGENTS.md 优先于 CLAUDE.md） | `pkg/agent` |
-| 策略判定 | `Policy.Evaluate`（有序判定链） | `pkg/security/policy.go` |
-| 按暴露面裁剪工具表 | `registry.DefinitionsFor` + Exposure | `pkg/tools/registry.go` |
-| 判断模型能不能收下附件 | `mediaVerdict` / `ForgetMediaCapability` | `pkg/agent/capability.go` |
-| 发请求前的 RPM 节流 | `reserve`（预约式滑动窗口）/ `AcquireSlot` | `pkg/llm/ratelimit.go` |
-| 把多格式文件读成纯文本 | `extractDocText`（docx/pptx/xlsx/pdf，视频在此明确报「读不了」） | `pkg/tools/builtin/doc_extract.go` |
-| 大工具结果不进上下文 | `ToolOutStore`（落盘 + 留引用，模型用 `tool_result_read` 取回） | `pkg/tools/spill.go` |
-
-**规则**：新增功能前，先 grep 上表和相邻包。确实要新增，在提交说明里写清"现有的为什么不够"。
-
----
-
-## 4. 开发流程
-
-- 每个改动单独一个 commit，范围只限任务本身，**不顺手重构**。
-- 修 bug：先写会失败的测试，再修，再跑全量。
-- 必跑：`gofmt`、`go vet ./...`、`go test ./...`。e2e 默认 Skip，需 `CODEFORGE_E2E=1`。
-- 全平台编译检查：`CGO_ENABLED=0 go build -trimpath -ldflags "-s -w"`，目标 Windows amd64 / Linux amd64 / Android arm64。
-- 纯重构：任何一个原有测试变红立即回滚，不要"顺手修一下"。
-- 安全相关（围栏、策略、审批）：测试没全绿不许合入。
-- 尽量不新增第三方依赖（静态编译与体积是产品目标），必须新增时说明理由。
-
----
-
-## 5. 迁移中（目标状态）
-
-目标方向：本地与远程共用同一套工具，工作区归会话而不是进程。
-
-- [x] 执行环境分层：底层 Backend 只做纯 IO（`pkg/backend`，`Backend` 10 方法）；上层会话级 `builtin.FS` 负责越界检查、指纹、快照撤销。"是否在工作区内"只在 `FS.checkScope` 写一份，后端只提供 `Realpath`。
-- [x] 执行器角色工厂（`Role` + `NewExecutorFor`），审计等参数不再靠手工传
-- [ ] 每次工具调用一条权威 `ExecutionRecord`，审计、界面事件、检查点都从它派生
-- [~] 工作区归会话：`Snapshot.SessionID` 已加；**撤销栈已按会话分桶**（`undo map[string][]Snapshot`，`UndoDepthFor` / `SnapshotsFor`）；`Workspace` 结构化与 HTTP 接口接线待做
-- [x] 工具声明 `SideEffect`（none / write / external / destructive），驱动审批与并发
-- [ ] ReAct 循环状态化 + 多 tool_call 批处理
-- [ ] 事件日志与序号（低优先级）
-
-**"等待中，请勿启动"已解除**（原为：Backend/Guard 分层、工作区会话化、循环状态化）。ZCode / OpenCode 架构对照分析已交付，原先「等结论、动它们大概率返工」的理由不再成立。实施顺序与逐项取舍见 `C:\Users\26536\Desktop\test\CodeForge-Go-架构问题与改进方案.md` §0.5 与 §5.1。
-
-**分层落地时的三条既定决策**（改之前先看，别重新讨论）：
-
-1. **`pathLocks` 留在 Guard，不下沉 Backend。** 锁序是 `pathLock → Guard.mu`（`casWrite` 持路径锁期间要取 `mu` 读 `readSeen`）。跨对象无法表达这个顺序 —— 接口层没有机制保证它不被违反，一次「顺手」重构就会翻成反向顺序，死锁而不是失败。
-2. **撤销副本 scratch 目录（默认 `~/.codeforge/undo`）刻意不进 Backend。** 它是进程级、跨工作区的。进 Backend 等于给远程后端定义「往我本地 home 目录写文件」的契约。工具结果外置目录（`~/.codeforge/toolout`，见 `pkg/tools/spill.go`）属同一类，因此**全部 IO 放在 `pkg/tools` 而不在 `pkg/tools/builtin`** —— 这样内置工具一行 `os.*` 都不用写，`layering_test.go` 的 `allowed` 表不需要为它开条目。
-3. **`Backend` 不加 `IsInScope` / `CheckScope` 之类的方法。** 加了就等于邀请每个后端自己实现一遍围栏，安全逻辑必然分叉。Backend 只提供 `Realpath`，判断在 Guard。
-
----
-
-## 6. 已知问题（修完请从此列表删除）
-
-- `checkpoints.go` 路径匹配的大小写折叠**只在 Windows 生效**（Linux 上 `Pkg/` 与 `pkg/` 是两个目录）
-- 撤销栈的**单次 CAS 读峰值**仍无界：改一个 2 GB 文件，`casWrite` 仍会瞬时把 2 GB 读进内存。预算只约束「稳态保留」
-- `ScopeChecker` / `DiffProvider` / `ReadGate` / `TimeoutPolicy` 仍是运行时断言，漏实现即静默降级（见硬规则 3a）
-- CAS 只保证**同一进程内**并发调用互斥，未用 OS 级文件锁防「另一个进程在临界区内改文件」
-- 检查点表 `old_content` 无大小上限（`store/checkpoints.go`），是另一条无界的持久化路径
-- 未决审批在**刷新页面**后丢失（服务端 `pending` 挂在旧连接的 `wsApprover` 上，页面刷新即失去渠道；注意这与「审批无上界」已修是两件事）
-- 审计日志的 `run.json` 里 token 明文落盘
-- `History.cache` 只增不减
-- **文件围栏已从 4 份收敛到 1 份**：`terminal.go` 的 `absOutside` 改为委托 `checkScope`，`resolveReal` 的逐级向上逻辑移入 `backend.Local.Realpath`。**剩下 2 份在 `pkg/server`**：`api_handlers.go` 的 `pathWithin`、`attachments.go` 的 `attachmentRelative` —— 属 3.2 的去重范围
-- 撤销还原（`FS.restore`）的落盘**未过 `checkScope`**：写入后若 `SetRoot` 切了工作区，撤销会写到新工作区之外
-- `FS.pathLocks` 只增不减（`lockPath` 从不删条目），每个被写过的不同路径留一把 `*sync.Mutex`
-- `markReadSeen` 溢出时**清空整表**而非本会话（`len >= 20000` 时 `readSeen = map{}`）—— 一个会话撑爆会连带清掉所有会话的登记。方向 fail-closed，安全但粗暴
-- **能力记忆是进程级的**（`pkg/agent/capability.go` 的 `mediaMemory`），重启即失效。刻意如此：它是「少撞一次墙」的性能优化，正确性由「回滚历史」保证；落盘那份错了反而会让一个支持的模型永久收不到图
-- **视频 token 按字节估算**（`videoTokens`，1 token/KiB），因为算时长需要真解码器。估不准只会让压缩线偏高/偏低一档；若将来接了抽帧或 ffprobe，这里应改成按秒计
-- **视频只做原生透传，不做本地抽帧**。不支持视频的模型（Claude / OpenAI）拿到视频会被能力门跳过 —— 它们只能看抽帧后的图片，而抽帧需要外部解码器，与「零依赖 + `CGO_ENABLED=0`」冲突。要支持只能绑 ffmpeg 外部进程，那是产品决策不是补丁
-- **`isUnsupportedMediaMessage` 靠文本匹配**（`pkg/errs`），各家文案差异大，漏一种就退化成 `KindParse`（「数据格式不对」）。新增适配层时若发现新的拒收文案，补进那个列表
-- **限流器的注册表按模型 id 索引**（`pkg/llm/ratelimit.go` 的 `limiterRegistry`），闲置超过 1 小时惰性回收。与 `FS.pathLocks` 不同，它的键是**配置量**（模型库多大）而非「碰过的路径数」，不会无界增长；回收的代价只是某个 limiter 计数归零，下一次请求至多多发一个
-- **`rpm` 在前端留空时下发 0 而不是省略**（与 `vision`/`video` 的三态处理相反）。它是标量，省略会让上一个模型的旧值留在表单里 —— 这是两套语义，别互相套用
-- **能力记忆是进程级的**（`pkg/agent/capability.go` 的 `mediaMemory`），重启即失效。刻意如此：它是「少撞一次墙」的性能优化，正确性由「回滚历史」保证；落盘那份一旦记错，反而会让一个本来支持的模型永久收不到图
-- **视频 token 按字节估算**（`agent.videoTokens`，1 token/KiB），因为算时长需要真解码器。估不准只会让压缩线偏高/偏低一档；若将来接了抽帧或 ffprobe，这里应改成按秒计
-- **视频只做原生透传，不做本地抽帧**。不支持视频的模型（Claude / OpenAI）拿到视频会被能力门跳过并提示 —— 它们只能看抽帧后的图片，而抽帧需要外部解码器，与「零依赖 + `CGO_ENABLED=0`」冲突。要支持只能绑 ffmpeg 外部进程，那是产品决策不是补丁
+- **进行中目标**：权威 `ExecutionRecord`（统一审计/事件/检查点）、工作区会话化（解除进程级单工作区限制）、ReAct 循环状态化与多 `tool_call` 批并发、事件序号重放。
+- **已知边界（修复后删除）**：
+  - `ScopeChecker` / `DiffProvider` / `ReadGate` / `TimeoutPolicy` 仍为运行时类型断言（`delete_file` 与 `create_skill` 暂缺 `DiffProvider`）。
+  - 尚无 OS 级沙箱；命令黑名单正则末尾锚定可被拼接绕过。
+  - 未决审批挂在单条 WS 连接的 `wsApprover` 上，刷新页面后丢失；WS `CheckOrigin` 目前仅放行本机回环地址。
+  - `Server.cfg` 并发读写尚无锁保护；`History.cache` 与 `FS.pathLocks` 只增不减；`markReadSeen` 达 20000 条时清空全表。
+  - 撤销还原 `FS.restore` 未再次过 `checkScope`；单次 CAS 读峰值与 `checkpoints.old_content` 无硬大小上限；CAS 仅保证进程内互斥。
+  - `checkpoints.go` 路径大小写折叠仅在 Windows 生效；`run.json` 中令牌明文落盘；文件围栏在 `pkg/server` 尚存两处词法副本（`pathWithin`、`attachmentRelative`）。
+  - 能力记忆为进程级（重启清空）；视频 token 按 1 token/KiB 估算；`isUnsupportedMediaMessage` 依赖拒收文案列表匹配。
