@@ -94,6 +94,8 @@
     const search = get('wb-command-query');
     const commandList = get('wb-command-results');
     const confirmDialog = get('wb-confirm');
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const contentAnimations = new WeakMap();
     const state = {
       view: {}, approvals: new Map(), tools: new Map(),
       checkpoints: [], plan: [], context: null, tab: 'changes',
@@ -122,6 +124,15 @@
       return item;
     }
 
+    function revealContent(element) {
+      if (reduceMotion.matches || typeof element.animate !== 'function') return;
+      contentAnimations.get(element)?.cancel();
+      contentAnimations.set(element, element.animate([
+        { opacity: 0.55, transform: 'translateY(4px)' },
+        { opacity: 1, transform: 'translateY(0)' }
+      ], { duration: 180, easing: 'cubic-bezier(.22, 1, .36, 1)' }));
+    }
+
     function projectLabel(session) {
       return session && session.title ? session.title : '未命名任务';
     }
@@ -134,7 +145,7 @@
         renderedRecent = signature;
         const rows = items.map(function (s) {
           const row = button('wb-recent-item', undefined, () => actions.loadSession(s.id));
-          row.append(node('span', '', projectLabel(s)), node('span', '', '→'));
+          row.append(node('span', '', projectLabel(s)));
           return row;
         });
         get('wb-recent-list').replaceChildren(...rows);
@@ -177,14 +188,17 @@
     }
 
     function updateView(view) {
+      const previous = state.view;
       if (state.view.busy !== view.busy || state.view.changing !== view.changing || state.view.activeRoot !== view.activeRoot) refreshInspector();
       state.view = view;
       const empty = view.empty;
       main.classList.toggle('wb-empty-view', empty);
       get('wb-welcome').hidden = !empty;
+      get('wb-empty-tools').hidden = !empty;
+      get('wb-project').hidden = empty;
       get('wb-project').textContent = view.workspaceName || '工作台';
       get('wb-project').title = view.root || '';
-      get('wb-title').textContent = view.title || '新任务';
+      get('wb-title').textContent = empty ? view.workspaceName || '工作台' : view.title || '当前任务';
       get('wb-title').title = view.title || '';
       get('wb-new-task').disabled = !view.ready;
       get('wb-choose-workspace').hidden = !!view.root;
@@ -198,6 +212,7 @@
       statusElement.dataset.status = status || '';
       statusElement.textContent = statusLabel[status] || '';
       renderRecent(view);
+      if (!empty && (previous.empty || previous.id !== view.id)) revealContent(get('messages'));
     }
 
     function addApproval(req) {
@@ -232,6 +247,7 @@
     function showInspector(tab) {
       if (tab) state.tab = tab;
       inspector.hidden = false;
+      inspector.inert = false;
       get('wb-toggle-inspector').setAttribute('aria-expanded', 'true');
       if (window.innerWidth >= 1200) resizePanel(width);
       renderInspector();
@@ -240,10 +256,11 @@
     function closeInspector() {
       if (inspector.hidden) return false;
       const returnFocus = inspector.contains(document.activeElement);
-      inspector.hidden = true;
       const toggle = get('wb-toggle-inspector');
       toggle.setAttribute('aria-expanded', 'false');
-      if (returnFocus && toggle.offsetWidth) toggle.focus();
+      if (returnFocus) (toggle.offsetWidth ? toggle : get('input')).focus({ preventScroll: true });
+      inspector.inert = true;
+      inspector.hidden = true;
       return true;
     }
 
@@ -450,7 +467,13 @@
         ['消息条数', String(d.messages || 0)], ['累计用量', fmt(d.total_tokens) + ' tokens'],
         ['缓存命中率', hit + miss ? (hit / (hit + miss) * 100).toFixed(1) + '%' : '—']
       ];
-      for (const [key, value] of rows) block.append(actions.ctxRow(key, value));
+      const metrics = node('dl', 'wb-context-metrics');
+      for (const [key, value] of rows) {
+        const row = node('div');
+        row.append(node('dt', '', key), node('dd', '', value));
+        metrics.append(row);
+      }
+      block.append(metrics);
       if (d.compressed) block.append(node('p', 'wb-panel-note', '已有 ' + (d.summarized || 0) + ' 条历史并入上下文摘要。'));
       if (d.over_budget && !d.compressed) block.append(node('p', 'wb-panel-note', '正在自动压缩上下文…'));
       else block.append(actions.ctxCompressBox());
@@ -472,7 +495,8 @@
         tab.tabIndex = active ? 0 : -1;
         if (active) content.setAttribute('aria-labelledby', tab.id);
       }
-      const scroll = content.dataset.tab === state.tab ? content.scrollTop : 0;
+      const tabChanged = content.dataset.tab !== state.tab;
+      const scroll = tabChanged ? 0 : content.scrollTop;
       content.dataset.tab = state.tab;
       const output = document.createDocumentFragment();
       if (state.tab === 'changes') renderChanges(output, files);
@@ -483,6 +507,7 @@
       if (content.querySelector('.ctx-compress:disabled') && state.tab === 'context') return;
       content.replaceChildren(output);
       content.scrollTop = scroll;
+      if (tabChanged) revealContent(content);
     }
 
     async function openDiff(file) {
@@ -618,7 +643,7 @@
     });
     get('wb-hide-nav').addEventListener('click', () => toggleNav(true));
     get('wb-show-nav').addEventListener('click', () => toggleNav(false));
-    get('wb-welcome').querySelectorAll('[data-prompt]').forEach(function (suggestion) {
+    get('wb-empty-tools').querySelectorAll('[data-prompt]').forEach(function (suggestion) {
       suggestion.addEventListener('click', () => actions.fillPrompt(suggestion.dataset.prompt));
     });
     const handle = get('wb-inspector-resize');
