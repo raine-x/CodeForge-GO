@@ -3613,3 +3613,23 @@ body.bg-dark .fs-tip {
 }
 .skill-editor-field textarea { font-family: var(--mono); min-height: 120px; resize: vertical; line-height: 1.45; }
 .skill-editor-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+
+/* ── 思考强度档位多选胶囊（全局默认 + 单模型覆盖） ───────────────────── */
+.thinking-levels-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px;
+}
+.tl-chip {
+  border: 1px solid var(--border); background: var(--bg-elev-2); color: var(--text-dim);
+  border-radius: var(--r-sm); padding: 4px 10px; font-size: 12px; cursor: pointer;
+  font-family: inherit; transition: border-color .12s, background .12s, color .12s;
+}
+.tl-chip:hover { color: var(--text); border-color: var(--text-faint); }
+.tl-chip.active {
+  background: var(--accent-solid); border-color: var(--accent-solid); color: #fff; font-weight: 500;
+}
+.tl-reset {
+  border: 1px dashed var(--border); background: transparent; color: var(--text-dim);
+  border-radius: var(--r-sm); padding: 4px 9px; font-size: 11.5px; cursor: pointer; font-family: inherit;
+}
+.tl-reset:hover { color: var(--text); border-color: var(--text-dim); }
+.tl-hint { font-size: 11.5px; color: var(--text-faint); width: 100%; margin-top: 2px; }

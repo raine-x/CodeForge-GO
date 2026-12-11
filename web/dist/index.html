@@ -330,6 +330,18 @@
           <div class="settings-card">
             <div class="row">
               <div class="row-main">
+                <div class="row-title">思考强度档位（全局默认）</div>
+                <div class="row-desc">勾选需要在输入框滑条中显示的思考强度档位，所有模型默认跟随此配置；个别模型可在「设置 → 模型」中单独覆盖</div>
+              </div>
+            </div>
+            <div id="thinking-levels-bar" class="thinking-levels-bar"></div>
+            <div class="ctx-row" style="margin-top:8px">
+              <span id="thinking-levels-result" class="mf-test-result"></span>
+            </div>
+          </div>
+          <div class="settings-card">
+            <div class="row">
+              <div class="row-main">
                 <div class="row-title">请求重试</div>
                 <div class="row-desc">上游限流（429）或瞬时故障时自动重试，4xx 客户端错误（如余额不足）不重试。退避模式：1→2→3→6 秒（之后封顶 6 秒）；固定模式：每次等待相同秒数</div>
               </div>

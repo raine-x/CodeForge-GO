@@ -59,9 +59,29 @@ func TestThinkingParams(t *testing.T) {
 	// OpenAI 枚举校验：非法值回落到 Default 档（不下发参数），
 	// 而不是替用户猜一档 —— 猜错就是把用户没要的思考强度加上去。
 	oBad := NewOpenAI(config.LLMConfig{Model: "gpt-5"})
-	pBad := oBad.buildPayload(Request{Thinking: "ultra"})
+	pBad := oBad.buildPayload(Request{Thinking: "bogus_level"})
 	if _, exists := pBad["reasoning_effort"]; exists {
 		t.Fatalf("非法值应回落到 Default 档（不下发 reasoning_effort），实际 %v", pBad["reasoning_effort"])
+	}
+	if got := oBad.buildPayload(Request{Thinking: "ultra"})["reasoning_effort"]; got != "ultra" {
+		t.Fatalf("openai ultra 档应下发 reasoning_effort=ultra，实际 %v", got)
+	}
+	if _, exists := oBad.buildPayload(Request{Thinking: "disable"})["reasoning_effort"]; exists {
+		t.Fatalf("openai disable 档不应携带 reasoning_effort")
+	}
+	if _, exists := anthropicPayload(t, a, Request{Thinking: "disable", MaxTokens: 8192})["thinking"]; exists {
+		t.Fatalf("anthropic disable 档不应携带 thinking")
+	}
+	if got := anthropicPayload(t, a, Request{Thinking: "ultra", MaxTokens: 65536})["thinking"].(map[string]any)["budget_tokens"]; got != 32768 {
+		t.Fatalf("anthropic ultra 档应映射 32768，实际 %v", got)
+	}
+	specDef := ThinkingSpecForLevels("openai", DefaultThinkingLevels())
+	if specDef.Mode != "steps" || len(specDef.Steps) != 6 || specDef.Steps[0].Label != "Disable" || specDef.Steps[4].Label != "Xhigh" {
+		t.Fatalf("全局默认思考档位不符合预期: %+v", specDef)
+	}
+	specEmpty := ThinkingSpecForLevels("openai", []string{})
+	if specEmpty.Mode != "none" {
+		t.Fatalf("空档位应返回 mode=none，实际 %+v", specEmpty)
 	}
 
 	// 关闭档：none 是官方合法取值，**要显式下发**（2026-09-29 起不再是「不发参数」）。
@@ -108,7 +128,7 @@ func TestThinkingParams(t *testing.T) {
 	// 2026-09-29：openai 从 5 档扩到 8 档，补 minimal / xhigh / max 与 Default；
 	// 档位集合必须与官方枚举一致 —— 少一档用户就选不到，多一档上游会 400。
 	os := ThinkingSpecFor("openai")
-	wantSteps := []string{"none", "default", "minimal", "low", "medium", "high", "xhigh", "max"}
+	wantSteps := []string{"disable", "none", "default", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 	if os.Mode != "steps" || len(os.Steps) != len(wantSteps) {
 		t.Fatalf("openai spec = %+v, want %d steps", os, len(wantSteps))
 	}

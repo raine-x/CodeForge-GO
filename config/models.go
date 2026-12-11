@@ -87,6 +87,9 @@ type ModelEntry struct {
 	// 为什么不用更常见的「令牌桶」：那允许短时突发，而突发正是撞 429 的原因。
 	// 这里用严格滑动窗口（见 pkg/llm/ratelimit.go），宁可慢也不越线。
 	RPM int `yaml:"rpm,omitempty" json:"rpm,omitempty"`
+
+	// ThinkingLevels 是该模型可选的思考强度档位覆盖；为空表示跟随全局默认配置。
+	ThinkingLevels []string `yaml:"thinking_levels,omitempty" json:"thinking_levels,omitempty"`
 }
 
 // SupportsVision 报告该模型是否声明支持图片输入。
@@ -331,7 +334,8 @@ func sanitizeEntries(entries []ModelEntry, ps *ProviderStore) []map[string]any {
 			"video":  raw.Video,
 			// rpm 必须下发：设置页表单要回显，且「0 = 不限制」这个语义
 			// 只能靠真值传达（不写该字段会被读成「未知」）。
-			"rpm": raw.RPM,
+			"rpm":             raw.RPM,
+			"thinking_levels": append([]string(nil), raw.ThinkingLevels...),
 		}
 	}
 	return out

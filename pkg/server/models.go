@@ -260,7 +260,7 @@ func (s *Server) modelLibraryPayload() map[string]any {
 	for _, m := range models {
 		id, _ := m["id"].(string)
 		protocol, _ := m["protocol"].(string)
-		m["thinking"] = llm.ThinkingSpecFor(protocol)
+		m["thinking"] = s.thinkingSpecFor(snap, protocol, id)
 		if id != active {
 			continue
 		}
@@ -286,10 +286,12 @@ func (s *Server) modelLibraryPayload() map[string]any {
 		pinned = []string{}
 	}
 	return map[string]any{
-		"models":    models,
-		"providers": providers,
-		"active":    active,
-		"pinned":    pinned,
+		"models":              models,
+		"providers":           providers,
+		"active":              active,
+		"pinned":              pinned,
+		"thinking_levels":     effectiveGlobalThinkingLevels(snap),
+		"all_thinking_levels": llm.AllThinkingSteps(),
 	}
 }
 
@@ -331,6 +333,7 @@ func (s *Server) handleModelSave(w http.ResponseWriter, r *http.Request) {
 	m.KeyValue = strings.TrimSpace(req.KeyValue)
 	m.ID = strings.TrimSpace(m.ID)
 	m.ProviderID = strings.TrimSpace(m.ProviderID)
+	m.ThinkingLevels = llm.NormalizeThinkingLevels(m.ThinkingLevels)
 	// 入口先归一化协议（custom→openai 等）：热切换写 LLMConfig 用的是这里的 m，
 	// 不能依赖 Upsert（其内部归一化发生在副本上）。留空 = 继承供应商，保持空。
 	if strings.TrimSpace(m.Protocol) != "" {

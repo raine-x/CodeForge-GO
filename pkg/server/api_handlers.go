@@ -103,9 +103,10 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			Temperature *float64        `json:"temperature"`
 			MaxSteps    json.RawMessage `json:"max_steps"`
 			// 重试策略：<=0 / 空值表示「不改」（保持原配置）。
-			RetryMaxAttempts *int    `json:"retry_max_attempts"`
-			RetryMode        *string `json:"retry_mode"`
-			RetryIntervalSec *int    `json:"retry_interval_sec"`
+			RetryMaxAttempts *int      `json:"retry_max_attempts"`
+			RetryMode        *string   `json:"retry_mode"`
+			RetryIntervalSec *int      `json:"retry_interval_sec"`
+			ThinkingLevels   *[]string `json:"thinking_levels"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体解析失败: " + err.Error()})
@@ -166,6 +167,10 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		if body.Temperature != nil {
 			next.LLM.Temperature = *body.Temperature
 		}
+		if body.ThinkingLevels != nil {
+			clean := llm.NormalizeThinkingLevels(*body.ThinkingLevels)
+			next.ThinkingLevels = &clean
+		}
 
 		var provider llm.Provider
 		if next.LLM != cur.LLM {
@@ -184,6 +189,10 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			c.LLM = next.LLM
 			if body.MaxSteps != nil {
 				c.Agent.MaxSteps = next.Agent.MaxSteps
+			}
+			if body.ThinkingLevels != nil {
+				clean := append([]string(nil), (*next.ThinkingLevels)...)
+				c.ThinkingLevels = &clean
 			}
 		})
 		if body.MaxSteps != nil {
@@ -216,28 +225,30 @@ func (s *Server) configView() map[string]any {
 		pinned = []string{}
 	}
 	return map[string]any{
-		"provider":           snap.LLM.Provider,
-		"permission":         s.executor.Policy().Mode(),
-		"base_url":           snap.LLM.BaseURL,
-		"model":              snap.LLM.Model,
-		"display_name":       snap.LLM.DisplayName,
-		"max_tokens":         snap.LLM.MaxTokens,
-		"max_steps":          snap.Agent.MaxSteps,
-		"temperature":        snap.LLM.Temperature,
-		"retry_max_attempts": snap.LLM.MaxAttempts,
-		"retry_mode":         snap.LLM.RetryMode,
-		"retry_interval_sec": snap.LLM.RetryBackoffMs / 1000,
-		"api_key_set":        snap.LLM.APIKey != "",
-		"api_key_masked":     snap.MaskedAPIKey(),
-		"platform":           platformName(),
-		"work_dir":           workDir,
-		"tools":              s.registry.Names(),
-		"pinned_models":      pinned,
+		"provider":            snap.LLM.Provider,
+		"permission":          s.executor.Policy().Mode(),
+		"base_url":            snap.LLM.BaseURL,
+		"model":               snap.LLM.Model,
+		"display_name":        snap.LLM.DisplayName,
+		"max_tokens":          snap.LLM.MaxTokens,
+		"max_steps":           snap.Agent.MaxSteps,
+		"temperature":         snap.LLM.Temperature,
+		"retry_max_attempts":  snap.LLM.MaxAttempts,
+		"retry_mode":          snap.LLM.RetryMode,
+		"retry_interval_sec":  snap.LLM.RetryBackoffMs / 1000,
+		"api_key_set":         snap.LLM.APIKey != "",
+		"api_key_masked":      snap.MaskedAPIKey(),
+		"platform":            platformName(),
+		"work_dir":            workDir,
+		"tools":               s.registry.Names(),
+		"pinned_models":       pinned,
+		"thinking_levels":     effectiveGlobalThinkingLevels(snap),
+		"all_thinking_levels": llm.AllThinkingSteps(),
 		"model_in_library": func() bool {
 			_, ok := s.ModelStore().Find(snap.LLM.Model)
 			return ok || strings.TrimSpace(snap.LLM.Model) == ""
 		}(),
-		"thinking": llm.ThinkingSpecFor(snap.LLM.Provider),
+		"thinking": s.thinkingSpecFor(snap, snap.LLM.Provider, snap.LLM.Model),
 	}
 }
 

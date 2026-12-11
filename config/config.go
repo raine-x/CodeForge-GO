@@ -180,6 +180,9 @@ type Config struct {
 	// PinnedModels 是用户固定在输入栏快速切换区的常用模型 ID 列表。
 	PinnedModels []string `yaml:"pinned_models,omitempty"`
 
+	// ThinkingLevels 是全局默认启用的思考强度档位列表（nil 表示未自定义，采用内核默认 6 档）。
+	ThinkingLevels *[]string `yaml:"thinking_levels,omitempty"`
+
 	// configDir 记录配置目录，供 Save 使用。
 	configDir string `yaml:"-"`
 }

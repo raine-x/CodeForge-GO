@@ -1517,23 +1517,20 @@ check('后端规格：无参关闭语义已拆成 none 与 default 两档',
     path.join(__dirname, '..', '..', 'pkg', 'llm', 'thinking.go'), 'utf8')) &&
   /isOffThinking\(v\)/.test(fs.readFileSync(
     path.join(__dirname, '..', '..', 'pkg', 'llm', 'thinking.go'), 'utf8')));
-check('openai 档位是官方八档，顺序与取值都锁住',
+check('可选思考档位全集是规范八档，顺序与取值都锁住',
   (function () {
     const go = fs.readFileSync(path.join(__dirname, '..', '..', 'pkg', 'llm', 'thinking.go'), 'utf8');
-    const m = /Steps: \[\]ThinkingStep\{([\s\S]*?)\n\t\t\t\}/.exec(go);
+    const m = /allThinkingSteps = \[\]ThinkingStep\{([\s\S]*?)\n\}/.exec(go);
     if (!m) return false;
     const vals = (m[1].match(/Value:\s*(?:"[a-z]+"|[A-Za-z][A-Za-z0-9_]*)/g) || [])
       .map(function (s) { return s.replace(/^Value:\s*/, '').replace(/"/g, ''); });
-    return vals.join(',') === 'OffThinkingValue,DefaultThinkingValue,minimal,low,medium,high,xhigh,max';
+    return vals.join(',') === 'DisableThinkingValue,minimal,low,medium,high,xhigh,max,ultra';
   })());
-check('none 显式下发、default 不下发（两者在请求上可区分）', (function () {
+check('none 显式下发、disable/default 不下发（请求语义可区分）', (function () {
   const go = fs.readFileSync(path.join(__dirname, '..', '..', 'pkg', 'llm', 'thinking.go'), 'utf8');
   const openai = fs.readFileSync(path.join(__dirname, '..', '..', 'pkg', 'llm', 'openai.go'), 'utf8');
-  return /Default 档是唯一返回空串的合法档/.test(go) &&
-    /EqualFold\(st\.Value, DefaultThinkingValue\)\s*\{\s*return ""/.test(go) &&
-    // none 不在特判里 → 落到 return st.Value，即被显式下发
+  return /EqualFold\(st\.Value, DefaultThinkingValue\) \|\| strings\.EqualFold\(st\.Value, DisableThinkingValue\)\s*\{\s*return ""/.test(go) &&
     !/EqualFold\(st\.Value, OffThinkingValue\)\s*\{\s*return "";/.test(go) &&
-    // 空串才不发参数，所以「返回 default 字符串」这种错会被挡住
     /if effort := reasoningEffort\(req\.Thinking\); effort != "" \{/.test(openai);
 })());
 check('档位按协议记忆（cf_thinking_<mode>）',

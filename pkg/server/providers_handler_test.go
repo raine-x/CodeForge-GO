@@ -156,8 +156,8 @@ func TestProviderCRUDAndModelInheritance(t *testing.T) {
 		m, _ := item.(map[string]any)
 		thinking, _ := m["thinking"].(map[string]any)
 		steps, _ := thinking["steps"].([]any)
-		if thinking["mode"] != "steps" || len(steps) != 8 {
-			t.Errorf("模型 %v 应下发继承供应商后的八档思考规格，实际 %v", m["id"], thinking)
+		if thinking["mode"] != "steps" || len(steps) != 6 {
+			t.Errorf("模型 %v 应下发继承全局默认后的六档思考规格，实际 %v", m["id"], thinking)
 		}
 		if m["base_url"] != base {
 			t.Errorf("模型 %v 的 base_url 应解析为供应商地址，实际 %v", m["id"], m["base_url"])

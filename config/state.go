@@ -147,6 +147,7 @@ type State struct {
 	Subagents      *StateSubagents      `yaml:"subagents,omitempty"`
 	BuiltinPlugins *StateBuiltinPlugins `yaml:"builtin_plugins,omitempty"`
 	PinnedModels   []string             `yaml:"pinned_models,omitempty"`
+	ThinkingLevels *[]string            `yaml:"thinking_levels,omitempty"`
 }
 
 // stateProjection 从当前配置取出程序自有字段。
@@ -210,6 +211,10 @@ func (c *Config) stateProjection() State {
 	}
 	if len(c.PinnedModels) > 0 {
 		s.PinnedModels = append([]string(nil), c.PinnedModels...)
+	}
+	if c.ThinkingLevels != nil {
+		cp := append([]string(nil), (*c.ThinkingLevels)...)
+		s.ThinkingLevels = &cp
 	}
 	return s
 }

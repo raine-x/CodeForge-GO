@@ -31,9 +31,101 @@ type ThinkingSpec struct {
 //
 // 拆开之前只有「关闭 = 不发参数」一档，于是「不想思考」和「想让模型自己定」不可表达。
 const (
+	DisableThinkingValue = "disable"
 	OffThinkingValue     = "none"
 	DefaultThinkingValue = "default"
 )
+
+// allThinkingSteps 定义全部 8 个可选思考强度档位（固定显示顺序，首字母大写）。
+var allThinkingSteps = []ThinkingStep{
+	{Value: DisableThinkingValue, Label: "Disable"},
+	{Value: "minimal", Label: "Minimal"},
+	{Value: "low", Label: "Low"},
+	{Value: "medium", Label: "Medium"},
+	{Value: "high", Label: "High"},
+	{Value: "xhigh", Label: "Xhigh"},
+	{Value: "max", Label: "Max"},
+	{Value: "ultra", Label: "Ultra"},
+}
+
+// defaultThinkingLevels 是全局默认启用的思考强度档位。
+var defaultThinkingLevels = []string{
+	DisableThinkingValue,
+	"low",
+	"medium",
+	"high",
+	"xhigh",
+	"max",
+}
+
+// AllThinkingSteps 返回全部 8 个可选思考强度档位（副本）。
+func AllThinkingSteps() []ThinkingStep {
+	out := make([]ThinkingStep, len(allThinkingSteps))
+	copy(out, allThinkingSteps)
+	return out
+}
+
+// DefaultThinkingLevels 返回全局默认启用的思考强度档位值列表（副本）。
+func DefaultThinkingLevels() []string {
+	out := make([]string, len(defaultThinkingLevels))
+	copy(out, defaultThinkingLevels)
+	return out
+}
+
+// NormalizeThinkingLevels 清洗并按固定顺序归一化用户选择的思考强度档位列表。
+func NormalizeThinkingLevels(in []string) []string {
+	want := make(map[string]bool, len(in))
+	for _, raw := range in {
+		v := strings.ToLower(strings.TrimSpace(raw))
+		switch v {
+		case "hign":
+			v = "high"
+		case "xhig", "xhign":
+			v = "xhigh"
+		}
+		want[v] = true
+	}
+	out := make([]string, 0, len(want))
+	for _, st := range allThinkingSteps {
+		if want[st.Value] {
+			out = append(out, st.Value)
+		}
+	}
+	return out
+}
+
+// ThinkingSpecForLevels 按指定协议与用户启用的档位列表生成思考强度规格。
+// levels 为空表示用户关闭所有档位（返回 mode="none"）。
+func ThinkingSpecForLevels(provider string, levels []string) ThinkingSpec {
+	clean := NormalizeThinkingLevels(levels)
+	if len(clean) == 0 {
+		return ThinkingSpec{Mode: "none", Param: ""}
+	}
+	want := make(map[string]bool, len(clean))
+	for _, v := range clean {
+		want[v] = true
+	}
+	steps := make([]ThinkingStep, 0, len(clean))
+	for _, st := range allThinkingSteps {
+		if want[st.Value] {
+			steps = append(steps, st)
+		}
+	}
+	def := steps[0].Value
+	if want[DisableThinkingValue] {
+		def = DisableThinkingValue
+	}
+	param := "reasoning_effort"
+	if strings.EqualFold(strings.TrimSpace(provider), "anthropic") {
+		param = "budget_tokens"
+	}
+	return ThinkingSpec{
+		Mode:    "steps",
+		Steps:   steps,
+		Default: def,
+		Param:   param,
+	}
+}
 
 // ThinkingSpecFor 按上游协议返回思考分级定义。
 // 分级取自各厂商官方参数，而非本地固定三档：
@@ -57,6 +149,7 @@ func ThinkingSpecFor(provider string) ThinkingSpec {
 		return ThinkingSpec{
 			Mode: "steps",
 			Steps: []ThinkingStep{
+				{Value: DisableThinkingValue, Label: "Disable"},
 				{Value: OffThinkingValue, Label: "None"},
 				{Value: DefaultThinkingValue, Label: "Default"},
 				{Value: "minimal", Label: "Minimal"},
@@ -65,6 +158,7 @@ func ThinkingSpecFor(provider string) ThinkingSpec {
 				{Value: "high", Label: "High"},
 				{Value: "xhigh", Label: "Xhigh"},
 				{Value: "max", Label: "Max"},
+				{Value: "ultra", Label: "Ultra"},
 			},
 			// 非法值回落到 Default 而不是替用户猜一档：猜错就是把用户没要的
 			// 思考强度加上去（还可能超出模型支持集）。不下发永远不会是错的。
@@ -97,12 +191,16 @@ func (s ThinkingSpec) NormalizeThinking(v string) string {
 		return ""
 	}
 	if s.Mode == "range" {
-		if isOffThinking(v) {
+		if strings.EqualFold(v, DisableThinkingValue) || isOffThinking(v) {
 			return "" // 关闭：Anthropic 靠「不发 thinking 字段」表示
 		}
 		if !isDigits(v) {
-			// 兼容旧枚举值（low/medium/high）
-			return itoa(legacyBudget(v))
+			// 离散档位（minimal/low/medium/high/xhigh/max/ultra）映射到预算 tokens
+			b := legacyBudget(v)
+			if b <= 0 {
+				return ""
+			}
+			return itoa(b)
 		}
 		n := atoi(v)
 		if n <= 0 {
@@ -125,11 +223,11 @@ func (s ThinkingSpec) NormalizeThinking(v string) string {
 		return itoa(n)
 	}
 	// steps：命中档位即按档位语义返回。
-	// Default 档是唯一返回空串的合法档（不下发 = 走上游默认）；
+	// Disable / Default 档返回空串（不下发思考参数，对所有兼容端点安全）；
 	// none 档照常返回 "none"，由 openai.buildPayload 显式下发。
 	for _, st := range s.Steps {
 		if strings.EqualFold(st.Value, v) {
-			if strings.EqualFold(st.Value, DefaultThinkingValue) {
+			if strings.EqualFold(st.Value, DefaultThinkingValue) || strings.EqualFold(st.Value, DisableThinkingValue) {
 				return ""
 			}
 			return st.Value
@@ -142,23 +240,31 @@ func (s ThinkingSpec) NormalizeThinking(v string) string {
 				return st.Value
 			}
 		}
+		return ""
 	}
-	// 非法值回落到 spec.Default。Default 档的语义是「不下发」，所以这里要解析成
-	// 空串 —— 直接把 "default" 返回出去会被 openai.buildPayload 当成参数发出去。
-	if strings.EqualFold(s.Default, DefaultThinkingValue) {
+	// 非法值回落到 spec.Default。Disable / Default 档的语义是「不下发」。
+	if strings.EqualFold(s.Default, DefaultThinkingValue) || strings.EqualFold(s.Default, DisableThinkingValue) {
 		return ""
 	}
 	return s.Default
 }
 
 func legacyBudget(level string) int {
-	switch strings.ToLower(level) {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "minimal":
+		return 1024
 	case "low", "轻度":
 		return 2048
 	case "medium", "中度":
 		return 4096
 	case "high", "重度":
 		return 7000
+	case "xhigh":
+		return 12288
+	case "max":
+		return 16384
+	case "ultra":
+		return 32768
 	default:
 		return 0
 	}
