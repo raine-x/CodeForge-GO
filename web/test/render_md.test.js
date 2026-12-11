@@ -363,7 +363,7 @@ check('MCP 区被 .sidebar-card 包住',
 check('项目区被 .sidebar-card-main 包住，且滚动区在它里面',
   /<div class="sidebar-card sidebar-card-main">[\s\S]{0,900}?id="new-chat-btn"[\s\S]{0,900}?id="sessions-entry"[\s\S]{0,400}?class="sidebar-scroll"/.test(htmlSrc));
 check('卡片四件套齐全：自带底色 + 1px 边 + 圆角 + 内边距（与 #sidebar/#main 同构）',
-  /\.sidebar-card\s*\{[^}]*background:\s*var\(--bg\)[^}]*border:\s*1px solid var\(--border\)[^}]*border-radius:\s*12px[^}]*padding:\s*8px/.test(css) &&
+  /\.sidebar-card\s*\{[^}]*background:\s*var\(--bg\)[^}]*border:\s*1px solid var\(--border\)[^}]*border-radius:\s*var\(--r-lg\)[^}]*padding:\s*8px/.test(css) &&
   /\.sidebar-card\s*\{[^}]*min-height:\s*0/.test(css));
 check('卡片底色比缝隙深一档（照搬 #app 衬底 / 面板的明暗关系）',
   /#app\s*\{[^}]*background:\s*var\(--bg-elev-2\)/.test(css) &&

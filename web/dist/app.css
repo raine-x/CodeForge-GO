@@ -18,6 +18,12 @@
   --warn: #d97706;
   --danger: #dc2626;
   --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Consolas, monospace;
+  /* 圆角三档（见 docs/redesign/DESIGN.md §6）：
+     sm = 小控件（徽标 / chip / 图标按钮），md = 常规（按钮 / 输入框 / 列表项 / 卡片），
+     lg = 大件（面板 / 弹层 / 气泡）。胶囊形另用 999px，不进这套档位。 */
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 14px;
 }
 
 /* ---------- 网页内顶部通知横幅（可复用，不用浏览器 Notification） ---------- */
@@ -28,7 +34,7 @@
   z-index: 9999;
   max-width: min(680px, calc(100vw - 32px));
   padding: 10px 16px;
-  border-radius: 10px;
+  border-radius: var(--r-md);
   font-size: 13.5px; line-height: 1.55;
   color: var(--text);
   background: var(--bg-elev);
@@ -86,7 +92,7 @@ body { background: transparent; }
   max-width: 40vw;             /* 最大值 4:6（左最多 40%） */
   background: var(--bg-elev);
   border: 1px solid var(--border);
-  border-radius: 12px;         /* 略微弧边：分栏接缝侧也一样圆 */
+  border-radius: var(--r-lg);         /* 略微弧边：分栏接缝侧也一样圆 */
   display: flex;
   flex-direction: column;
   min-height: 0;                /* 与 .sidebar-scroll 配套：自己也要允许被压扁 */
@@ -116,7 +122,7 @@ body { background: transparent; }
   flex: none;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 12px;         /* 与 #sidebar / #main 同一半径 */
+  border-radius: var(--r-lg);         /* 与 #sidebar / #main 同一半径 */
   padding: 8px 8px 10px;
   display: flex;
   flex-direction: column;
@@ -152,14 +158,14 @@ body { background: transparent; }
 .label-btn {
   border: none; background: transparent;
   color: var(--text-dim); font-size: 15px; line-height: 1;
-  width: 22px; height: 22px; border-radius: 6px;
+  width: 22px; height: 22px; border-radius: var(--r-sm);
   cursor: pointer; padding: 0;
 }
 .label-btn:hover { background: var(--bg-elev-2); color: var(--text); }
 /* 记忆页：新增行 + 条目列表 */
 .mem-add-row { display: flex; gap: 8px; margin: 10px 0; }
 .mem-add-row input {
-  flex: 1; border: 1px solid var(--border); border-radius: 8px;
+  flex: 1; border: 1px solid var(--border); border-radius: var(--r-md);
   background: var(--bg); color: var(--text);
   font-size: 13px; font-family: inherit; padding: 7px 10px;
 }
@@ -203,7 +209,7 @@ body { background: transparent; }
   font-size: 13px; color: var(--text);
   background: var(--bg-elev-2);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   cursor: pointer;
   user-select: none;
 }
@@ -219,7 +225,7 @@ body { background: transparent; }
 }
 .mcp-list li {
   display: flex; align-items: center; gap: 8px;
-  padding: 6px 8px; border-radius: 8px;
+  padding: 6px 8px; border-radius: var(--r-md);
   color: var(--text-dim); font-size: 12.5px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   border: 1px solid transparent;
@@ -257,7 +263,7 @@ body { background: transparent; }
   flex: none;
   width: 22px; height: 22px; padding: 0;
   display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
 }
 .ws-group-head .label-btn { font-size: 13px; }
 .ws-group { margin-bottom: 6px; list-style: none; }
@@ -266,7 +272,7 @@ body { background: transparent; }
 .dots-btn {
   border: none; background: transparent;
   color: var(--text-dim); font-size: 14px; line-height: 1;
-  padding: 2px 6px; border-radius: 6px; cursor: pointer;
+  padding: 2px 6px; border-radius: var(--r-sm); cursor: pointer;
   flex: none;
 }
 .dots-btn:hover { background: var(--bg-elev-2); color: var(--text); }
@@ -276,7 +282,7 @@ body { background: transparent; }
   min-width: 128px;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   box-shadow: 0 6px 24px rgba(31, 36, 48, .14);
   padding: 4px;
   display: flex; flex-direction: column; gap: 1px;
@@ -287,7 +293,7 @@ body { background: transparent; }
   border: none; background: transparent;
   text-align: left; font-size: 13px; font-family: inherit;
   color: var(--text); padding: 7px 10px;
-  border-radius: 7px; cursor: pointer;
+  border-radius: var(--r-sm); cursor: pointer;
   white-space: nowrap;
 }
 .inline-menu button:hover { background: var(--bg-elev-2); }
@@ -311,7 +317,7 @@ body { background: transparent; }
    所以不能禁掉 spin 按钮，得让人能一个数一个数地调回 0。 */
 .appear-slider input.num-input {
   width: 76px; padding: 5px 8px;
-  border: 1px solid var(--border); border-radius: 6px;
+  border: 1px solid var(--border); border-radius: var(--r-sm);
   background: var(--bg-elev); color: var(--text);
   font-family: ui-monospace, Consolas, monospace; font-size: 12px;
 }
@@ -407,7 +413,7 @@ body { background: transparent; }
 .arch-group-restore {
   flex: none; border: none; background: transparent;
   color: var(--accent); font-size: 12.5px; font-family: inherit;
-  padding: 2px 6px; border-radius: 6px; cursor: pointer;
+  padding: 2px 6px; border-radius: var(--r-sm); cursor: pointer;
 }
 .arch-group-restore:hover { background: var(--accent-dim); }
 /* 输入框 @ 技能选择器（内联面板） */
@@ -417,7 +423,7 @@ body { background: transparent; }
   min-width: 240px; max-height: 260px; overflow-y: auto;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   box-shadow: 0 6px 24px rgba(31, 36, 48, .16);
   padding: 5px;
 }
@@ -432,7 +438,7 @@ body { background: transparent; }
   border: none; background: transparent;
   text-align: left; font-size: 13px; font-family: inherit;
   color: var(--text); padding: 7px 10px;
-  border-radius: 8px; cursor: pointer;
+  border-radius: var(--r-md); cursor: pointer;
 }
 .at-skill-pop button:hover, .at-skill-pop button.sel { background: var(--bg-elev-2); }
 .at-skill-pop button .sk-desc-inline { color: var(--text-dim); font-size: 11.5px; display: block; margin-top: 1px; }
@@ -470,7 +476,7 @@ body { background: transparent; }
   color: var(--text);
   font-size: 13px; font-family: inherit;
   padding: 6px 8px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   cursor: pointer;
 }
 .settings-btn:hover { background: var(--bg-elev-2); }
@@ -482,7 +488,7 @@ body { background: transparent; }
   display: inline-flex; align-items: center; gap: 6px;
   border: none; background: transparent; cursor: pointer;
   font-family: inherit; font-size: 11px; color: var(--text-dim);
-  padding: 6px 8px; border-radius: 8px;
+  padding: 6px 8px; border-radius: var(--r-md);
 }
 .ctx-meter:hover { background: var(--bg-elev-2); color: var(--text); }
 .ctx-bar {
@@ -538,7 +544,7 @@ body { background: transparent; }
 .ctx-pop .ctx-act { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 .ctx-pop .ctx-compress {
   width: 100%; font: inherit; font-size: 12px; cursor: pointer;
-  padding: 6px 10px; border-radius: 8px;
+  padding: 6px 10px; border-radius: var(--r-md);
   color: var(--accent); background: transparent; border: 1px solid var(--border);
 }
 .ctx-pop .ctx-compress:hover { background: var(--bg-elev-2); }
@@ -591,7 +597,7 @@ body { background: transparent; }
   color: var(--text);
   font-size: 13.5px; font-family: inherit;
   padding: 9px 12px;
-  border-radius: 9px;
+  border-radius: var(--r-md);
   cursor: pointer;
   text-align: left;
 }
@@ -615,7 +621,7 @@ body { background: transparent; }
 .settings-card {
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: var(--r-lg);
   padding: 4px 18px;
 }
 .settings-card .row {
@@ -696,7 +702,7 @@ body.liquid-glass .settings-nav .nav-item:not(.nav-back)::before {
 body.liquid-glass .settings-nav .nav-item:not(.nav-back)::after {
   content: '';
   position: absolute; inset: 0;
-  border-radius: 9px;
+  border-radius: var(--r-md);
   padding: 3px;
   background: conic-gradient(from 180deg,
     #fff, rgba(255,255,255,.18) 55deg, rgba(255,255,255,.45) 64deg,
@@ -793,7 +799,7 @@ body.liquid-glass .mcp-tab.active::before {
 .bg-actions button {
   border: 1px solid var(--border); background: var(--bg-elev-2);
   color: var(--text); font-size: 13px; font-family: inherit;
-  padding: 6px 14px; border-radius: 8px; cursor: pointer;
+  padding: 6px 14px; border-radius: var(--r-md); cursor: pointer;
 }
 .bg-actions button.primary { background: var(--accent-solid); border-color: var(--accent-solid); color: var(--on-accent); }
 /* 开启背景图时，左右两块面板都透明化，让图整体铺满整个窗口（用户明确要求「侧栏也要透」）。
@@ -899,7 +905,7 @@ body.has-bg .settings-card { background: transparent; }
   display: inline-flex;
   background: var(--bg-elev-2);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   padding: 3px;
   gap: 2px;
   flex: 0 0 auto;
@@ -909,7 +915,7 @@ body.has-bg .settings-card { background: transparent; }
   color: var(--text-dim);
   font-size: 12.5px; font-family: inherit;
   padding: 6px 14px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   cursor: pointer;
 }
 .skin-seg button:hover { color: var(--text); }
@@ -927,7 +933,7 @@ body.has-bg .settings-card { background: transparent; }
   color: var(--text);
   font-size: 13px; font-family: inherit;
   padding: 7px 14px;
-  border-radius: 10px;
+  border-radius: var(--r-md);
   cursor: pointer;
 }
 .add-model-btn:hover { border-color: var(--accent); color: var(--accent); }
@@ -949,7 +955,7 @@ body.has-bg .settings-card { background: transparent; }
   margin: 0 auto;                 /* 在这一行里居中 */
   background: var(--bg-elev-2);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   padding: 3px; gap: 2px;
 }
 .models-tab {
@@ -957,7 +963,7 @@ body.has-bg .settings-card { background: transparent; }
   color: var(--text-dim);
   font-size: 12.5px; font-family: inherit;
   padding: 6px 14px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   cursor: pointer;
 }
 .models-tab.active { background: var(--bg); color: var(--text); font-weight: 600; box-shadow: 0 1px 4px rgba(31,36,48,.12); }
@@ -1023,7 +1029,7 @@ body.has-bg .settings-card { background: transparent; }
 .mi-actions button {
   border: 1px solid var(--border); background: var(--bg);
   color: var(--text-dim); font-size: 12px; font-family: inherit;
-  border-radius: 8px; padding: 5px 11px; cursor: pointer;
+  border-radius: var(--r-md); padding: 5px 11px; cursor: pointer;
 }
 .mi-actions button:hover { color: var(--text); border-color: var(--text-dim); }
 .mi-actions button.apply { color: var(--accent); border-color: var(--accent); }
@@ -1083,7 +1089,7 @@ body.has-bg .settings-card { background: transparent; }
 /* ===== 就地编辑模型（不再复用「添加模型」那张表单） ===== */
 .model-editor {
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   background: var(--bg-elev);
   padding: 14px 16px;
   margin: 2px 0 12px;
@@ -1105,7 +1111,7 @@ body.has-bg .settings-card { background: transparent; }
 /* ===== 供应商详情里的「获取模型列表」：就地展开，不弹窗 ===== */
 .pv-disc {
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   background: var(--bg-elev);
   margin: 10px 0;
   overflow: hidden;
@@ -1117,7 +1123,7 @@ body.has-bg .settings-card { background: transparent; }
 .prov-flash {
   margin: 6px 0 10px;
   padding: 8px 12px;
-  border-radius: 10px;
+  border-radius: var(--r-md);
   font-size: 12.5px;
   color: #16a34a;
   background: rgba(22, 163, 74, .1);
@@ -1129,7 +1135,7 @@ body.has-bg .settings-card { background: transparent; }
   display: flex; gap: 8px; align-items: flex-start;
   background: var(--accent-dim);
   border: 1px solid rgba(67, 115, 245, .22);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   padding: 11px 14px;
   margin-bottom: 14px;
   font-size: 12.5px; line-height: 1.65;
@@ -1144,7 +1150,7 @@ body.has-bg .settings-card { background: transparent; }
      表现是「内容下半截看不见也滚不动」。写死成 1fr 才有一致的行高可分。 */
   grid-template-rows: minmax(0, 1fr);
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: var(--r-lg);
   overflow: hidden;
   background: var(--bg);
   /* 原先这里是 min-height:420px —— 「至少这么高」的硬地板。内容短时它白撑出一段
@@ -1166,7 +1172,7 @@ body.has-bg .settings-card { background: transparent; }
   width: 100%; text-align: left;
   border: none; background: transparent;
   color: var(--text); font: inherit; font-size: 13px;
-  padding: 7px 10px; border-radius: 9px; cursor: pointer;
+  padding: 7px 10px; border-radius: var(--r-md); cursor: pointer;
 }
 .prov-item:hover { background: var(--bg-elev-2); }
 .prov-item.active { background: var(--bg-elev-2); font-weight: 600; }
@@ -1199,7 +1205,7 @@ body.has-bg .settings-card { background: transparent; }
 .prov-actions .mf-test-result { margin-right: auto; }
 .prov-actions button {
   border: 1px solid var(--border); background: var(--bg); color: var(--text);
-  border-radius: 9px; padding: 7px 13px; font: inherit; font-size: 12.5px; cursor: pointer;
+  border-radius: var(--r-md); padding: 7px 13px; font: inherit; font-size: 12.5px; cursor: pointer;
 }
 .prov-actions button:hover { background: var(--bg-elev-2); }
 .prov-actions button.primary { background: var(--accent-solid); border-color: var(--accent-solid); color: var(--on-accent); }
@@ -1221,7 +1227,7 @@ body.has-bg .settings-card { background: transparent; }
 .mf-inherit {
   border: 1px dashed rgba(67, 115, 245, .45);
   background: var(--accent-dim);
-  border-radius: 11px;
+  border-radius: var(--r-md);
   padding: 11px 13px;
   font-size: 12.5px;
 }
@@ -1243,7 +1249,7 @@ body.has-bg .settings-card { background: transparent; }
 .f-field input, .f-field select {
   border: 1px solid var(--border);
   background: var(--bg-elev-2); color: var(--text);
-  border-radius: 9px;
+  border-radius: var(--r-md);
   padding: 8px 11px;
   font-size: 13px; font-family: inherit;
   outline: none;
@@ -1254,12 +1260,12 @@ body.has-bg .settings-card { background: transparent; }
   display: inline-flex; flex: 0 0 auto;
   background: var(--bg-elev-2);
   border: 1px solid var(--border);
-  border-radius: 9px; padding: 2px; gap: 2px;
+  border-radius: var(--r-md); padding: 2px; gap: 2px;
 }
 .key-seg button {
   border: none; background: transparent;
   color: var(--text-dim); font-size: 12px; font-family: inherit;
-  padding: 5px 10px; border-radius: 7px; cursor: pointer;
+  padding: 5px 10px; border-radius: var(--r-sm); cursor: pointer;
 }
 .key-seg button.active { background: var(--bg); color: var(--text); font-weight: 600; }
 .key-row input { flex: 1; min-width: 0; }
@@ -1276,7 +1282,7 @@ body.has-bg .settings-card { background: transparent; }
 .cap-hint { margin: 2px 0 0; font-size: 11.5px; line-height: 1.5; color: var(--text-dim); opacity: .85; }
 .key-eye {
   flex: 0 0 auto; border: none; background: transparent; cursor: pointer;
-  font-size: 15px; line-height: 1; padding: 4px 6px; border-radius: 6px;
+  font-size: 15px; line-height: 1; padding: 4px 6px; border-radius: var(--r-sm);
   color: var(--text-dim);
 }
 .key-eye:hover { background: var(--bg-elev-2); color: var(--text); }
@@ -1297,7 +1303,7 @@ body.has-bg .settings-card { background: transparent; }
 .ctx-chip {
   border: 1px solid var(--border); background: var(--bg);
   color: var(--text-dim); font-size: 12px; font-family: inherit;
-  border-radius: 7px; padding: 3px 9px; cursor: pointer; line-height: 1.5;
+  border-radius: var(--r-sm); padding: 3px 9px; cursor: pointer; line-height: 1.5;
 }
 .ctx-chip:hover { color: var(--text); border-color: var(--text-dim); }
 .ctx-chip.on { color: var(--accent); border-color: var(--accent); background: var(--accent-dim); font-weight: 600; }
@@ -1309,7 +1315,7 @@ body.has-bg .settings-card { background: transparent; }
 .mf-actions button {
   border: 1px solid var(--border); background: var(--bg);
   color: var(--text); font-size: 13px; font-family: inherit;
-  border-radius: 9px; padding: 7px 16px; cursor: pointer;
+  border-radius: var(--r-md); padding: 7px 16px; cursor: pointer;
 }
 .mf-actions button:hover { border-color: var(--text-dim); }
 .mf-actions button.primary { background: var(--accent-solid); border-color: var(--accent-solid); color: var(--on-accent); }
@@ -1324,7 +1330,7 @@ body.has-bg .settings-card { background: transparent; }
   flex: 1; padding: 9px 12px; font-size: 13px; font-weight: 600;
   font-family: inherit; cursor: pointer;
   background: var(--bg-elev); color: var(--text-dim);
-  border: 1px solid var(--border); border-radius: 9px;
+  border: 1px solid var(--border); border-radius: var(--r-md);
 }
 .mcp-tab:hover { border-color: var(--text-dim); color: var(--text); }
 .mcp-tab.active {
@@ -1340,14 +1346,14 @@ body.has-bg .settings-card { background: transparent; }
   flex: none; white-space: nowrap;
   border: 1px solid var(--border); background: var(--bg);
   color: var(--text); font-size: 12.5px; font-family: inherit;
-  border-radius: 9px; padding: 7px 12px; cursor: pointer;
+  border-radius: var(--r-md); padding: 7px 12px; cursor: pointer;
 }
 .id-row button:hover { border-color: var(--text-dim); }
 .id-row button:disabled { opacity: .55; cursor: default; }
 
 /* 上游模型勾选面板（「获取模型列表」展开） */
 .discover-panel {
-  margin-top: 14px; border: 1px solid var(--border); border-radius: 11px;
+  margin-top: 14px; border: 1px solid var(--border); border-radius: var(--r-md);
   background: var(--bg-elev); overflow: hidden;
 }
 .disc-head {
@@ -1360,13 +1366,13 @@ body.has-bg .settings-card { background: transparent; }
 .disc-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .disc-tools input {
   border: 1px solid var(--border); background: var(--bg); color: var(--text);
-  border-radius: 8px; padding: 6px 10px; font-size: 12.5px; font-family: inherit;
+  border-radius: var(--r-md); padding: 6px 10px; font-size: 12.5px; font-family: inherit;
   width: 180px; outline: none;
 }
 .disc-tools input:focus { border-color: var(--accent); }
 .disc-tools button {
   border: 1px solid var(--border); background: var(--bg); color: var(--text);
-  border-radius: 8px; padding: 6px 11px; font-size: 12.5px; font-family: inherit;
+  border-radius: var(--r-md); padding: 6px 11px; font-size: 12.5px; font-family: inherit;
   cursor: pointer;
 }
 .disc-tools button:hover { border-color: var(--text-dim); }
@@ -1392,7 +1398,7 @@ body.has-bg .settings-card { background: transparent; }
 .disc-foot #disc-result { margin-right: auto; }
 .disc-foot button {
   border: 1px solid var(--border); background: var(--bg); color: var(--text);
-  font-size: 13px; font-family: inherit; border-radius: 9px; padding: 7px 16px; cursor: pointer;
+  font-size: 13px; font-family: inherit; border-radius: var(--r-md); padding: 7px 16px; cursor: pointer;
 }
 .disc-foot button.primary { background: var(--accent-solid); border-color: var(--accent-solid); color: var(--on-accent); }
 .disc-foot button.primary:hover { filter: brightness(1.1); }
@@ -1448,7 +1454,7 @@ body.resizing { cursor: col-resize; user-select: none; }
   flex-direction: column;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 12px;         /* 与左栏同弧度：接缝两侧对称圆角 */
+  border-radius: var(--r-lg);         /* 与左栏同弧度：接缝两侧对称圆角 */
   overflow: hidden;            /* 圆角裁掉消息流/输入框的直角溢出 */
 }
 
@@ -1501,7 +1507,7 @@ body.resizing { cursor: col-resize; user-select: none; }
   max-width: 38vw;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   box-shadow: 0 6px 24px rgba(31, 36, 48, .16);
   padding: 10px 12px;
   opacity: 0;
@@ -1552,7 +1558,7 @@ body.resizing { cursor: col-resize; user-select: none; }
   margin: 0 auto 8px;
   background: var(--bg-elev);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   overflow: hidden;
   /* 面板可能列很多条，自身限高并内部滚动，避免把输入卡片顶出屏幕 */
   max-height: 38vh;
@@ -1583,7 +1589,7 @@ body.resizing { cursor: col-resize; user-select: none; }
   color: var(--text-dim);
   font-family: var(--mono);
   background: var(--bg-elev-2);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   padding: 1px 8px;
 }
 .todo-body {
@@ -1642,7 +1648,7 @@ body.resizing { cursor: col-resize; user-select: none; }
   max-width: 70%;
   background: #fbe3ec;
   color: #c2255c;
-  border-radius: 14px;
+  border-radius: var(--r-lg);
   padding: 9px 16px;
   font-size: 14px;
   line-height: 1.6;
@@ -1661,7 +1667,7 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
   border: none; background: transparent;
   color: var(--text-dim);
   width: 24px; height: 24px;
-  border-radius: 7px;
+  border-radius: var(--r-sm);
   cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center;
   opacity: 0;
@@ -1693,7 +1699,7 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
   cursor: default;
   padding: 3px 8px;
   margin-left: -8px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
 }
 /* 能点开 diff 的卡片（.clickable）与可展开详情的重试提示（.retry）才是可点击的。 */
 .msg-tool.clickable, .msg-tool.retry { cursor: pointer; }
@@ -1723,7 +1729,7 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
   list-style: none;
   padding: 3px 8px;
   margin-left: -8px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
 }
 .msg-explore summary::-webkit-details-marker { display: none; }
 .msg-explore summary:hover { color: var(--text); background: var(--bg-elev-2); }
@@ -1757,7 +1763,7 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
   margin-left: 6px;
   font-size: 11px;
   padding: 0 5px;
-  border-radius: 5px;
+  border-radius: var(--r-sm);
   border: 1px solid currentColor;
   opacity: .65;
   white-space: nowrap;
@@ -1777,7 +1783,7 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
   font-size: 12px;
   line-height: 1;
   padding: 1px 5px;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
 }
 .diffstat.add { color: #16a34a; background: rgba(22, 163, 74, .1); }
 .diffstat.del { color: var(--danger); background: rgba(220, 38, 38, .08); }
@@ -1838,7 +1844,7 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
   font-size: 13px;
   color: var(--text-dim);
   padding: 4px 10px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: var(--bg-elev);
   max-width: 100%;
   cursor: default;
@@ -1847,7 +1853,7 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
   flex: none;
   font-size: 11px;
   padding: 2px 7px;
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   background: var(--bg-elev-2);
   color: var(--text-dim);
   white-space: nowrap;
@@ -1889,7 +1895,7 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
   border: none; background: transparent;
   color: var(--text-dim);
   width: 26px; height: 26px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center;
   transition: color .15s, background .15s;
@@ -1908,7 +1914,7 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
   color: var(--danger);
   background: #fef2f2;
   border: 1px solid #fecaca;
-  border-radius: 10px;
+  border-radius: var(--r-md);
   padding: 8px 12px;
   white-space: pre-wrap;
   word-break: break-word;
@@ -1917,7 +1923,7 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
 .msg-approval {
   border: 1px solid var(--danger);
   background: transparent;
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   padding: 10px 14px;
   display: flex; flex-direction: column; gap: 8px;
 }
@@ -1929,7 +1935,7 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
 .msg-approval.from-subagent { border-style: dashed; }
 .approval-btns { display: flex; gap: 8px; }
 .approval-btn {
-  border: none; border-radius: 10px;
+  border: none; border-radius: var(--r-md);
   font-size: 13px; font-family: inherit;
   padding: 6px 16px; cursor: pointer;
 }
@@ -1987,7 +1993,7 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
   overflow-y: auto;
   padding-right: 8px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   padding: 8px 10px;
   background: var(--bg-elev-1, transparent);
 }
@@ -2032,7 +2038,7 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
   font-size: 12.5px;
   color: #7a4dd6;
   background: var(--bg-elev-2);
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   padding: 1px 5px;
   white-space: pre-wrap;
   word-break: break-word;
@@ -2050,13 +2056,13 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
   font-size: 12.5px;
   background: var(--bg-elev-2);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--r-sm);
   padding: 1px 5px;
 }
 .msg-assistant.md pre {
   background: #f6f7f9;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   padding: 12px;
   overflow-x: auto;
   margin: 8px 0 12px;
@@ -2146,7 +2152,7 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
 .picker-item {
   padding: 8px 10px;
   font-size: 13px;
-  border-radius: 10px;
+  border-radius: var(--r-md);
   cursor: pointer;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
@@ -2183,7 +2189,7 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
   border: 1px solid var(--border);
   background: var(--bg-elev-2); color: var(--text);
   font-size: 13px; font-family: inherit;
-  border-radius: 10px; padding: 7px 16px; cursor: pointer;
+  border-radius: var(--r-md); padding: 7px 16px; cursor: pointer;
 }
 .picker-actions button.primary { background: var(--accent-solid); border-color: var(--accent-solid); color: var(--on-accent); }
 .picker-actions button.primary:hover { filter: brightness(1.1); }
@@ -2357,7 +2363,7 @@ body.has-bg #messages {
   width: 64px;
   padding: 5px 8px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   background: var(--bg);
   color: var(--text);
   font-size: 12.5px;
@@ -2378,7 +2384,7 @@ body.has-bg #messages {
   gap: 8px;
   background: var(--bg-elev-3);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   padding: 10px 12px;
   margin-bottom: 8px;
 }
@@ -2390,7 +2396,7 @@ body.has-bg #messages {
 .ap-title { font-weight: 600; }
 .ap-close {
   border: none; background: transparent; color: var(--text-dim);
-  width: 22px; height: 22px; border-radius: 6px; font-size: 13px; line-height: 1;
+  width: 22px; height: 22px; border-radius: var(--r-sm); font-size: 13px; line-height: 1;
   cursor: pointer;
 }
 .ap-close:hover { background: var(--bg-hover, rgba(31,36,48,.06)); }
@@ -2402,7 +2408,7 @@ body.has-bg #messages {
   color: var(--text);
   font-size: 13px;
   padding: 7px 14px;
-  border-radius: 10px;
+  border-radius: var(--r-md);
   cursor: pointer;
   transition: background .15s, border-color .15s;
 }
@@ -2417,14 +2423,14 @@ body.has-bg #messages {
 #action-panel.has-input .ap-foot { display: flex; }
 .ap-input {
   flex: 1 1 auto;
-  border: 1px solid var(--border); border-radius: 10px;
+  border: 1px solid var(--border); border-radius: var(--r-md);
   background: transparent; color: var(--text);
   font-size: 13px; padding: 7px 10px; outline: none;
 }
 .ap-input:focus { border-color: var(--accent); }
 .ap-go {
   border: none; background: var(--accent-solid); color: var(--on-accent);
-  font-size: 13px; padding: 7px 14px; border-radius: 10px; cursor: pointer;
+  font-size: 13px; padding: 7px 14px; border-radius: var(--r-md); cursor: pointer;
 }
 .ap-go:hover { filter: brightness(1.06); }
 /* 分页指示点（多页时显示） */
@@ -2483,7 +2489,7 @@ body.has-bg #messages {
   min-width: 132px;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 14px;         /* 全圆角 */
+  border-radius: var(--r-lg);         /* 全圆角 */
   box-shadow: 0 6px 24px rgba(31, 36, 48, .12);
   padding: 6px;
   display: flex; flex-direction: column; gap: 2px;
@@ -2494,7 +2500,7 @@ body.has-bg #messages {
   color: var(--text); font-size: 13px; font-family: inherit;
   text-align: left;
   padding: 8px 12px;
-  border-radius: 10px;         /* 全圆角 */
+  border-radius: var(--r-md);         /* 全圆角 */
   cursor: pointer;
 }
 .pop-opt:hover { background: var(--bg-elev-2); }
@@ -2521,7 +2527,7 @@ body.has-bg #messages {
 .pop-prov-row {
   display: flex; align-items: center; gap: 8px;
   padding: 8px 12px; margin: 0 0 8px;
-  border: 1px solid var(--border); border-radius: 10px;
+  border: 1px solid var(--border); border-radius: var(--r-md);
   background: var(--bg-elev);
   font-size: 13px; color: var(--text); font-family: inherit;
   cursor: pointer; text-align: left; width: 100%;
@@ -2533,7 +2539,7 @@ body.has-bg #messages {
 
 .pop-prov-list {
   margin: 0 0 8px;
-  border: 1px solid var(--border); border-radius: 10px;
+  border: 1px solid var(--border); border-radius: var(--r-md);
   background: var(--bg);
   display: flex; flex-direction: column; overflow: hidden;
 }
@@ -2561,7 +2567,7 @@ body.has-bg #messages {
   padding: 10px 12px;
   font-size: 13px;
   color: var(--text-dim);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   text-align: center;
 }
 .pop-sep { height: 1px; background: var(--border); margin: 4px 6px; }
@@ -2619,7 +2625,7 @@ body.has-bg #messages {
   position: absolute; left: 0; right: 0; top: 50%;
   transform: translateY(-50%);
   height: 20px;
-  border-radius: 10px;
+  border-radius: var(--r-md);
   background: linear-gradient(180deg, #26262b, #303036);
   box-shadow: inset 0 1px 3px rgba(0, 0, 0, .5), inset 0 -1px 0 rgba(255, 255, 255, .06);
   overflow: hidden;           /* 填充与粒子都限制在槽内 */
@@ -2627,7 +2633,7 @@ body.has-bg #messages {
 /* 强度填充（宽度/渐变由 JS 控制），星尘粒子裁剪在填充内部 */
 .fs-fill {
   position: absolute; left: 0; top: 0; bottom: 0; width: 0;
-  border-radius: 10px;
+  border-radius: var(--r-md);
   overflow: hidden;
   pointer-events: none;
   transition: width .25s cubic-bezier(.4, 0, .2, 1), background .25s;
@@ -2705,7 +2711,7 @@ body.has-bg #messages {
   color: #fff;
   font-size: 11px;
   padding: 3px 10px;
-  border-radius: 10px;
+  border-radius: var(--r-md);
   white-space: nowrap;
   opacity: 0;
   pointer-events: none;
@@ -2734,7 +2740,7 @@ body.bg-dark .fs-tip {
   border: none; background: transparent;
   display: flex; flex-direction: column; align-items: center; gap: 1px;
   padding: 4px 10px;
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   cursor: pointer;
   font-family: inherit;
   max-width: 160px;
@@ -2760,7 +2766,7 @@ body.bg-dark .fs-tip {
   flex: 0 0 auto;
   width: 36px; height: 36px;
   border: none;
-  border-radius: 10px;        /* 圆角矩形，非圆形 */
+  border-radius: var(--r-md);        /* 圆角矩形，非圆形 */
   background: var(--accent-solid); color: var(--on-accent);
   font-size: 18px; line-height: 1;
   cursor: pointer;
@@ -2771,7 +2777,7 @@ body.bg-dark .fs-tip {
 #send-btn:active { transform: scale(0.95); }
 #send-btn.running {
   background: var(--danger);
-  border-radius: 8px;
+  border-radius: var(--r-md);
 }
 /* 空闲且输入框为空：点了什么也不会发生（submitMessage 里 raw 为空直接 return），
    亮着 accent 等于骗人以为现在能发。用 --bg-elev 压一层：
@@ -2814,7 +2820,7 @@ body.bg-dark .fs-tip {
 .session-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .session-list li {
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: var(--r-md);
   cursor: pointer;
   color: var(--text-dim);
   font-size: 13px;
@@ -2832,7 +2838,7 @@ body.bg-dark .fs-tip {
 #session-list > li.session-empty { cursor: default; }
 
 .file-tree { font-family: var(--mono); font-size: 12px; color: var(--text-dim); }
-.tree-item { padding: 3px 6px; border-radius: 5px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tree-item { padding: 3px 6px; border-radius: var(--r-sm); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tree-item:hover { background: var(--bg-elev-2); color: var(--text); }
 .tree-children { margin-left: 12px; }
 
@@ -2863,7 +2869,7 @@ body.bg-dark .fs-tip {
 .msg .role { font-size: 12px; color: var(--text-dim); margin-bottom: 5px; }
 .bubble {
   padding: 11px 14px;
-  border-radius: 10px;
+  border-radius: var(--r-md);
   border: 1px solid var(--border);
   background: var(--bg-elev);
   white-space: pre-wrap;
@@ -2876,7 +2882,7 @@ body.bg-dark .fs-tip {
 /* 工具卡片 */
 .tool-card {
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   background: var(--bg-elev);
   overflow: hidden;
   max-width: 900px;
@@ -2898,7 +2904,7 @@ body.bg-dark .fs-tip {
 .tool-card .badge.deny { color: var(--danger); border-color: var(--danger); }
 .tool-card .tool-body { padding: 0 13px 12px; }
 .tool-card pre {
-  margin: 6px 0 0; padding: 10px; border-radius: 8px;
+  margin: 6px 0 0; padding: 10px; border-radius: var(--r-md);
   background: #f6f7f9; border: 1px solid var(--border);
   font-family: var(--mono); font-size: 12px;
   max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-word;
@@ -2916,7 +2922,7 @@ body.bg-dark .fs-tip {
 .composer textarea {
   flex: 1; resize: none; max-height: 180px;
   background: var(--bg-elev-2); color: var(--text);
-  border: 1px solid var(--border); border-radius: 10px;
+  border: 1px solid var(--border); border-radius: var(--r-md);
   padding: 10px 12px; font-family: inherit; font-size: 14px;
   outline: none;
 }
@@ -2927,7 +2933,7 @@ body.bg-dark .fs-tip {
   border: 1px solid var(--border);
   background: var(--bg-elev-2);
   color: var(--text);
-  border-radius: 8px;
+  border-radius: var(--r-md);
   padding: 8px 14px;
   font-size: 13px;
   cursor: pointer;
@@ -2954,7 +2960,7 @@ body.bg-dark .fs-tip {
   max-height: 86vh; overflow-y: auto;
   background: var(--bg-elev);
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: var(--r-lg);
   padding: 20px 22px;
   display: flex; flex-direction: column; gap: 12px;
 }
@@ -2962,7 +2968,7 @@ body.bg-dark .fs-tip {
 .modal label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--text-dim); }
 .modal input, .modal select {
   background: var(--bg-elev-2); color: var(--text);
-  border: 1px solid var(--border); border-radius: 8px;
+  border: 1px solid var(--border); border-radius: var(--r-md);
   padding: 8px 10px; font-size: 13px; outline: none;
 }
 .modal input:focus, .modal select:focus { border-color: var(--accent); }
@@ -2973,7 +2979,7 @@ body.bg-dark .fs-tip {
 .hitl-meta code { font-family: var(--mono); color: var(--accent); }
 
 .diff, .code {
-  background: #f6f7f9; border: 1px solid var(--border); border-radius: 8px;
+  background: #f6f7f9; border: 1px solid var(--border); border-radius: var(--r-md);
   padding: 12px; font-family: var(--mono); font-size: 12px;
   max-height: 340px; overflow: auto; margin: 0;
   white-space: pre-wrap; word-break: break-word;
@@ -3009,7 +3015,7 @@ body.bg-dark .fs-tip {
   flex: none;
   border: none; background: transparent;
   color: var(--text-dim); font-size: 14px; line-height: 1;
-  padding: 4px 6px; border-radius: 6px; cursor: pointer;
+  padding: 4px 6px; border-radius: var(--r-sm); cursor: pointer;
 }
 .diff-close:hover { background: var(--bg-elev-2); color: var(--text); }
 .diff-note { padding: 10px 14px 0; font-size: 12px; color: var(--text-dim); }
@@ -3038,7 +3044,7 @@ body.bg-dark .fs-tip {
 #np-ws-path {
   flex: 1; min-width: 0;
   font-size: 12.5px; font-family: var(--mono); color: var(--text);
-  background: var(--bg-elev-2); border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg-elev-2); border: 1px solid var(--border); border-radius: var(--r-md);
   padding: 8px 10px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
@@ -3047,7 +3053,7 @@ body.bg-dark .fs-tip {
   border: 1px solid var(--border);
   background: var(--bg-elev-2); color: var(--text);
   font-size: 13px; font-family: inherit;
-  border-radius: 10px; padding: 8px 14px; cursor: pointer;
+  border-radius: var(--r-md); padding: 8px 14px; cursor: pointer;
   flex: 0 0 auto;
 }
 .np-btn:hover { border-color: var(--accent); color: var(--accent); }
@@ -3060,7 +3066,7 @@ body.bg-dark .fs-tip {
   display: inline-flex; align-self: flex-start;
   background: var(--bg-elev-2);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--r-md);
   padding: 3px; gap: 2px;
 }
 .np-seg button {
@@ -3068,7 +3074,7 @@ body.bg-dark .fs-tip {
   color: var(--text-dim);
   font-size: 12.5px; font-family: inherit;
   padding: 6px 18px;
-  border-radius: 8px; cursor: pointer;
+  border-radius: var(--r-md); cursor: pointer;
 }
 .np-seg button:hover { color: var(--text); }
 .np-seg button.active { background: var(--bg); color: var(--text); font-weight: 600; box-shadow: 0 1px 4px rgba(31,36,48,.12); }
@@ -3084,7 +3090,7 @@ body.bg-dark .fs-tip {
   border: none; background: transparent;
   color: var(--text-dim);
   font-size: 12.5px; font-family: inherit;
-  padding: 2px 6px; border-radius: 8px; cursor: pointer;
+  padding: 2px 6px; border-radius: var(--r-md); cursor: pointer;
 }
 .th-link:hover { color: var(--accent); background: var(--accent-dim); }
 .th-body { font-size: 13.5px; color: var(--text); line-height: 1.6; }
@@ -3637,7 +3643,7 @@ body.bg-dark .fs-tip {
 #page-models input:not([type="checkbox"]) {
   border: 1px solid var(--border);
   background: var(--bg-elev-2); color: var(--text);
-  border-radius: 9px;
+  border-radius: var(--r-md);
   padding: 8px 11px;
   font-size: 13px; font-family: inherit;
   outline: none;
@@ -3646,7 +3652,7 @@ body.bg-dark .fs-tip {
 #page-models select {
   border: 1px solid var(--border);
   background: var(--bg-elev-2); color: var(--text);
-  border-radius: 9px;
+  border-radius: var(--r-md);
   padding: 8px 11px;
   font-size: 13px; font-family: inherit;
   outline: none;
@@ -3654,7 +3660,7 @@ body.bg-dark .fs-tip {
 #page-models .f-field.wide { grid-column: 1 / -1; }
 
 /* 按钮补充变体（.btn 基类 / .primary / .ghost / :disabled 在全局） */
-#page-models .btn.small { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
+#page-models .btn.small { padding: 5px 10px; font-size: 12px; border-radius: var(--r-sm); }
 #page-models .btn.icon { padding: 4px 10px; font-size: 16px; line-height: 1; }
 #page-models .btn.wide { width: 100%; text-align: center; }
 #page-models .btn.danger-ghost { background: transparent; color: var(--danger); border-color: rgba(248, 113, 113, .4); }
@@ -3693,13 +3699,13 @@ body.bg-dark .fs-tip {
 
 #page-models .prov-item {
   display: grid; grid-template-columns: minmax(0, 1fr) 36px; align-items: center; gap: 4px; width: 100%;
-  padding: 0 4px 0 0; margin-bottom: 2px; border-radius: 8px;
+  padding: 0 4px 0 0; margin-bottom: 2px; border-radius: var(--r-md);
   border: 1px solid transparent; background: none;
   color: var(--text-dim); font-size: 13px; font-family: inherit;
 }
 #page-models .prov-select {
   display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 34px;
-  border: 0; border-radius: 7px; padding: 6px 4px 6px 9px;
+  border: 0; border-radius: var(--r-sm); padding: 6px 4px 6px 9px;
   background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
 #page-models .prov-item:hover { background: var(--bg-elev-2); color: var(--text); }
@@ -3712,7 +3718,7 @@ body.bg-dark .fs-tip {
 #page-models .prov-item.active .pv-cnt { background: rgba(122, 162, 255, .16); color: var(--accent); }
 #page-models .prov-item .pv-gear {
   border: 0; background: none; color: var(--text-dim);
-  cursor: pointer; padding: 4px 3px; border-radius: 5px; font: inherit; font-size: 12px;
+  cursor: pointer; padding: 4px 3px; border-radius: var(--r-sm); font: inherit; font-size: 12px;
 }
 #page-models .prov-item .pv-gear:hover { color: var(--accent); background: var(--bg-elev-3); }
 #page-models .pv-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; }
@@ -3736,7 +3742,7 @@ body.bg-dark .fs-tip {
 
 #page-models .mrow {
   display: flex; align-items: center; gap: 12px;
-  padding: 10px 12px; border-radius: 9px;
+  padding: 10px 12px; border-radius: var(--r-md);
   border: 1px solid var(--border-soft);
   background: var(--bg-elev);
   margin-bottom: 8px; cursor: pointer;
@@ -3833,7 +3839,7 @@ body.bg-dark .fs-tip {
 
 /* 上游模型勾选面板 */
 #page-models .disc-panel {
-  margin-top: 12px; border: 1px solid var(--border-soft); border-radius: 9px;
+  margin-top: 12px; border: 1px solid var(--border-soft); border-radius: var(--r-md);
   background: var(--bg); overflow: hidden;
 }
 #page-models .disc-head {
@@ -3846,12 +3852,12 @@ body.bg-dark .fs-tip {
 #page-models .disc-tools input { width: 130px; padding: 5px 8px; font-size: 12px; }
 #page-models .disc-tools button {
   border: 1px solid var(--border); background: var(--bg-elev-2); color: var(--text-dim);
-  border-radius: 7px; font-size: 12px; padding: 4px 10px; cursor: pointer; font-family: inherit;
+  border-radius: var(--r-sm); font-size: 12px; padding: 4px 10px; cursor: pointer; font-family: inherit;
 }
 #page-models .disc-list { max-height: 260px; overflow-y: auto; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; }
 #page-models .disc-item {
   display: flex; align-items: center; gap: 8px;
-  font-size: 12.5px; padding: 5px 7px; border-radius: 6px; cursor: pointer;
+  font-size: 12.5px; padding: 5px 7px; border-radius: var(--r-sm); cursor: pointer;
 }
 #page-models .disc-item:hover { background: var(--bg-elev-2); }
 #page-models .disc-item.added { opacity: .55; cursor: default; }
@@ -3891,7 +3897,7 @@ body.bg-dark .fs-tip {
 }
 .pop-scope-btn {
   flex: 1; border: 1px solid var(--border); background: transparent; color: var(--text-dim);
-  border-radius: 7px; font-size: 11px; padding: 3px 6px; cursor: pointer; font-family: inherit;
+  border-radius: var(--r-sm); font-size: 11px; padding: 3px 6px; cursor: pointer; font-family: inherit;
 }
 .pop-scope-btn.active {
   background: var(--bg-elev-2); color: var(--text); border-color: var(--accent-solid); font-weight: 600;
@@ -3913,13 +3919,13 @@ body.bg-dark .fs-tip {
 .pop-opt-row .pop-opt { flex: 1; min-width: 0; }
 .pop-pin-toggle {
   flex: 0 0 auto; border: 1px solid transparent; background: transparent; color: var(--text-faint);
-  border-radius: 6px; font-size: 10.5px; padding: 2px 6px; cursor: pointer; font-family: inherit;
+  border-radius: var(--r-sm); font-size: 10.5px; padding: 2px 6px; cursor: pointer; font-family: inherit;
 }
 .pop-pin-toggle:hover { background: var(--bg-elev-2); color: var(--text); }
 .pop-pin-toggle.pinned { color: var(--accent-solid); border-color: var(--border); }
 .pop-reset-session {
   width: 100%; margin-top: 4px; border: 1px dashed var(--border); background: transparent;
-  color: var(--text-dim); border-radius: 7px; font-size: 11px; padding: 4px 8px; cursor: pointer; font-family: inherit;
+  color: var(--text-dim); border-radius: var(--r-sm); font-size: 11px; padding: 4px 8px; cursor: pointer; font-family: inherit;
 }
 .pop-reset-session:hover { background: var(--bg-elev-2); color: var(--text); }
 #model-btn.session-bound #model-name::after {
@@ -3930,7 +3936,7 @@ body.bg-dark .fs-tip {
 .skill-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .sk-select {
   border: 1px solid var(--border); background: var(--bg-elev-2); color: var(--text);
-  border-radius: 7px; font-size: 12px; padding: 5px 8px; font-family: inherit;
+  border-radius: var(--r-sm); font-size: 12px; padding: 5px 8px; font-family: inherit;
 }
 .sk-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sk-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); flex: 0 0 auto; }
@@ -3945,7 +3951,7 @@ body.bg-dark .fs-tip {
 .sk-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
 .sk-btn {
   border: 1px solid var(--border); background: var(--bg-elev-2); color: var(--text-dim);
-  border-radius: 6px; font-size: 11.5px; padding: 3px 8px; cursor: pointer; font-family: inherit;
+  border-radius: var(--r-sm); font-size: 11.5px; padding: 3px 8px; cursor: pointer; font-family: inherit;
   text-decoration: none;
 }
 .sk-btn:hover { color: var(--text); }
@@ -3971,7 +3977,7 @@ body.bg-dark .fs-tip {
 .bp-field input[type="number"],
 .bp-field select {
   border: 1px solid var(--border); background: var(--bg); color: var(--text);
-  border-radius: 6px; font-size: 12px; padding: 4px 8px; font-family: inherit;
+  border-radius: var(--r-sm); font-size: 12px; padding: 4px 8px; font-family: inherit;
 }
 .bp-field input[type="number"] { width: 72px; }
 .bp-field-desc { font-size: 11px; color: var(--text-faint); }
@@ -3980,7 +3986,7 @@ body.bg-dark .fs-tip {
 .diag-body { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 .diag-item {
   display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px;
-  border: 1px solid var(--border-soft); border-radius: 8px; background: var(--bg);
+  border: 1px solid var(--border-soft); border-radius: var(--r-md); background: var(--bg);
   font-size: 12px;
 }
 .diag-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 4px; flex: 0 0 auto; }
