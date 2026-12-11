@@ -3450,10 +3450,12 @@
   }
   function renameSessionInline(anchor, s) {
     attachInlineRename(anchor, s.title || '', function (v) {
-      fetch('/api/sessions', {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: s.id, title: v })
-      }).then(function () { loadSessionList(); });
+      // 失败必须**说出来**：原来这里不看响应体，PATCH 401/500 时界面悄悄回到
+      // 旧名字，用户只看到「改了没反应」（重命名失效的观感）。
+      api('/api/sessions', { method: 'PATCH', body: { id: s.id, title: v } }).then(function (res) {
+        if (!res.ok) addError('重命名失败：' + (res.data && res.data.error ? res.data.error : '服务未响应'));
+        loadSessionList();
+      });
     });
   }
   function renameWorkspaceInline(anchor, ws, nameEl, currentName) {
@@ -3468,10 +3470,8 @@
     const done = function () {
       const v = input.value.trim();
       if (!v) { renderSessions(sessionsCache); return; }
-      fetch('/api/workspaces', {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspace: ws, new_name: v })
-      }).then(function (r) { return r.json(); }).then(function () {
+      api('/api/workspaces', { method: 'PATCH', body: { workspace: ws, new_name: v } }).then(function (res) {
+        if (!res.ok) addError('重命名项目失败：' + (res.data && res.data.error ? res.data.error : '服务未响应'));
         loadSessionList();
         loadSessionList2(); // 刷新工作区标签（若当前工作区被改）
       });
@@ -5936,6 +5936,104 @@
         .then(function () { el.disabled = false; });
     });
   })();
+  // 「思考强度档位（全局默认）」与单模型覆盖共用的 8 档定义（首字母大写）。
+  const ALL_THINKING_STEPS = [
+    { value: 'disable', label: 'Disable' },
+    { value: 'minimal', label: 'Minimal' },
+    { value: 'low', label: 'Low' },
+    { value: 'medium', label: 'Medium' },
+    { value: 'high', label: 'High' },
+    { value: 'xhigh', label: 'Xhigh' },
+    { value: 'max', label: 'Max' },
+    { value: 'ultra', label: 'Ultra' }
+  ];
+  function buildThinkingLevelsPicker(initialLevels, opts) {
+    opts = opts || {};
+    const selected = new Set(Array.isArray(initialLevels) ? initialLevels : []);
+    const wrap = document.createElement('div');
+    wrap.className = 'thinking-levels-bar';
+    const btns = [];
+    const hint = opts.allowInherit ? document.createElement('div') : null;
+    if (hint) hint.className = 'tl-hint';
+    const resetBtn = opts.allowInherit ? document.createElement('button') : null;
+    if (resetBtn) {
+      resetBtn.type = 'button';
+      resetBtn.className = 'tl-reset';
+      resetBtn.textContent = '恢复跟随全局';
+      resetBtn.addEventListener('click', function () {
+        selected.clear();
+        sync();
+        if (opts.onChange) opts.onChange(get());
+      });
+    }
+    function get() {
+      return ALL_THINKING_STEPS.filter(function (s) { return selected.has(s.value); }).map(function (s) { return s.value; });
+    }
+    function sync() {
+      btns.forEach(function (item) {
+        const on = selected.has(item.value);
+        item.btn.classList.toggle('active', on);
+        item.btn.setAttribute('aria-pressed', String(on));
+      });
+      if (resetBtn) resetBtn.hidden = selected.size === 0;
+      if (hint) {
+        hint.textContent = selected.size
+          ? ('当前模型独立覆盖：仅显示已选 ' + selected.size + ' 档')
+          : '当前跟随全局默认档位（勾选任意档位即可为本模型单独覆盖）';
+      }
+    }
+    ALL_THINKING_STEPS.forEach(function (st) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'tl-chip';
+      b.dataset.level = st.value;
+      b.textContent = st.label;
+      b.addEventListener('click', function () {
+        if (selected.has(st.value)) selected.delete(st.value);
+        else selected.add(st.value);
+        sync();
+        if (opts.onChange) opts.onChange(get());
+      });
+      btns.push({ value: st.value, btn: b });
+      wrap.appendChild(b);
+    });
+    if (resetBtn) wrap.appendChild(resetBtn);
+    if (hint) wrap.appendChild(hint);
+    sync();
+    return { node: wrap, get: get };
+  }
+  function refreshThinkingLevelsForm() {
+    const bar = document.getElementById('thinking-levels-bar');
+    const result = document.getElementById('thinking-levels-result');
+    if (!bar) return;
+    api('/api/config').then(function (r) {
+      if (!r.ok) return;
+      const cfg = r.data || {};
+      const cur = Array.isArray(cfg.thinking_levels) ? cfg.thinking_levels : ['disable', 'low', 'medium', 'high', 'xhigh', 'max'];
+      bar.innerHTML = '';
+      const picker = buildThinkingLevelsPicker(cur, {
+        onChange: function (nextLevels) {
+          if (result) { result.textContent = '保存中…'; result.style.color = ''; }
+          api('/api/config', { method: 'POST', body: { thinking_levels: nextLevels } }).then(function (res) {
+            const d = res.data || {};
+            if (res.ok && d.ok) {
+              if (result) { result.textContent = '已保存（拉条已更新）'; result.style.color = 'var(--accent, #4c9aff)'; }
+              if (d.config && d.config.thinking) defaultThinkingSpec = d.config.thinking;
+              fetchModelChoices().then(function () {
+                refreshThinkingSpec();
+                renderModelBtn();
+                renderModelPop();
+              });
+            } else {
+              if (result) { result.textContent = d.error || '保存失败'; result.style.color = ''; }
+              showBanner('保存思考强度档位失败：' + (d.error || '未知错误'), 'error');
+            }
+          });
+        }
+      });
+      bar.appendChild(picker.node);
+    });
+  }
   // 「工具调用轮数」卡片：回填服务端当前值，保存时 POST /api/config（热生效 + 落盘）。
   function refreshMaxStepsForm() {
     fetch('/api/config').then(function (r) { return r.json(); }).then(function (cfg) {
@@ -6025,6 +6123,7 @@
     refreshNotifySwitch();
     refreshRetryForm();
     refreshMaxStepsForm();
+    refreshThinkingLevelsForm();
     loadCostPanel();
     settingsOverlay.classList.remove('leaving', 'hidden');
   });
@@ -7388,12 +7487,19 @@
       opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
       opts.body = JSON.stringify(opts.body);
     }
-    return fetch(url, opts).then(function (r) {
+    function unpack(r) {
       return r.text().then(function (t) {
         var data = {};
         try { data = t ? JSON.parse(t) : {}; } catch (e) { data = { error: t.slice(0, 300) }; }
         return { ok: r.ok, status: r.status, data: data };
       });
+    }
+    return fetch(url, opts).then(function (r) {
+      // 服务重启会换令牌：第一次请求可能带着旧 Cookie 拿到 401，
+      // 而服务端已在 401 响应里把新 Cookie 带回来了 —— 重试一次即可自愈，
+      // 不必让用户手动刷新页面。
+      if (r.status === 401) return fetch(url, opts).then(unpack);
+      return unpack(r);
     }).catch(function (e) {
       return { ok: false, status: 0, data: { error: '服务不可达：' + e } };
     });
@@ -7761,7 +7867,8 @@
       model: m.id,
       ctx_in: patch.ctx_in !== undefined ? patch.ctx_in : (m.ctx_in || 0),
       ctx_out: patch.ctx_out !== undefined ? patch.ctx_out : (m.ctx_out || 0),
-      rpm: patch.rpm !== undefined ? patch.rpm : Math.max(0, m.rpm || 0)
+      rpm: patch.rpm !== undefined ? patch.rpm : Math.max(0, m.rpm || 0),
+      thinking_levels: Array.isArray(m.thinking_levels) ? m.thinking_levels : []
     };
     var vis = patch.vision !== undefined ? patch.vision : m.vision;
     var vid = patch.video !== undefined ? patch.video : m.video;
@@ -8087,6 +8194,9 @@
     var rpmIn = mkInput('number', m.rpm > 0 ? String(m.rpm) : '', '留空或 0 = 不限制');
     form.appendChild(field('每分钟请求上限（RPM）', rpmIn));
 
+    var thinkCtl = buildThinkingLevelsPicker(m.thinking_levels || [], { allowInherit: true });
+    form.appendChild(field('思考强度档位（可选覆盖）', thinkCtl.node, true));
+
     // 密钥可改：挂供应商时改的是供应商共享密钥（作用于其下所有模型），
     // 未归属时改的是本条目自己的密钥。
     var keyCtl = buildKeyControl(prov || m);
@@ -8109,7 +8219,7 @@
     acts.appendChild(note);
     var testBtn = button('测试连接', 'btn ghost', function () {
       setNote(note, null, '测试中…（通过后逐档探测上下文，可能要几十秒）');
-      var body = collectModelForm(m, nameIn, idIn, ctxIn, ctxOut, vision, video, rpmIn, keyCtl);
+      var body = collectModelForm(m, nameIn, idIn, ctxIn, ctxOut, vision, video, rpmIn, keyCtl, thinkCtl);
       // 挂供应商时也带上密钥三件套：测试用「所见即所得」的当前值，
       // 改过但还没保存的密钥可以直接先测（applyProviderDefaults 在给了密钥时不覆盖）。
       if (prov) {
@@ -8151,7 +8261,7 @@
       acts.appendChild(cancelBtn);
     });
     var saveBtn = button('保存修改', 'btn primary', function () {
-      var body = collectModelForm(m, nameIn, idIn, ctxIn, ctxOut, vision, video, rpmIn, keyCtl);
+      var body = collectModelForm(m, nameIn, idIn, ctxIn, ctxOut, vision, video, rpmIn, keyCtl, thinkCtl);
       if (!body.id) { setNote(note, false, '模型 id 不能为空'); return; }
       saveBtn.disabled = true;
       setNote(note, null, '保存中…');
@@ -8200,7 +8310,7 @@
        （此时密钥改的是供应商本身，由调用方先走 /api/providers/save）；
      - 未归属旧条目 → 原样带回 base_url / protocol / key_source / key_name；
        密钥框动过才提交 key_value，没动则服务端按「保持已存」处理。 */
-  function collectModelForm(m, nameIn, idIn, ctxIn, ctxOut, vision, video, rpmIn, keyCtl) {
+  function collectModelForm(m, nameIn, idIn, ctxIn, ctxOut, vision, video, rpmIn, keyCtl, thinkCtl) {
     var id = idIn.value.trim();
     var body = {
       name: nameIn.value.trim(),
@@ -8208,7 +8318,8 @@
       model: id,
       ctx_in: ctxIn.value(),
       ctx_out: ctxOut.value(),
-      rpm: Math.max(0, parseInt(rpmIn.value, 10) || 0)
+      rpm: Math.max(0, parseInt(rpmIn.value, 10) || 0),
+      thinking_levels: thinkCtl ? thinkCtl.get() : (m && Array.isArray(m.thinking_levels) ? m.thinking_levels : [])
     };
     var v = vision.get();
     var vd = video.get();

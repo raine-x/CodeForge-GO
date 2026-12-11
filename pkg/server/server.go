@@ -154,6 +154,10 @@ func (s *Server) cfgSnapshot() config.Config {
 	if len(s.cfg.PinnedModels) > 0 {
 		cp.PinnedModels = append([]string(nil), s.cfg.PinnedModels...)
 	}
+	if s.cfg.ThinkingLevels != nil {
+		tl := append([]string(nil), (*s.cfg.ThinkingLevels)...)
+		cp.ThinkingLevels = &tl
+	}
 	return cp
 }
 
@@ -169,7 +173,29 @@ func (s *Server) withCfgWrite(fn func(*config.Config)) config.Config {
 	if len(s.cfg.PinnedModels) > 0 {
 		cp.PinnedModels = append([]string(nil), s.cfg.PinnedModels...)
 	}
+	if s.cfg.ThinkingLevels != nil {
+		tl := append([]string(nil), (*s.cfg.ThinkingLevels)...)
+		cp.ThinkingLevels = &tl
+	}
 	return cp
+}
+
+// effectiveGlobalThinkingLevels 返回生效的全局默认思考强度档位（未自定义时为默认 6 档）。
+func effectiveGlobalThinkingLevels(snap config.Config) []string {
+	if snap.ThinkingLevels == nil {
+		return llm.DefaultThinkingLevels()
+	}
+	return llm.NormalizeThinkingLevels(*snap.ThinkingLevels)
+}
+
+// thinkingSpecFor 返回指定模型的思考强度规格：模型有独立覆盖则用模型级，否则继承全局默认。
+func (s *Server) thinkingSpecFor(snap config.Config, protocol, modelID string) llm.ThinkingSpec {
+	if id := strings.TrimSpace(modelID); id != "" {
+		if entry, ok := s.ModelStore().Find(id); ok && len(entry.ThinkingLevels) > 0 {
+			return llm.ThinkingSpecForLevels(protocol, entry.ThinkingLevels)
+		}
+	}
+	return llm.ThinkingSpecForLevels(protocol, effectiveGlobalThinkingLevels(snap))
 }
 
 // ModelPool 返回多模型热缓存池。
@@ -468,6 +494,10 @@ func (s *Server) validToken(r *http.Request) bool {
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.validToken(r) {
+			// 服务重启会换 Token，浏览器手里那个旧 Cookie 从此一律 401。
+			// 这里把新 Cookie 一起发回去：客户端的**下一次**请求就会自动带上，
+			// 不必整页刷新（否则用户看到的是「某个功能突然不好使」）。
+			s.ensureCookie(w, r)
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))

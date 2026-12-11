@@ -1902,6 +1902,11 @@ check('滑条拖动自愈：上一轮没收到 pointerup 时不会永久卡死',
 check('内置插件条目：设置表单另起一行（标题不再被挤成竖排）',
   /\.bp-item \{[\s\S]*?flex-wrap: wrap;/.test(css) &&
   /\.bp-item \.bp-schema-list \{[\s\S]*?flex: 1 0 100%;/.test(css));
+check('令牌失效自愈：401 时重试一次（服务端已在 401 响应里带回新 Cookie）',
+  /if \(r\.status === 401\) return fetch\(url, opts\)\.then\(unpack\);/.test(uiSrc));
+check('重命名失败会提示原因，不静默回退成旧名字',
+  /重命名失败/.test(uiSrc) && /重命名项目失败/.test(uiSrc) &&
+  /api\('\/api\/sessions', \{ method: 'PATCH'/.test(uiSrc));
 check('密钥来源切换居中',
   /#page-models \.key-row \.key-seg \{ justify-self: center; \}/.test(css));
 check('设置页各卡片之间留出间隔',
@@ -3184,6 +3189,13 @@ check('常规页提供系统自检（/api/doctor）与用量统计（/api/cost�
 check('重连审批保留仍有效的 pending_approval_ids 且处理 steer_queued',
   /expireApprovals\(new Set\(ev\.pending_approval_ids \|\| \[\]\)\)/.test(uiSrc) &&
   /case 'steer_queued':/.test(uiSrc));
+check('思考强度档位支持全局默认与单模型可选覆盖（8 档首字母大写）',
+  /id="thinking-levels-bar"/.test(htmlSrc) &&
+  /label:\s*'Disable'/.test(uiSrc) &&
+  /label:\s*'Xhigh'/.test(uiSrc) &&
+  /label:\s*'Ultra'/.test(uiSrc) &&
+  /thinking_levels:\s*nextLevels/.test(uiSrc) &&
+  /思考强度档位（可选覆盖）/.test(uiSrc));
 
 console.log('\n' + '-'.repeat(52));
 if (failures.length) {

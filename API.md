@@ -27,6 +27,7 @@
     ```json
     {"error": "unauthorized"}
     ```
+  - **令牌失效自愈**：服务重启会换新令牌，此时 401 响应会**同时下发新的 `codeforge_token` Cookie**；客户端在 401 后重试一次即可继续，不必让用户刷新页面。
 - **内部关闭令牌头（仅 `/api/shutdown`）**：
   - 请求头 `X-CodeForge-Token: <token>`，供 `codeforge stop` / `codeforge restart` 使用，不走 Cookie 通道。
 - **免鉴权入口**：
@@ -57,8 +58,8 @@
 
 | 路径 | 方法 | 鉴权 | 说明 | 请求参数 / Body | 响应核心字段 |
 |---|---|---|---|---|---|
-| `/api/config` | `GET` | Cookie | 读取脱敏后的运行配置视图（不含明文 Key） | — | `{provider, permission, base_url, model, display_name, max_tokens, max_steps, temperature, retry_max_attempts, retry_mode, retry_interval_sec, api_key_set, api_key_masked, platform, work_dir, tools, pinned_models, model_in_library, thinking}` |
-| `/api/config` | `POST` | Cookie | 热更新 LLM / 重试 / 步数配置并写入运行状态（LLM 变更同时失效 ModelPool） | `{provider?, base_url?, api_key?, model?, max_tokens?, temperature?, max_steps?, retry_max_attempts?(1~15), retry_mode?("fixed"\|"backoff"), retry_interval_sec?(1~60)}` | `{ok: true, config}` |
+| `/api/config` | `GET` | Cookie | 读取脱敏后的运行配置视图（不含明文 Key） | — | `{provider, permission, base_url, model, display_name, max_tokens, max_steps, temperature, retry_max_attempts, retry_mode, retry_interval_sec, api_key_set, api_key_masked, platform, work_dir, tools, pinned_models, thinking_levels, all_thinking_levels, model_in_library, thinking}` |
+| `/api/config` | `POST` | Cookie | 热更新 LLM / 重试 / 步数 / 全局思考强度档位并写入运行状态（LLM 变更同时失效 ModelPool） | `{provider?, base_url?, api_key?, model?, max_tokens?, temperature?, max_steps?, retry_max_attempts?(1~15), retry_mode?("fixed"\|"backoff"), retry_interval_sec?(1~60), thinking_levels?([string])}` | `{ok: true, config}` |
 | `/api/perm` | `GET` | Cookie | 查询当前安全权限模式 | — | `{mode}`（`readonly` / `ask` / `accept_edits` / `auto`） |
 | `/api/perm` | `POST` | Cookie | 热切换权限模式并持久化（`accept_edits` 对工作区内写/改自动放行，命令与删除仍审批） | `{mode: "readonly"\|"ask"\|"accept_edits"\|"auto"}` | `{ok: true, mode}` |
 | `/api/doctor` | `GET` | Cookie | 运行态系统自检（模型密钥/热池、策略正则有效性、Diff 契约、工作区、插件与技能状态） | — | `{status("ok"\|"warn"\|"error"), platform, cached_models, checks:[{name, status, detail}]}` |
@@ -73,8 +74,8 @@
 | `/api/providers/list` | `GET` | Cookie | 与 `/api/models/list` 共用响应，列出供应商库、含 `thinking` 规格的模型库、当前全局 `active` 模型与 `pinned` 常用列表 | — | `{models, providers, active, pinned}` |
 | `/api/providers/save` | `POST` | Cookie | 新增或按 `id` 更新供应商；失效 ModelPool 缓存，若影响当前生效模型则立即热切换 | `{id, name?, base_url, protocol("openai"\|"anthropic"), key_source("env"\|"plain"), key_name?, key_value?, key_touched?, disabled?}` | `{ok: true, hot, providers, models, key_plain?}` |
 | `/api/providers/delete` | `POST` | Cookie | 删除供应商，将连接信息内联回其下模型并失效 ModelPool 缓存 | `{provider}` | `{ok: true, detached, providers, models}` |
-| `/api/models/list` | `GET` | Cookie | 列出脱敏模型库、供应商库与常用固定列表，模型条目含按实际协议解析的 `thinking` 规格 | — | `{models, providers, active, pinned}` |
-| `/api/models/save` | `POST` | Cookie | 新增或按 `id` 更新模型条目并失效对应 ModelPool 句柄；若为当前生效模型则热切换 | `{id, name?, provider_id?, base_url?, protocol?, key_source?, key_name?, key_value?, inherit_key?, ctx_in?, ctx_out?, vision?(三态 *bool), video?(三态 *bool), rpm?}` | `{ok: true, models, providers}` |
+| `/api/models/list` | `GET` | Cookie | 列出脱敏模型库、供应商库、常用固定列表与全局/单模型解析后的 `thinking` 规格 | — | `{models, providers, active, pinned, thinking_levels, all_thinking_levels}` |
+| `/api/models/save` | `POST` | Cookie | 新增或按 `id` 更新模型条目并失效对应 ModelPool 句柄；若为当前生效模型则热切换 | `{id, name?, provider_id?, base_url?, protocol?, key_source?, key_name?, key_value?, inherit_key?, ctx_in?, ctx_out?, vision?(三态 *bool), video?(三态 *bool), rpm?, thinking_levels?([string])}` | `{ok: true, models, providers}` |
 | `/api/models/save_batch` | `POST` | Cookie | 批量添加模型（已存在条目跳过不覆盖，新增条目同步失效 ModelPool） | `{models:[{id,name?}], provider_id?, base_url?, protocol?, key_source?, key_name?, key_value?, ctx_in?, ctx_out?}` | `{ok: true, added, skipped, failed, added_ids, skipped_ids, failed_ids, models, providers}` |
 | `/api/models/delete` | `POST` | Cookie | 从模型库删除条目并失效 ModelPool 对应句柄（不中断当前运行会话） | `{model}` | `{ok: true, models}` |
 | `/api/models/apply` | `POST` | Cookie | 将库中模型应用为全局默认生效模型并热切换；超窗时先自动压缩再复核（仍超返回 `409`） | `{model, key_value?, session_id?}` | `{ok: true, config}`；超窗返回 `409 {ok:false, error, code:"context_overflow"}` |
