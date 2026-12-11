@@ -145,18 +145,8 @@
           <!-- 可复用操作选择面板（输入框上方）：多选项 / 用户输入 / 多页。
                当前由 @plan 计划书回复完成后弹出「直接发送 / 取消」。 -->
           <div id="action-panel"></div>
-          <!-- 编辑重发提示条：点某条用户消息的编辑按钮后出现，说明「发送会丢弃其后的对话
-               与文件改动」，并提供发送 / 取消。发送仍走输入框的内容（用户可继续改）。 -->
-          <div id="edit-bar" class="edit-bar hidden">
-            <div class="edit-bar-text">
-              <span class="edit-bar-title">正在编辑这条消息</span>
-              <span class="edit-bar-hint">发送将丢弃其后的对话与文件改动</span>
-            </div>
-            <div class="edit-bar-actions">
-              <button type="button" id="edit-cancel" class="edit-bar-btn">取消</button>
-              <button type="button" id="edit-send" class="edit-bar-btn primary">发送</button>
-            </div>
-          </div>
+          <!-- 编辑重发不再借用底部输入框：点某条用户消息的编辑按钮后，
+               那条目标气泡就地展开成输入框，取消 / 发送在气泡右侧（见 ui.js openInlineEditor）。 -->
           <!-- 输入框高亮镜像层：textarea 自身没法局部着色，于是垫一层排版参数完全一致的
                文字层在它下面，只把 @提及 染成蓝色；textarea 的文字设为 transparent，
                只留光标。两层必须严格重合，参数改动要同步（见 app.css 的 .input-mirror）。 -->
@@ -480,7 +470,7 @@
                 <div class="row-desc">单个子智能体一次任务最多迭代多少步。留 0 = 跟随主循环的步数上限（当前 <span id="sub-steps-inherit-val">—</span> 步）。调小可在委派时压低花费，代价是探索类任务可能被半途截断</div>
               </div>
               <div class="appear-slider">
-                <input type="number" id="sub-steps" min="0" max="60" step="1" class="num-input">
+                <input type="number" id="sub-steps" min="0" max="100" step="1" class="num-input">
                 <span id="sub-steps-val" class="appear-val"></span>
               </div>
             </div>

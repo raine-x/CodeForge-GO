@@ -22,7 +22,7 @@ llm:
   retry_backoff_ms: 1000   # 基础间隔（毫秒）：fixed 即每次等待时长；backoff 为序列基准（→ 1s/2s/3s/6s）
 
 agent:
-  max_steps: 25            # ReAct 最大迭代步数
+  max_steps: 500           # ReAct 最大迭代步数
   # 自动上下文压缩：可用输入空间占用达到该比例时，调用当前模型把较早的历史
   # 压成详细摘要（会话里的历史原文仍完整保留，只影响送模内容）。
   # 压缩线 = (模型窗口 − 输出预留) × 该比例；输出预留 = min(llm.max_tokens, 窗口/2)。
@@ -105,7 +105,7 @@ builtin_plugins:
 # 本节只负责「并发」与「能力」限制，均可在设置 → 子智能体中热调整。
 subagents:
   max_concurrent: 5        # 一次委派最多同时运行几个子智能体（硬上限 5，只能调小）
-  max_steps: 0             # 单个子智能体的 ReAct 步数上限；0 = 继承 agent.max_steps
+  max_steps: 100           # 单个子智能体的 ReAct 步数上限；0 = 继承 agent.max_steps（硬上限 100）
   allow_write: true        # 允许 implement 子智能体写入/编辑文件；false 则子智能体一律只读
   allow_delete: true       # 允许子智能体删除文件（allow_write=false 时自动无效）
   allow_memory: true       # 允许子智能体写入用户记忆（save_memory）

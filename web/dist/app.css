@@ -320,7 +320,10 @@ body { background: transparent; }
 /* ---------- 内置插件页：条目 + 滑块开关 ---------- */
 .bp-item {
   display: flex; align-items: center; gap: 14px;
-  padding: 14px 4px;
+  /* 设置表单（当前：目标模式的自循环轮数）必须另起一行：
+     它作为同一 flex 行的第三个子项时 width:100% 会把标题挤成「每行一个字」的竖排。 */
+  flex-wrap: wrap;
+  padding: 18px 4px;
   border-bottom: 1px solid var(--border);
 }
 .bp-item:last-child { border-bottom: none; }
@@ -606,6 +609,8 @@ body { background: transparent; }
 .settings-page { display: none; }
 .settings-page.active { display: block; }
 .settings-page h2 { margin: 0 0 16px; font-size: 18px; }
+/* 模块之间留出间隔：卡片紧挨着时边界糊成一片，分不清一块是一块。 */
+.settings-page > .settings-card + .settings-card { margin-top: 16px; }
 /* 设置卡片与行 */
 .settings-card {
   background: var(--bg);
@@ -2364,38 +2369,6 @@ body.has-bg #messages {
 }
 .bp-setting-unit { color: var(--text-dim); }
 
-/* ---------- 编辑重发提示条（输入框上方，紧贴 action-panel 样式族） ---------- */
-.edit-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  background: var(--bg-elev-3);
-  border: 1px solid var(--accent);
-  border-radius: 12px;
-  padding: 8px 12px;
-  margin-bottom: 6px;
-}
-.edit-bar.hidden { display: none; }
-.edit-bar-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.edit-bar-title { font-size: 13px; color: var(--text); }
-.edit-bar-hint { font-size: 12px; color: var(--text-dim); }
-.edit-bar-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
-.edit-bar-btn {
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--text);
-  font-size: 13px;
-  padding: 5px 14px;
-  border-radius: 8px;
-  cursor: pointer;
-  transition: background .15s, border-color .15s, color .15s;
-}
-.edit-bar-btn:hover { background: var(--bg-elev-2); }
-.edit-bar-btn.primary {
-  background: var(--accent-solid);
-  border-color: var(--accent-solid);
-  color: var(--on-accent);
-}
-.edit-bar-btn.primary:hover { filter: brightness(1.06); }
-
 /* ---------- 输入框上方：可复用操作选择面板（ActionPanel） ----------
    由 @plan 等技能回复完成后弹出：多选项 / 用户输入 / 多页。
    结构：#action-panel > .ap-header（标题+关闭） .ap-body（页内容） .ap-foot（输入行） */
@@ -3843,7 +3816,7 @@ body.bg-dark .fs-tip {
 
 /* 两种凭据使用同一列，明文框为显示按钮保留固定宽度。 */
 #page-models .key-row { display: grid; grid-template-columns: minmax(0, 1fr); align-items: stretch; }
-#page-models .key-row .key-seg { justify-self: start; }
+#page-models .key-row .key-seg { justify-self: center; }
 #page-models .key-row input { width: 100%; min-width: 0; }
 #page-models .key-eye-wrap { position: relative; min-width: 0; display: block; }
 #page-models .key-eye-wrap input { padding-inline-end: 60px; }
@@ -3984,7 +3957,9 @@ body.bg-dark .fs-tip {
   font-size: 10.5px; color: var(--text-dim); background: var(--bg-elev-2);
   border: 1px solid var(--border-soft); border-radius: 999px; padding: 1px 7px;
 }
-.bp-schema-list {
+.bp-item .bp-schema-list {
+  /* 独占一行（flex-basis 100%）：见 .bp-item 的说明。 */
+  flex: 1 0 100%;
   width: 100%; display: flex; flex-direction: column; gap: 6px;
   margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft);
 }

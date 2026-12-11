@@ -41,29 +41,3 @@ plugins:
       security_policy:
         requires_approval: false
         allowed_actions: []
-    - name: sql_runner
-      display_name: SQL 查询
-      type: http
-      enabled: false
-      description: 通过 HTTP Webhook 执行 SQL 查询
-      command: ""
-      args: []
-      env: {}
-      endpoint: http://127.0.0.1:9090/v1/tools/sql
-      path: ""
-      security_policy:
-        requires_approval: false
-        allowed_actions: []
-    - name: wasm_calc
-      display_name: 计算沙盒
-      type: wasm
-      enabled: false
-      description: WASM 沙盒中的轻量计算工具
-      command: ""
-      args: []
-      env: {}
-      endpoint: ""
-      path: ./plugins/calc.wasm
-      security_policy:
-        requires_approval: false
-        allowed_actions: []

@@ -408,7 +408,7 @@ const SubagentConcurrencyCap = 5
 //
 // 配置可以调小，也可以不给（0 = 继承主 loop 的 max_steps），但不给上限的话
 // 一次委派 5 个子智能体、每个跑满主循环的步数，token 花费会失控。
-const SubagentStepCap = 60
+const SubagentStepCap = 100
 
 // SubagentConfig 描述子智能体（多智能体协作）的运行策略，可在设置页热更新。
 //

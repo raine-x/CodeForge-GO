@@ -496,12 +496,16 @@ button.wb-key { cursor: pointer; }
 
   #messages, body.has-bg #messages { min-height: 0; padding: 26px clamp(18px, 4vw, 48px) 18px; mask-image: none; }
   .msg-col { max-width: var(--wb-content); gap: 9px; }
-  #messages .msg-user { position: relative; display: block; margin: 15px 0 10px; }
+  /* 任务目标气泡：右对齐的紧凑卡片（不再撑满整行，也不再带「目标」标签）。
+     编辑时就地展开成输入框，取消 / 发送在右侧（见 ui.js 的 openInlineEditor）。 */
+  #messages .msg-user { position: relative; display: flex; justify-content: flex-end; align-items: flex-start; gap: 6px; margin: 15px 0 10px; }
   #messages .msg-user:first-child { margin-top: 0; }
-  #messages .msg-user .bubble { max-width: none; padding: 12px 15px; color: var(--text); background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--wb-round); }
-  #messages .msg-user:not(.msg-steer) .bubble::before { content: '目标'; display: block; margin-bottom: 3px; color: var(--text-dim); font-size: 11px; font-weight: 650; }
-  #messages .msg-user .edit-btn { position: absolute; z-index: 1; top: 6px; right: 6px; margin: 0; background: var(--bg-elev); }
+  #messages .msg-user .bubble { max-width: min(78%, 640px); padding: 12px 15px; color: var(--text); background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--wb-round); }
+  #messages .msg-user .edit-btn { position: static; z-index: auto; margin: 0; background: transparent; }
   #messages .msg-user.msg-steer .bubble { border-left: 3px solid var(--accent); }
+  /* 编辑态：气泡展开成整行输入框 */
+  #messages .msg-user.wb-editing { display: block; }
+  #messages .msg-user.wb-editing .bubble { max-width: none; }
   #messages .msg-assistant { margin: 4px 0; line-height: 1.75; }
   #messages .wb-result-body { padding: 12px 0 8px; border-top: 1px solid var(--border); }
   #messages .wb-result-body::before { content: '结果'; display: block; margin-bottom: 8px; color: var(--text-dim); font-size: 12px; font-weight: 600; }
@@ -566,3 +570,14 @@ button.wb-key { cursor: pointer; }
   .wb-dialog[open] { animation: none; }
   .wb-inspector, .wb-icon, .wb-new-task, .wb-inspector-tabs button, .wb-inspector-row, .wb-suggestions button, #composer { transition: none; }
 }
+/* ---------- 目标气泡的就地编辑（桌面 / 移动通用） ----------
+.wb-inline-edit { display: flex; align-items: flex-end; gap: 10px; width: 100%; }
+.wb-inline-input { flex: 1 1 auto; min-width: 0; min-height: 64px; resize: vertical; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 14px; line-height: 1.6; }
+.wb-inline-input:focus { outline: none; border-color: var(--accent); }
+.wb-inline-actions { display: flex; gap: 8px; flex: none; }
+.wb-inline-btn { min-height: 32px; padding: 5px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.wb-inline-btn:hover { background: var(--bg-elev-2); }
+.wb-inline-btn.primary { border-color: var(--accent-solid); background: var(--accent-solid); color: var(--on-accent); }
+.wb-inline-btn.primary:hover { filter: brightness(1.06); }
+/* 编辑期间收起底部输入区：同一句话不在两个地方同时出现。 */
+body.wb-editing-message #composer-wrap { display: none; }

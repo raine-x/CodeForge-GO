@@ -644,7 +644,9 @@
       const id = pointerId;
       pointerId = null;
       track.classList.remove('dragging');
-      if (id !== null && track.hasPointerCapture(id)) track.releasePointerCapture(id);
+      if (id !== null && track.hasPointerCapture(id)) {
+        try { track.releasePointerCapture(id); } catch (_) { /* 指针已释放 */ }
+      }
     }
 
     cancelSliderDrag = function () {
@@ -663,31 +665,61 @@
       track.classList.toggle('effort-max', changed && index === lastIndex && lastIndex > 0);
     }
 
-    function pointerRatio(event) {
+    // 指针位置 → 轨道比例。取刻度点容器（inset 0 15px）而不是轨道本身：
+    // 两端各留 15px 余量，小球不贴边。
+    function pointerRatio(clientX) {
       const travel = dots.getBoundingClientRect();
-      return Math.max(0, Math.min(1, (event.clientX - travel.left) / Math.max(1, travel.width)));
+      return Math.max(0, Math.min(1, (clientX - travel.left) / Math.max(1, travel.width)));
     }
 
+    function paintAt(clientX) {
+      const ratio = pointerRatio(clientX);
+      paint(Math.round(ratio * lastIndex), ratio);
+    }
+
+    // 拖动监听挂在 document 上，不挂在滑条上：
+    //   · 指针捕获可能失败（弹层重建、合成事件），绑在滑条上就收不到后续事件；
+    //   · 指针移出滑条再移回来时，绑在滑条上会「断一截」。
+    // document 级监听无论指针在哪都收得到；滑条被指针捕获时事件被重定向到滑条，
+    // 照样冒泡到 document，两条路径不会重复触发（这里只有 document 一条）。
+    function onDocMove(event) {
+      if (pointerId === null || event.pointerId !== pointerId) return;
+      paintAt(event.clientX);
+    }
+    function onDocUp(event) {
+      if (pointerId === null || event.pointerId !== pointerId) return;
+      const ratio = pointerRatio(event.clientX);
+      commit(Math.round(ratio * lastIndex));
+    }
+    function onDocCancel(event) {
+      if (pointerId === null || event.pointerId !== pointerId) return;
+      cancelSliderDrag();
+    }
+    document.addEventListener('pointermove', onDocMove);
+    document.addEventListener('pointerup', onDocUp);
+    document.addEventListener('pointercancel', onDocCancel);
+    detachEffortDrag = function () {
+      document.removeEventListener('pointermove', onDocMove);
+      document.removeEventListener('pointerup', onDocUp);
+      document.removeEventListener('pointercancel', onDocCancel);
+    };
+
     track.addEventListener('pointerdown', function (event) {
-      if (!lastIndex || pointerId !== null || event.button !== 0) return;
+      if (!lastIndex || event.button !== 0) return;
+      // 自愈：上一轮拖动若没收到 pointerup（指针在窗口外松开、弹层被重建），
+      // pointerId 会一直挂着，之后每次按下都被当成「已经在拖」直接返回 ——
+      // 表现就是滑条彻底不动。这里先确认旧指针是不是真的还在手上。
+      if (pointerId !== null) {
+        if (track.hasPointerCapture(pointerId)) return;
+        releasePointer();
+      }
       track.focus({ preventScroll: true });
       pointerId = event.pointerId;
-      track.setPointerCapture(pointerId);
+      // 捕获失败不致命：下面的 document 级监听照样跟得到指针。
+      try { track.setPointerCapture(pointerId); } catch (_) { /* 捕获不可用时走兜底 */ }
       track.classList.remove('effort-max');
       track.classList.add('dragging');
-      const ratio = pointerRatio(event);
-      paint(Math.round(ratio * lastIndex), ratio);
-    });
-    track.addEventListener('pointermove', function (event) {
-      if (event.pointerId !== pointerId) return;
-      const ratio = pointerRatio(event);
-      paint(Math.round(ratio * lastIndex), ratio);
-    });
-    track.addEventListener('pointerup', function (event) {
-      if (event.pointerId === pointerId) commit(Math.round(pointerRatio(event) * lastIndex));
-    });
-    track.addEventListener('pointercancel', function (event) {
-      if (event.pointerId === pointerId) cancelSliderDrag();
+      paintAt(event.clientX);
     });
     track.addEventListener('lostpointercapture', function (event) {
       if (event.pointerId === pointerId) cancelSliderDrag();
@@ -710,10 +742,13 @@
   // document 级拖动监听的清理句柄：buildSlider 每次重建时先移除旧监听，
   // 避免模型切换等重建场景下重复挂载、旧闭包误触发。
   let detachSliderDrag = null;
+  // 分档滑条（wb-effort）的 document 级监听清理句柄，理由同上。
+  let detachEffortDrag = null;
   function buildSlider() {
     cancelSliderDrag();
     cancelSliderDrag = function () {};
     if (detachSliderDrag) { detachSliderDrag(); detachSliderDrag = null; }
+    if (detachEffortDrag) { detachEffortDrag(); detachEffortDrag = null; }
     const spec = thinkingSpec || { mode: 'none' };
     if (spec.mode === 'none' || (spec.mode === 'steps' && !spec.steps?.length)) {
       levelList.innerHTML = '<div class="pop-tip">当前模型不支持思考强度</div>';
@@ -4732,44 +4767,106 @@
   }
 
   // ---------- 编辑重发 ----------
-  // 进入编辑态：把该条用户消息的文字放回输入框，上方露出「发送 / 取消」。
+  // 进入编辑态：**就地**把那条用户消息的气泡展开成输入框，右侧是「取消 / 发送」。
+  // 不再把文字塞回底部输入框 —— 目标就摆在那儿，改它比在底部另开一处更直观，
+  // 也不会让底部输入框在编辑时同时显示同一句话（那是两份一模一样的文本）。
   // 发送时走 edit_user_message（而非普通 user_message），服务端会截断到那条消息、
   // 回退压缩态并（默认）回滚其后的文件改动，然后重跑 —— 新回复覆盖下方旧内容。
-  const editBar = $('#edit-bar');
-  let editing = null; // { back:number, original:string } —— 非 null 即处于编辑态
+  let editing = null; // { back, original, row, bubble, area, nodes } —— 非 null 即处于编辑态
 
   function isEditing() { return !!editing; }
+
+  // 把某条用户消息的气泡切换成就地编辑态。返回是否成功。
+  function openInlineEditor(row, text, back) {
+    const bubble = row.querySelector('.bubble');
+    if (!bubble) return false;
+    const editor = document.createElement('div');
+    editor.className = 'wb-inline-edit';
+    const area = document.createElement('textarea');
+    area.className = 'wb-inline-input';
+    area.rows = 3;
+    area.value = text;
+    area.setAttribute('aria-label', '编辑任务目标');
+    const actions = document.createElement('div');
+    actions.className = 'wb-inline-actions';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'wb-inline-btn';
+    cancelBtn.textContent = '取消';
+    const sendBtn = document.createElement('button');
+    sendBtn.type = 'button';
+    sendBtn.className = 'wb-inline-btn primary';
+    sendBtn.textContent = '发送';
+    sendBtn.title = '发送将丢弃其后的对话与文件改动';
+    actions.appendChild(cancelBtn);
+    actions.appendChild(sendBtn);
+    editor.appendChild(area);
+    editor.appendChild(actions);
+
+    // 原气泡内容（@提及高亮后的节点）先存下来，退出编辑时原样放回。
+    const nodes = Array.prototype.slice.call(bubble.childNodes);
+    bubble.textContent = '';
+    bubble.appendChild(editor);
+    bubble.classList.add('wb-editing');
+    row.classList.add('wb-editing');
+    editing = { back: back, original: text, row: row, bubble: bubble, area: area, nodes: nodes };
+    // 编辑期间收起底部输入区：同一句话不在两个地方同时出现。
+    document.body.classList.add('wb-editing-message');
+
+    cancelBtn.addEventListener('click', function () { exitEditMode(true); });
+    sendBtn.addEventListener('click', submitEdit);
+    area.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submitEdit(); return; }
+      if (event.key === 'Escape') { event.preventDefault(); exitEditMode(true); }
+    });
+    area.focus();
+    // 光标放到末尾，方便直接在原话上修改
+    try { area.setSelectionRange(text.length, text.length); } catch (_) {}
+    return true;
+  }
 
   function startEditMessage(text, back) {
     if (anyRunning()) { addInfo('正在处理中，请稍后再试'); return; }
     if (!wsReady) { addError('未连接到服务，请稍候重试'); return; }
     if (editing) exitEditMode(false); // 已在编辑另一条：先复位再切过去
-    editing = { back: back, original: text };
-    setInputValue(text);
-    if (editBar) editBar.classList.remove('hidden');
-    input.focus();
-    // 光标放到末尾，方便直接在原话上修改
-    try { input.setSelectionRange(text.length, text.length); } catch (_) {}
+    const row = findEditableUserRow(back);
+    if (row && openInlineEditor(row, text, back)) return;
+    // 找不到对应行（视图与白名单口径漂移）：在消息列末尾就地开一个编辑框，
+    // 而不是把文字塞回底部输入框（那里已经不再承担编辑职责）。
+    const fallback = document.createElement('div');
+    fallback.className = 'msg-user';
+    ensureCol().appendChild(fallback);
+    openInlineEditor(fallback, text, back);
+    scrollBottom();
   }
 
-  // 退出编辑态。restore=true 时把输入框恢复成进入编辑前的样子（取消按钮用）。
+  // 退出编辑态：把气泡恢复成普通展示态。restore 只表示「用户主动取消」。
   function exitEditMode(restore) {
     if (!editing) return;
-    if (restore) setInputValue('');
+    const state = editing;
     editing = null;
-    if (editBar) editBar.classList.add('hidden');
+    if (state.bubble) {
+      state.bubble.classList.remove('wb-editing');
+      state.bubble.textContent = '';
+      state.nodes.forEach(function (node) { state.bubble.appendChild(node); });
+    }
+    if (state.row) state.row.classList.remove('wb-editing');
+    document.body.classList.remove('wb-editing-message');
   }
 
   // 编辑态下点「发送」：校验后走 edit_user_message。
   function submitEdit() {
     if (!editing) return;
-    const text = String(input.value).trim();
+    const text = String(editing.area ? editing.area.value : '').trim();
     if (!text) { addError('编辑后的内容不能为空'); return; }
     if (anyRunning()) { addInfo('正在处理中，请稍后再试'); return; }
     if (!wsReady) { addError('未连接到服务，请稍候重试'); return; }
 
     const back = editing.back;
     const snap = composerSnapshot();
+    // 先把气泡恢复成普通态，再走乐观改写：applyEditInPlace 会就地重写气泡内容，
+    // 编辑框留在里面会被一起冲掉。
+    exitEditMode(false);
     sendEditRequest(back, text, snap);
   }
 
@@ -4844,6 +4941,9 @@
     }
     const bubble = row.querySelector('.bubble');
     if (bubble) {
+      // 先清空：renderUserText 是**追加**渲染（保留 @提及高亮节点），
+      // 不清空的话旧话和新话会叠在同一张气泡里。
+      bubble.textContent = '';
       bubble.dataset.rawText = text;
       renderUserText(bubble, text);
     }
@@ -4886,13 +4986,6 @@
     resumeRingEl = null;
     lastReply = '';
     scrollBottom();
-  }
-
-  if (editBar) {
-    const sendEditBtn = editBar.querySelector('#edit-send');
-    const cancelEditBtn = editBar.querySelector('#edit-cancel');
-    if (sendEditBtn) sendEditBtn.addEventListener('click', submitEdit);
-    if (cancelEditBtn) cancelEditBtn.addEventListener('click', function () { exitEditMode(true); });
   }
 
   // 最近一次收到的检查点列表（回滚菜单的数据源；空数组 = 没有可回滚的步骤）。
@@ -8301,15 +8394,6 @@
     form.appendChild(field('兼容协议', protoSel));
     form.appendChild(field('Base URL', urlIn, true));
     form.appendChild(field('密钥', keyCtl.node, true));
-    var disWrap = el('label', 'f-field wide');
-    var dis = mkInput('checkbox');
-    dis.checked = !!(p && p.disabled);
-    var disLabel = el('span');
-    disLabel.style.cssText = 'display:flex;align-items:center;gap:8px;font-weight:400';
-    disLabel.appendChild(dis);
-    disLabel.appendChild(el('span', null, '停用该供应商（其下模型不可选用，配置保留）'));
-    disWrap.appendChild(disLabel);
-    form.appendChild(disWrap);
     box.appendChild(form);
 
     var discPanel = null, discItems = [], discPick = {};
@@ -8481,7 +8565,7 @@
         key_name: keyCtl.name(),
         key_value: keyCtl.value(),
         key_touched: keyCtl.touched(),
-        disabled: dis.checked
+        disabled: !!(p && p.disabled)
       };
       saveBtn.disabled = true;
       setNote(note, null, '保存中…');

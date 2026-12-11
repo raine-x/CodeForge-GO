@@ -1549,7 +1549,9 @@ check('拖拽 / 点档后落盘记忆',
 check('枚举档用可拖动、键盘可访问且可点击文字档位的滑条',
   /function buildSteppedSlider\(spec\)/.test(uiSrc) &&
   /class="wb-effort-track" role="slider"/.test(uiSrc) &&
-  /track\.addEventListener\('pointerup',/.test(uiSrc) &&
+  // 拖动监听挂在 document 上（指针移出滑条也不断），滑条自身只负责 pointerdown
+  /document\.addEventListener\('pointerup', onDocUp\)/.test(uiSrc) &&
+  /document\.addEventListener\('pointermove', onDocMove\)/.test(uiSrc) &&
   /track\.addEventListener\('keydown',/.test(uiSrc) &&
   /button\.addEventListener\('click', function \(\) \{ commit\(index\); \}\)/.test(uiSrc));
 check('steps 模式用服务端 label 显示（None/Minimal/…/Xhigh/Max），none 不再中文化成「关闭」',
@@ -1815,11 +1817,22 @@ check('编辑按钮默认隐形、悬停整行显形（CSS 契约）',
 check('编辑按钮不遮挡气泡（order 归位到左侧）',
   /\.msg-user \.edit-btn \{[\s\S]*?order: -1;/.test(css));
 
-check('编辑态把该条消息填入输入框并露出发送/取消',
+check('编辑态就地展开在目标气泡里（不再借用底部输入框）',
   uiSrc.includes('function startEditMessage') && uiSrc.includes('function exitEditMode') &&
-  /setInputValue\(text\);/.test(uiSrc) && /editBar\.classList\.remove\('hidden'\)/.test(uiSrc));
-check('取消会清空输入框并收起编辑条（不留下残影）',
-  /function exitEditMode\(restore\)[\s\S]*?if \(restore\) setInputValue\(''\);[\s\S]*?editBar\.classList\.add\('hidden'\)/.test(uiSrc));
+  uiSrc.includes('function openInlineEditor') &&
+  /openInlineEditor\(row, text, back\)/.test(uiSrc) &&
+  // 待编辑文本不再进底部输入框（那里只负责新任务）
+  !/setInputValue\(text\);/.test(extractFunction(uiSrc, 'startEditMessage')) &&
+  // 气泡内是输入框 + 右侧的取消 / 发送
+  /className = 'wb-inline-input'/.test(uiSrc) &&
+  /className = 'wb-inline-btn primary'/.test(uiSrc));
+check('取消会把气泡还原成普通展示态，并收回底部输入区',
+  (function () {
+    const fn = extractFunction(uiSrc, 'exitEditMode');
+    return /state\.bubble\.classList\.remove\('wb-editing'\)/.test(fn) &&
+      /state\.nodes\.forEach/.test(fn) &&
+      /document\.body\.classList\.remove\('wb-editing-message'\)/.test(fn);
+  })());
 check('编辑态下按发送走编辑重发，而非普通新消息',
   /if \(isEditing\(\) && override === undefined\) \{ submitEdit\(\); return; \}/.test(uiSrc));
 
@@ -1867,11 +1880,29 @@ check('服务端 edit 事件只重置流式引用，视图交给随后的 histor
   /agent\.EventEdit[\s\S]{0,220}?c\.srv\.historyEvent/.test(
     fs.readFileSync(path.join(__dirname, '../..', 'pkg/server/ws_handler.go'), 'utf8')));
 
-check('编辑条样式存在且与输入区同族',
-  /\.edit-bar \{/.test(css) && /\.edit-bar-btn\.primary \{/.test(css) &&
-  /\.edit-bar\.hidden \{ display: none; \}/.test(css));
-check('index.html 有编辑条 DOM（发送 / 取消两个按钮）',
-  /id="edit-bar"/.test(htmlSrc) && /id="edit-send"/.test(htmlSrc) && /id="edit-cancel"/.test(htmlSrc));
+check('就地编辑的样式齐全（输入框 / 取消 / 发送 / 收起底部输入区）',
+  /\.wb-inline-edit \{/.test(wbCss) && /\.wb-inline-btn\.primary \{/.test(wbCss) &&
+  /body\.wb-editing-message #composer-wrap \{ display: none; \}/.test(wbCss));
+check('底部编辑条已移除：DOM 与样式都不再有（编辑改在气泡里做）',
+  !/id="edit-bar"/.test(htmlSrc) && !/id="edit-send"/.test(htmlSrc) && !/id="edit-cancel"/.test(htmlSrc) &&
+  !/\.edit-bar \{/.test(css));
+
+check('目标气泡右对齐、不再带「目标」标签',
+  /#messages \.msg-user \{[^}]*display: flex;[^}]*justify-content: flex-end/.test(wbCss) &&
+  !/content: '目标'/.test(wbCss));
+check('思考强度滑条的拖动监听挂在 document 上（指针移出滑条也不断）',
+  uiSrc.includes("document.addEventListener('pointermove', onDocMove)") &&
+  uiSrc.includes("document.addEventListener('pointerup', onDocUp)") &&
+  /try \{ track\.setPointerCapture\(pointerId\); \} catch/.test(uiSrc));
+check('滑条拖动自愈：上一轮没收到 pointerup 时不会永久卡死',
+  /if \(pointerId !== null\) \{[\s\S]{0,240}?releasePointer\(\);/.test(uiSrc));
+check('内置插件条目：设置表单另起一行（标题不再被挤成竖排）',
+  /\.bp-item \{[\s\S]*?flex-wrap: wrap;/.test(css) &&
+  /\.bp-item \.bp-schema-list \{[\s\S]*?flex: 1 0 100%;/.test(css));
+check('密钥来源切换居中',
+  /#page-models \.key-row \.key-seg \{ justify-self: center; \}/.test(css));
+check('设置页各卡片之间留出间隔',
+  /\.settings-page > \.settings-card \+ \.settings-card \{ margin-top: 16px; \}/.test(css));
 
 // ---------------------------------------------------------------------------
 // 「继续」：从断点续跑，而不是往历史里塞一句假提问
@@ -3096,6 +3127,10 @@ check('历史布局偏好不会影响模型页，备选布局的渲染和样式�
 check('供应商栏提供可独立聚焦的新建与编辑入口',
   /供应商管理<\/h2><button[^>]*id="m-prov-new"/.test(htmlSrc) &&
   extractFunction(uiSrc, 'renderProvSide').includes("row.appendChild(g)"));
+check('供应商编辑移除停用复选框，保存沿用已有状态', (function () {
+  const detail = extractFunction(uiSrc, 'openProviderDetail');
+  return !detail.includes('停用该供应商') && detail.includes('disabled: !!(p && p.disabled)');
+})());
 check('两种密钥模式只显示一个输入框，明文框预留显示按钮空间',
   extractFunction(uiSrc, 'buildKeyControl').includes("eyeWrap.hidden = src !== 'plain'") &&
   /\.key-eye-wrap input\s*\{ padding-inline-end: 60px; \}/.test(cssCode));
