@@ -660,6 +660,34 @@ func (h *History) Rename(id, title string) error {
 	return h.st.RenameSession(id, title)
 }
 
+// RenameIfDefault 仅当会话当前标题仍为默认/首句回退标题时才更新为新标题，
+// 避免异步静默命名覆盖用户手动修改过的标题。
+func (h *History) RenameIfDefault(id, fallback, title string) (bool, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return false, nil
+	}
+	h.mu.RLock()
+	s, ok := h.cache[id]
+	h.mu.RUnlock()
+	if !ok {
+		return false, nil
+	}
+	s.mu.Lock()
+	cur := strings.TrimSpace(s.Title)
+	isDefault := cur == "" || cur == "新会话" || (fallback != "" && cur == fallback)
+	if !isDefault || cur == title {
+		s.mu.Unlock()
+		return false, nil
+	}
+	s.Title = title
+	s.mu.Unlock()
+	if err := h.st.RenameSession(id, title); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // SetWorkspace 更新会话归属的工作区（空工作区会话选中工作区后挂靠）。
 func (h *History) SetWorkspace(id, workspace string) error {
 	h.mu.RLock()

@@ -125,6 +125,12 @@ func New(cfg *config.Config, ag *agent.Agent, executor *tools.Executor, registry
 	s.modelPool = llm.NewModelPool(s.resolveModelConfig)
 	if s.agent != nil {
 		s.agent.SetModelPool(s.modelPool)
+		s.agent.SetTitleUpdatedCallback(func(_, _ string) {
+			s.approvals.Broadcast(map[string]any{
+				"type":  "sessions",
+				"items": s.agent.History().List("", false),
+			})
+		})
 	}
 	// 把旧 models.yaml（每条模型各自保存 base_url + 密钥）归并成供应商。
 	// 失败只记日志不阻断启动：迁移不了顶多维持旧格式，模型照常可用。

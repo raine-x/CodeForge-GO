@@ -181,14 +181,16 @@ type Agent struct {
 	// 请统一挂到 rtMu，不要再开第三把。
 	rtMu sync.RWMutex
 
-	provider     llm.Provider      // 见 rtMu
-	workDir      string            // 见 rtMu
-	llmCfg       config.LLMConfig  // 请求参数（MaxTokens/Temperature 等），见 rtMu
-	builtinOn    map[string]bool   // 内置插件启用表（key = 插件 ID），见 rtMu
-	modelPool    *llm.ModelPool    // 进程级模型热池（按 modelID 独立缓存 Provider），见 rtMu
-	mediaAdapter MediaAdapter      // 跨模型切换时的可选媒体转译回调，见 rtMu
-	pluginReg    *plugins.Registry // 内置插件内核 v2 注册表（含 Prompt/TurnHook/ToolHook），见 rtMu
-	skillEngine  *skills.Engine    // 四层技能引擎 v2，见 rtMu
+	provider       llm.Provider                  // 见 rtMu
+	workDir        string                        // 见 rtMu
+	llmCfg         config.LLMConfig              // 请求参数（MaxTokens/Temperature 等），见 rtMu
+	builtinOn      map[string]bool               // 内置插件启用表（key = 插件 ID），见 rtMu
+	modelPool      *llm.ModelPool                // 进程级模型热池（按 modelID 独立缓存 Provider），见 rtMu
+	mediaAdapter   MediaAdapter                  // 跨模型切换时的可选媒体转译回调，见 rtMu
+	pluginReg      *plugins.Registry             // 内置插件内核 v2 注册表（含 Prompt/TurnHook/ToolHook），见 rtMu
+	skillEngine    *skills.Engine                // 四层技能引擎 v2，见 rtMu
+	onTitleUpdated func(sessionID, title string) // 首次请求静默更新会话标题后的通知回调，见 rtMu
+	autoTitle      atomic.Bool                   // 是否启用首次请求静默自动命名
 
 	// 子智能体运行策略（并发上限 / 能力限制），设置页可热更新；
 	// nil 表示使用 DefaultSubagentPolicy()。用锁保护是因为它会在
@@ -728,6 +730,8 @@ func (a *Agent) RunWithMedia(ctx context.Context, sessionID, input string, media
 		a.save(sess, true, emit)
 	}
 
+	needAutoTitle, fallbackTitle := a.shouldAutoTitle(sess, input)
+
 	message := llm.TextMessage(llm.RoleUser, input)
 	message.Content = append(message.Content, kept...)
 	sess.appendMessages(message)
@@ -737,7 +741,11 @@ func (a *Agent) RunWithMedia(ctx context.Context, sessionID, input string, media
 	// 上游拒收媒体后的「记住 + 回滚」不在这里做：那是 runLoopWithLimit 的职责，
 	// 因为重新生成 / 编辑重发 / 断点重试同样会撞上同一件事，且只有那里能拿到
 	// 「真正发出去的那份请求视图」。详见 onMediaRejected。
-	return a.runLoopWithLimit(ctx, sess, emit, true, limit)
+	runErr := a.runLoopWithLimit(ctx, sess, emit, true, limit)
+	if runErr == nil && ctx.Err() == nil && needAutoTitle {
+		a.triggerSilentAutoTitle(sessionID, fallbackTitle, input, rm.Provider)
+	}
+	return runErr
 }
 
 // Regenerate 重新生成最后一轮回复：把会话回退到最近一条用户消息

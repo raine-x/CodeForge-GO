@@ -401,6 +401,7 @@ func startCmd(configDir, workDir string, noOpen bool, resumeArg string) int {
 		})
 	}
 	ag := agent.New(cfg.Agent, cfg.LLM, provider, executor, history, wd)
+	ag.SetAutoTitle(true)                 // 首次请求完成后静默请求模型生成简短会话标题
 	ag.SetMemoryStore(st)                 // 用户记忆与 History 共用同一 SQLite 库
 	ag.SetSkillEngine(skills.NewEngine()) // 技能引擎 v2（四层分层加载 + 参数化 + 附属资源）
 	builtin.RegisterMemory(registry, ag)  // save_memory 工具
