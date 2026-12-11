@@ -450,11 +450,15 @@
       fill.style.width = Math.min(100, percent) + '%';
       meter.append(fill);
       const fmt = actions.fmtTokens;
-      block.append(node('h3', 'wb-section-title', '已用 ' + fmt(d.used) + ' / ' + fmt(d.budget) + ' tokens · ' + percent.toFixed(1) + '%'), meter);
+      // 分母是**压缩预算**（占满即自动压缩），不是上下文窗口 —— 标题里必须写清楚，
+      // 否则「已用 0 / 622.6k」会被当成「占满了窗口的 0%」。
+      block.append(node('h3', 'wb-section-title', '已用 ' + fmt(d.used) + ' tokens · 占压缩预算 ' + percent.toFixed(1) + '%'), meter);
       const hit = Number(d.cache_hit) || 0;
       const miss = Number(d.cache_miss) || 0;
       const rows = [
-        ['生效模型', d.model || d.model_id || '—'], ['窗口上限', d.window ? fmt(d.window) + ' tokens' : '—'],
+        ['生效模型', d.model || d.model_id || '—'],
+        ['上下文窗口', d.window ? fmt(d.window) + ' tokens' : '—'],
+        ['压缩预算', d.budget ? fmt(d.budget) + ' tokens' : '—'],
         ['消息条数', String(d.messages || 0)], ['累计用量', fmt(d.total_tokens) + ' tokens'],
         ['缓存命中率', hit + miss ? (hit / (hit + miss) * 100).toFixed(1) + '%' : '—']
       ];
@@ -465,6 +469,7 @@
         metrics.append(row);
       }
       block.append(metrics);
+      block.append(node('p', 'wb-panel-note', '压缩预算 = (上下文窗口 − 输出预留) × 压缩比例：占满就自动把早期历史压成摘要，窗口本身不会被写满。'));
       if (d.compressed) block.append(node('p', 'wb-panel-note', '已有 ' + (d.summarized || 0) + ' 条历史并入上下文摘要。'));
       if (d.over_budget && !d.compressed) block.append(node('p', 'wb-panel-note', '正在自动压缩上下文…'));
       else block.append(actions.ctxCompressBox());

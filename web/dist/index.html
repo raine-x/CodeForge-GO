@@ -16,21 +16,17 @@
   <div id="top-banner" class="top-banner hidden" role="status" aria-live="polite"></div>
   <div id="project-path-tooltip" class="project-path-tooltip" role="tooltip" hidden></div>
   <div id="app">
-    <!-- 移动端抽屉遮罩。放 body 层而非 #main 里：#main 有 overflow:hidden，
-         虽然 fixed 元素不受「非包含块祖先」的 overflow 裁剪，但放外层语义更直白，
-         也省掉那条推理。桌面端 display:none（见 app.css 的 #m-scrim）。 -->
-    <div id="m-scrim"></div>
-    <!-- 移动端顶部浮条：左=会话抽屉，右=设置。桌面端 display:none。
-         两枚按钮的 handler 在 ui.js 末尾 mobileShell()；右枚**复用已有的
-         #open-settings 通道**（转成一次 click），不另接一套设置打开逻辑。 -->
-    <div id="m-topbar">
-      <button type="button" class="m-tb-btn" id="m-sessions" title="会话" aria-label="会话">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6.5h17M3.5 12h17M3.5 17.5h11"/></svg>
-      </button>
-      <span class="m-ctx" id="m-ctx"><i id="m-ctx-fill"></i></span>
-      <button type="button" class="m-tb-btn" id="m-settings" title="设置" aria-label="设置">
-        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9M17.5 7H20M4 17h3.5M12 17h8M4 12h12M19.5 12H20"/><circle cx="15.2" cy="7" r="2.3"/><circle cx="9.8" cy="17" r="2.3"/><circle cx="18.2" cy="12" r="2.3"/></svg>
-      </button>
+    <!-- 竖屏提示：界面按**横屏**布局设计，竖屏不再维护一套专属 UI，
+         直接盖一层「请横屏使用」（见 app.css 的 .rotate-hint）。 -->
+    <div id="rotate-hint" class="rotate-hint" role="alert">
+      <div class="rotate-hint-card">
+        <svg viewBox="0 0 24 24" width="46" height="46" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="7.5" y="2.5" width="9" height="19" rx="2.2"/>
+          <path d="M10.8 5.2h2.4"/>
+          <path d="M3.4 14.4a9.2 9.2 0 0 0 6.2 6.4"/>
+        </svg>
+        <p>请横屏使用</p>
+      </div>
     </div>
     <!-- 左栏（可拖拽调宽，最窄 200px） -->
     <aside id="sidebar">
