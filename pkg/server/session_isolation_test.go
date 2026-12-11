@@ -139,9 +139,18 @@ func TestSendDoesNotSteerWhenAnotherSessionRunning(t *testing.T) {
 		t.Errorf("转向分支必须看 steerNow 的返回值：`if (steerNow()) return;`。"+
 			"无条件 return 会在 steerNow 拒绝时把消息吞掉。\n%s", block)
 	}
-	// 打断必须带 session_id，否则服务端不知道停哪个会话。
-	if !strings.Contains(block, "type: 'cancel', session_id: sessionID") {
-		t.Errorf("打断必须带 session_id —— 不带的话服务端无法只停当前会话\n%s", block)
+	// 移动端保留发送按钮打断手势，桌面端的独立按钮共用同一个入口。
+	if !strings.Contains(block, "stopCurrentTask()") {
+		t.Errorf("发送按钮的打断分支应调用 stopCurrentTask\n%s", block)
+	}
+	stopAt := strings.Index(src, "function stopCurrentTask() {")
+	if stopAt < 0 {
+		t.Fatal("ui.js 里找不到 stopCurrentTask")
+	}
+	stop := src[stopAt:]
+	stopEnd := strings.Index(stop, "\n  }")
+	if stopEnd < 0 || !strings.Contains(stop[:stopEnd], "type: 'cancel', session_id: sessionID") {
+		t.Error("打断必须带当前 session_id")
 	}
 }
 

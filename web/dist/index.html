@@ -5,8 +5,9 @@
   <!-- viewport-fit=cover：没有它，env(safe-area-inset-*) 在刘海屏上恒为 0，
        移动端的顶栏与输入卡就会顶进刘海 / 被底部横条压住。桌面浏览器忽略它。 -->
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>CodeForge · 跨平台 Web-Agent</title>
+  <title>CodeForge · 任务工作台</title>
   <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/workbench.css">
 </head>
 <body>
   <!-- 网页内顶部通知横幅（可复用）：固定于视口顶部，供各类「需要用户注意」的
@@ -32,6 +33,18 @@
     </div>
     <!-- 左栏（可拖拽调宽，最窄 200px） -->
     <aside id="sidebar">
+      <div class="wb-brand">
+        <span class="wb-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 7 5 5-5 5m8 0h4"/></svg></span>
+        <span>CodeForge</span>
+        <button type="button" id="wb-hide-nav" class="wb-icon" title="收起项目栏" aria-label="收起项目栏"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9 5v14m6-10-3 3 3 3"/></svg></button>
+      </div>
+      <button type="button" id="wb-new-task" class="wb-new-task">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>新建任务</span>
+      </button>
+      <section id="wb-pending" class="wb-pending" aria-label="待审批任务" hidden>
+        <h2>待审批 <span id="wb-pending-count"></span></h2>
+        <div id="wb-pending-list"></div>
+      </section>
       <!-- 上卡：MCP 只读概览。卡片化处理与左右大分栏一致（底色 + 1px 边 + 弧边）。 -->
       <div class="sidebar-card">
         <div class="sidebar-section-label" id="mcp-entry">
@@ -68,6 +81,8 @@
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.09a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
           <span>设置</span>
         </button>
+        <button type="button" id="wb-theme" class="wb-icon" title="切换外观" aria-label="切换外观"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16Z" fill="currentColor" stroke="none"/></svg></button>
+        <button type="button" id="wb-command" class="wb-icon" title="命令面板（Ctrl+K）" aria-label="命令面板"><svg viewBox="0 0 24 24"><path d="M9 7h6v10H9zM9 7V5a2 2 0 1 0-2 2h2Zm6 0h2a2 2 0 1 0-2-2v2Zm0 10v2a2 2 0 1 0 2-2h-2Zm-6 0H7a2 2 0 1 0 2 2v-2Z"/></svg><kbd class="wb-key" aria-hidden="true">Ctrl K</kbd></button>
         <!-- 上下文占用进度条（底部栏右侧空位）：条宽 = 已用 token / 压缩预算，
              点击向上弹出明细（模型窗口、已用、预算、占比、消息条数）。 -->
         <div class="pop-anchor ctx-anchor">
@@ -80,8 +95,36 @@
       </div>
     </aside>
     <div id="drag-handle"><span class="grip"></span></div>
-    <!-- 右栏，占满剩余空间 -->
+    <!-- 中栏：任务时间线和输入区 -->
     <main id="main">
+      <header class="wb-header">
+        <button type="button" id="wb-show-nav" class="wb-icon" title="展开项目栏" aria-label="展开项目栏" hidden><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9 5v14m3-10 3 3-3 3"/></svg></button>
+        <div class="wb-heading">
+          <span id="wb-project" class="wb-project">工作台</span>
+          <h1 id="wb-title">新任务</h1>
+        </div>
+        <div class="wb-header-actions">
+          <button type="button" id="wb-approval-shortcut" class="wb-task-state wb-approval-shortcut" hidden>待审批</button>
+          <span id="wb-state" class="wb-task-state" aria-live="polite" hidden></span>
+          <button type="button" id="wb-context-shortcut" class="wb-header-context" title="查看上下文" aria-label="查看上下文" hidden><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 1 16 0M7 17h10m-5-5 4-4"/></svg><span></span></button>
+          <button type="button" id="wb-toggle-inspector" class="wb-icon" aria-controls="wb-inspector" aria-expanded="false" title="检视面板（Ctrl+\）" aria-label="检视面板"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M14.5 5v14m2.5-10h1m-1 3h1m-1 3h1"/></svg></button>
+        </div>
+      </header>
+      <section id="wb-welcome" class="wb-welcome" aria-labelledby="wb-welcome-title" hidden>
+        <div class="wb-welcome-inner">
+          <div id="wb-workspace" class="wb-workspace" hidden><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span id="wb-workspace-path"></span></div>
+          <h2 id="wb-welcome-title">开始一个代码任务</h2>
+          <p id="wb-welcome-copy">描述要排查的问题或要改的代码，完成后可查看文件差异与验证结果。</p>
+          <button type="button" id="wb-choose-workspace" class="wb-button" hidden>选择项目目录 <span aria-hidden="true">→</span></button>
+          <div class="wb-suggestions" aria-label="任务示例">
+            <button type="button" data-prompt="梳理这个项目的目录结构和关键入口，说明各模块如何协作。"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4.5 4.5"/></svg><span>了解项目</span><small>目录、入口和模块关系</small></button>
+            <button type="button" data-prompt="帮我定位一个问题。先确认复现条件和相关代码，给出修复方案后再动手。"><svg viewBox="0 0 24 24"><path d="M12 4v3m-5 1L5 6m12 2 2-2M5 12H3m18 0h-2M7 16l-2 2m12-2 2 2"/><rect x="7" y="8" width="10" height="12" rx="5"/><path d="M12 12v8"/></svg><span>定位问题</span><small>复现、追踪和修复</small></button>
+            <button type="button" data-prompt="审查当前改动，按影响排序指出具体问题，并给出文件位置。"><svg viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7zM14 3v5h4m-8 4h5m-5 4h5"/></svg><span>审查改动</span><small>风险、边界和代码位置</small></button>
+            <button type="button" data-prompt="识别项目的测试方式，运行相关测试并汇报通过、失败和未覆盖的范围。"><svg viewBox="0 0 24 24"><path d="M9 3h6m-5 0v7l-5 8a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-8V3M8 15h8"/></svg><span>运行测试</span><small>执行验证并查看结果</small></button>
+          </div>
+          <div id="wb-recent" class="wb-recent" hidden><h3>最近任务</h3><div id="wb-recent-list"></div></div>
+        </div>
+      </section>
       <!-- 对话消息流 -->
       <div id="messages"></div>
       <!-- 右下角「回到底部」浮动箭头：不在底部时出现（显隐由 JS 切 .show）。
@@ -130,7 +173,7 @@
                只留光标。两层必须严格重合，参数改动要同步（见 app.css 的 .input-mirror）。 -->
           <div id="input-wrap" class="input-wrap">
             <div id="input-mirror" class="input-mirror" aria-hidden="true"></div>
-            <textarea id="input" rows="2" placeholder="随心输入"></textarea>
+            <textarea id="input" rows="2" aria-label="任务描述" placeholder="描述任务，@ 引用技能或文件，/ 打开命令"></textarea>
           </div>
           <div class="composer-bottom">
             <div class="bottom-left">
@@ -157,7 +200,7 @@
               </div>
               <div class="pop-anchor">
                 <button type="button" id="perm-btn" class="icon-btn perm-btn" title="权限控制">
-                  <span class="perm-icon">🛡</span><span class="perm-label">请求</span>
+                  <svg class="perm-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6v5.4c0 4.6 3.2 7.4 7.5 9.6 4.3-2.2 7.5-5 7.5-9.6V6z"/></svg><span class="perm-label">请求</span>
                 </button>
                 <div id="perm-pop" class="popup hidden">
                   <button type="button" class="pop-opt" data-perm="readonly" title="仅允许只读操作，拒绝一切写/删/命令">只读</button>
@@ -179,8 +222,10 @@
                   <div id="level-list"></div>
                 </div>
               </div>
+              <button type="button" id="wb-stop" class="wb-stop" title="中断任务（Esc）" hidden><span aria-hidden="true"></span>中断</button>
               <button type="submit" id="send-btn" aria-label="发送">
-                <svg class="send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+                <span id="wb-steer-label" hidden>转向</span>
+                <svg class="send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
                 <svg class="stop-icon" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
               </button>
             </div>
@@ -188,7 +233,29 @@
         </form>
       </div>
     </main>
+    <aside id="wb-inspector" class="wb-inspector" aria-labelledby="wb-inspector-title" hidden>
+      <div id="wb-inspector-resize" class="wb-inspector-resize" role="separator" tabindex="0" aria-label="调整检视面板宽度" aria-orientation="vertical" aria-valuemin="320" aria-valuemax="640" aria-valuenow="420"></div>
+      <div class="wb-inspector-head">
+        <h2 id="wb-inspector-title"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M14.5 5v14"/></svg>任务检视</h2>
+        <button type="button" id="wb-close-inspector" class="wb-icon" title="关闭检视面板" aria-label="关闭检视面板"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      </div>
+      <div id="wb-inspector-tabs" class="wb-inspector-tabs" role="tablist" aria-label="检视内容">
+        <button type="button" id="wb-tab-changes" role="tab" aria-controls="wb-inspector-content" aria-selected="true" data-wb-tab="changes">变更 <span id="wb-change-count" hidden></span></button>
+        <button type="button" id="wb-tab-terminal" role="tab" aria-controls="wb-inspector-content" aria-selected="false" tabindex="-1" data-wb-tab="terminal">终端</button>
+        <button type="button" id="wb-tab-plan" role="tab" aria-controls="wb-inspector-content" aria-selected="false" tabindex="-1" data-wb-tab="plan">计划 <span id="wb-plan-count" hidden></span></button>
+        <button type="button" id="wb-tab-context" role="tab" aria-controls="wb-inspector-content" aria-selected="false" tabindex="-1" data-wb-tab="context">上下文</button>
+      </div>
+      <div id="wb-inspector-content" class="wb-inspector-content" role="tabpanel" aria-labelledby="wb-tab-changes"></div>
+    </aside>
   </div>
+  <dialog id="wb-palette" class="wb-dialog" aria-label="命令面板">
+    <header><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4.5 4.5"/></svg><input id="wb-command-query" aria-label="搜索命令或任务" placeholder="搜索命令或任务" autocomplete="off"><button type="button" id="wb-command-close" class="wb-key" aria-label="关闭命令面板">Esc</button></header>
+    <div id="wb-command-results" class="wb-command-results"></div>
+    <footer><kbd>↑</kbd> <kbd>↓</kbd> 选择 <kbd>Enter</kbd> 执行</footer>
+  </dialog>
+  <dialog id="wb-confirm" class="wb-dialog wb-confirm" aria-labelledby="wb-confirm-title">
+    <form method="dialog"><h2 id="wb-confirm-title"></h2><p id="wb-confirm-copy"></p><footer><button class="wb-button" value="cancel" autofocus>取消</button><button class="wb-button wb-danger-button" value="restore">确认回滚</button></footer></form>
+  </dialog>
   <!-- 设置：左侧分类导航 + 右侧内容 -->
   <div id="settings-overlay" class="settings-overlay hidden">
     <div class="settings-shell">
@@ -528,6 +595,14 @@
           <h2>外观</h2>
           <div class="settings-card">
             <div class="row">
+              <div class="row-main"><div class="row-title">界面主题</div></div>
+              <div class="skin-seg" id="wb-theme-options" role="group" aria-label="界面主题">
+                <button type="button" data-theme="light">浅色</button>
+                <button type="button" data-theme="dark">深色</button>
+                <button type="button" data-theme="system">跟随系统</button>
+              </div>
+            </div>
+            <div class="row">
               <div class="row-main">
                 <div class="row-title">对话框宽度</div>
                 <div class="row-desc">输入框与消息列的最大宽度</div>
@@ -686,6 +761,7 @@
   </div>
 
   <script src="/drag.js"></script>
+  <script src="/workbench.js"></script>
   <script src="/ui.js"></script>
 </body>
 </html>

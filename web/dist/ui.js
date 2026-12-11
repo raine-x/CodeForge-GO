@@ -3,6 +3,7 @@
 (function () {
   // ---------- 工具 ----------
   function $(sel) { return document.querySelector(sel); }
+  let workbench = null;
 
   // hideWithAnim 统一退场：先播 .leaving 动画（约 .1s），结束后再真正 hidden。
   // 动画被 prefers-reduced-motion 关闭时 animationend 不触发，兜底 setTimeout 照常隐藏；
@@ -234,17 +235,17 @@
   // ⚠️ steps 模式下 **none 显示为「None」而不是「关闭」**：none 是官方枚举里的真实一档
   // （不下发才是关闭），中文化会让它和「真的不发参数」混为一谈。
   function thinkingLabel() {
-    if (!thinkingSpec) return 'Medium';
+    if (!thinkingSpec) return '';
     if (thinkingSpec.mode === 'steps') {
       const hit = (thinkingSpec.steps || []).find(function (s) { return s.value === thinkingVal; });
       if (hit) return hit.label || capitalizeFirst(hit.value);
-      return thinkingVal ? capitalizeFirst(thinkingVal) : 'Medium';
+      return thinkingVal ? capitalizeFirst(thinkingVal) : '';
     }
     if (thinkingSpec.mode === 'range') {
       if (!thinkingVal || thinkingVal === 'none' || thinkingVal === '0') return '关闭';
       return thinkingVal + ' tokens';
     }
-    return 'Medium';
+    return '';
   }
 
   function renderModelBtn() {
@@ -262,7 +263,7 @@
     }
     modelBtn.classList.remove('no-model');
     modelBtn.classList.toggle('session-bound', hasSessionOverride);
-    $('#model-level').textContent = thinkingLabel() + ' ›';
+    $('#model-level').textContent = thinkingLabel();
     $('#model-name').textContent = effName; // 优先显示显示名，缺省回退模型 id
     $('#model-name').title = hasSessionOverride
       ? (effId + '（本会话独立模型，不影响全局默认与其他会话）')
@@ -425,6 +426,13 @@
       nm.className = 'pop-opt-name';
       nm.textContent = m.name || m.id;
       b.appendChild(nm);
+      const caps = [m.vision ? '视觉' : '', m.ctx_in ? fmtTokens(m.ctx_in) + ' ctx' : ''].filter(Boolean);
+      if (caps.length) {
+        const badge = document.createElement('span');
+        badge.className = 'wb-model-cap';
+        badge.textContent = caps.join(' · ');
+        b.appendChild(badge);
+      }
       b.title = (m.provider_name ? m.provider_name + ' ↓ ' : '') + (m.name || m.id) + '（' + m.id + '）';
       if (!active) {
         b.addEventListener('click', function () {
@@ -576,6 +584,40 @@
     if (spec.mode === 'none') {
       levelList.innerHTML = '<div class="pop-tip">当前模型不支持思考强度</div>';
       slider = null;
+      syncLevelUI = function () {};
+      return;
+    }
+    if (spec.mode === 'steps') {
+      slider = null;
+      const wrap = document.createElement('div');
+      wrap.className = 'wb-levels';
+      const label = document.createElement('p');
+      label.className = 'wb-levels-head';
+      label.textContent = '思考档位';
+      const group = document.createElement('div');
+      group.className = 'wb-levels-grid';
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-label', '思考档位');
+      const buttons = (spec.steps || []).map(function (step) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = step.label || capitalizeFirst(step.value);
+        btn.value = step.value;
+        btn.addEventListener('click', function () {
+          thinkingVal = btn.value;
+          saveThinking();
+          syncLevelUI();
+          renderModelBtn();
+        });
+        return btn;
+      });
+      syncLevelUI = function () {
+        buttons.forEach(function (btn) { btn.setAttribute('aria-pressed', String(btn.value === thinkingVal)); });
+      };
+      group.append(...buttons);
+      wrap.append(label, group);
+      levelList.replaceChildren(wrap);
+      syncLevelUI();
       return;
     }
     const n = spec.mode === 'steps' ? (spec.steps || []).length : 9; // range 用 9 个刻度点示意
@@ -1085,16 +1127,21 @@
     try { localStorage.setItem(TODO_COLLAPSE_KEY, todoCollapsed ? '1' : '0'); } catch (e) {}
     applyTodoCollapsed();
   }
+  function openTaskPlan() {
+    if (workbench && workbenchDesktop.matches) workbench.showInspector('plan');
+    else toggleTodoBar();
+  }
   // 折叠只改类，不重建内容 —— 早先的写法先 toggle 再整表重建，
   // 纯粹是为了刷新标题里的 ▾/▸，现在箭头交给 CSS 的 ::before，不需要重建。
-  todoBarEl.querySelector('.todo-head').addEventListener('click', toggleTodoBar);
+  todoBarEl.querySelector('.todo-head').addEventListener('click', openTaskPlan);
   todoBarEl.querySelector('.todo-head').addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleTodoBar(); }
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openTaskPlan(); }
   });
 
   function renderTodoBar(todos) {
     todoBar = todoBarEl;
     const list = todos || [];
+    workbench?.setPlan(list);
     const body = todoBar.querySelector('.todo-body');
     body.innerHTML = '';
     // 空清单 → 整个面板隐藏（默认关闭）。先隐藏再返回，
@@ -1257,6 +1304,7 @@
     });
   }
   function addUser(text) {
+    lastReply = '';
     const row = document.createElement('div');
     row.className = 'msg-user';
     const b = document.createElement('div');
@@ -1527,242 +1575,127 @@
     }
   }
 
-  // activeToolEl：最近一条工具条目（运行中带 spinner；收到结果或开始下一段
-  // 思考/正文时移除 spinner，让用户知道工具正在执行而不是卡死）。
-  let activeToolEl = null;
-  let pendingToolEl = null; // 「正在生成工具调用参数…」占位（tool_call 到达后移除）
-  // settleActiveTool(failed)：把工具卡从「运行中」收尾。
-  //
-  // failed 为真时在卡片**末尾**追加 ⛔ 并加 denied 类 —— 工具失败、被安全策略拒绝、
-  // 或用户驳回了审批时，界面上必须有可辨识的标记。
-  //
-  // 以前这里只撤 spinner，于是 Deny（黑名单）、「未在文件中找到 old_string」、
-  // 「用户拒绝了该操作」全都渲染成和成功一模一样的卡片，而卡片文案在 tool_call
-  // 阶段就用过去式写死了（「编辑 x.go」），徽标 +N/-M 与可点开的 diff 用的还是
-  // **预演**结果 —— 用户点开能看到一份从未落盘的改动。
-  //
-  // 成功路径刻意**一行不改**（产品要求：成功什么都不动）。
-  function settleActiveTool(failed) {
-    if (activeToolEl) {
-      activeToolEl.classList.remove('running');
-      const sp = activeToolEl.querySelector('.tool-spinner');
-      if (sp) sp.remove();
-      if (failed) {
-        activeToolEl.classList.add('denied');
-        if (!activeToolEl.querySelector('.tool-denied')) {
-          const mark = document.createElement('span');
-          mark.className = 'tool-denied';
-          mark.textContent = '⛔';
-          mark.title = '该操作未执行：被安全策略拒绝、用户驳回审批，或工具执行失败';
-          activeToolEl.appendChild(document.createTextNode(' '));
-          activeToolEl.appendChild(mark);
-        }
-      }
-      activeToolEl = null;
-    }
-  }
-  // 会改动文件的工具：只有这类卡片有「改动位置」可看，点开就是 diff。
+  const activeTools = new Map();
+  let pendingToolEl = null;
+  let nextToolKey = 0;
+  let currentStep = 0;
   const DIFF_TOOLS = { edit_file: 1, write_file: 1, delete_file: 1 };
 
-  // toolFilePath 取出这次调用改动的文件路径；不是改文件的工具返回空串。
   function toolFilePath(name, input) {
-    name = typeof name === 'string' ? name : '';
-    const local = name.indexOf('.') > 0 ? name.slice(name.indexOf('.') + 1) : name;
-    if (!DIFF_TOOLS[local]) return '';
-    let o = input;
-    if (typeof o === 'string') {
-      try { o = JSON.parse(o); } catch (_) { return ''; }
-    }
-    if (!o || typeof o !== 'object') return '';
-    return String(o.path || '').trim();
+    if (!DIFF_TOOLS[toolLocalName(name)]) return '';
+    return String(CodeForgeWorkbench.jsonObject(input).path || '').trim();
   }
 
-  // 工具卡片。
-  //
-  // opts.name   工具名 —— 探索分组据此判断要不要收进「已探索」块
-  // opts.stats  {added, removed} → 卡片上的 +N/-M 徽标
-  // opts.diff   现成的 unified diff（实时卡片有；历史回放没有）
-  // opts.path   改动文件路径（历史回放的卡片点开时用它去服务端取 diff）
-  //
-  // ⚠️ 刻意**不**把工具参数塞进 title：以前 title = JSON.stringify(input)，
-  // 鼠标一放上去就是一大坨原始参数（2026-09-22 反馈）。想看改了什么，点开 diff 面板。
+  function settleToolResult(id, result) {
+    const key = id || activeTools.keys().next().value;
+    const row = activeTools.get(key);
+    if (!row) return;
+    activeTools.delete(key);
+    const tool = row._wbTool;
+    const command = tool.kind === 'terminal' ? CodeForgeWorkbench.commandResult(result) : null;
+    if (command) Object.assign(tool, command);
+    const failed = result.success === false || (command && command.exit !== null && command.exit !== 0);
+    tool.status = failed ? 'failed' : 'success';
+    row.dataset.state = tool.status;
+    row.classList.remove('running');
+    row.querySelector('.tool-spinner')?.remove();
+    if (command && command.exit !== null) {
+      const tag = document.createElement('span');
+      tag.className = 'wb-tool-tag ' + (command.exit === 0 ? 'exit-ok' : 'exit-error');
+      tag.textContent = 'exit ' + command.exit;
+      row.appendChild(tag);
+    }
+    const duration = command && command.duration !== null ? command.duration : tool.historical ? null : Math.round(performance.now() - tool.started);
+    if (duration !== null) {
+      const tag = document.createElement('span');
+      tag.className = 'wb-tool-tag';
+      tag.textContent = duration >= 1000 ? (duration / 1000).toFixed(1) + ' s' : duration + ' ms';
+      row.appendChild(tag);
+    }
+    if (failed) {
+      row.classList.add('denied');
+      const mark = document.createElement('span');
+      mark.className = 'tool-denied wb-tool-tag';
+      const error = String(result.error || (command && command.note) || '工具没有成功完成');
+      mark.textContent = error.includes('审批超时') ? '审批超时' : error.includes('用户拒绝') ? '已拒绝' : '未成功';
+      mark.title = error;
+      row.appendChild(mark);
+      row.querySelectorAll('.diffstat').forEach(function (stat) { stat.remove(); });
+    }
+    if (command && command.output.trim() && !tool.historical) {
+      const tail = document.createElement('pre');
+      tail.className = 'wb-command-tail';
+      tail.textContent = command.output.trimEnd().split('\n').slice(-3).join('\n').slice(-1500);
+      row.after(tail);
+    }
+    if (exploreGroup) updateExploreSummary(exploreGroup);
+    workbench?.setTool(tool);
+  }
+
+  function finishToolRows() {
+    for (const row of activeTools.values()) {
+      row.classList.remove('running');
+      row.querySelector('.tool-spinner')?.remove();
+      row.dataset.state = 'unknown';
+      row._wbTool.status = 'unknown';
+      workbench?.setTool(row._wbTool);
+    }
+    activeTools.clear();
+  }
+
   function addTool(text, opts) {
     opts = opts || {};
-    settleActiveTool();
-    const d = document.createElement('div');
-    d.className = 'msg-tool running';
-    const sp = document.createElement('span');
-    sp.className = 'tool-spinner';
-    d.appendChild(sp);
-    d.appendChild(document.createTextNode(text));
-    // 编辑类工具：追加 +新增 / -删除 行数（绿增红减，等宽数字）
+    const row = document.createElement('div');
+    row.className = 'msg-tool wb-tool-row running';
+    row.dataset.state = 'running';
+    const input = CodeForgeWorkbench.jsonObject(opts.input);
+    const kind = toolLocalName(opts.name) === 'run_command' ? 'terminal' : '';
+    const tool = {
+      key: opts.id || 'tool-' + (++nextToolKey), label: text, kind: kind,
+      path: opts.path || '', diff: opts.diff || '', stats: opts.stats,
+      step: opts.historical ? undefined : opts.step || currentStep || undefined, command: input.command || '',
+      started: performance.now(), historical: !!opts.historical, status: 'running'
+    };
+    row._wbTool = tool;
+    const spinner = document.createElement('span');
+    spinner.className = 'tool-spinner';
+    const label = document.createElement('span');
+    label.className = 'wb-tool-label';
+    label.textContent = text;
+    row.append(spinner, label);
     const stats = opts.stats;
-    if (stats && (stats.added > 0 || stats.removed > 0)) {
-      d.appendChild(document.createTextNode(' '));
-      const add = document.createElement('span');
-      add.className = 'diffstat add';
-      add.textContent = '+' + stats.added;
-      const del = document.createElement('span');
-      del.className = 'diffstat del';
-      del.textContent = '-' + stats.removed;
-      d.appendChild(add);
-      d.appendChild(del);
-    }
-    // 改过文件的卡片：可点击查看改动位置。
-    // diff 文本有就直接用；没有（历史回放的卡片）就记住路径，点击时再向服务端取。
-    if (opts.diff || opts.path) {
-      d._diff = opts.diff || '';
-      d._path = opts.path || '';
-      d.classList.add('clickable');
-      d.setAttribute('role', 'button');
-      d.setAttribute('tabindex', '0');
-      d.title = '点击查看这次改动的位置';
-      d.addEventListener('click', function () { openToolDiff(d); });
-      d.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') {
-          ev.preventDefault();
-          openToolDiff(d);
-        }
-      });
-    }
-    // 探索工具：收进「已探索」折叠块，不直接落进消息列。
-    // 其余工具直接追加 —— 顺带把上一组探索收起来（ensureCol 里的 sync 负责）。
-    const kind = EXPLORE_KINDS[toolLocalName(opts.name)];
-    if (kind) {
-      appendExploreCard(d, kind);
-    } else {
-      ensureCol().appendChild(d);
-    }
-    activeToolEl = d;
-    scrollBottom();
-  }
-  // ---------- diff 面板：这次改动到底改在哪 ----------
-  //
-  // 打开方式：点「编辑/写入/删除文件」的工具卡片。数据来源两种：
-  //   ① 实时卡片 —— tool_call 事件里就带着 diff（服务端 previewFor 顺手算出来的，
-  //      与卡片上的 +N/-M 同源，不会自相矛盾）；
-  //   ② 历史回放的卡片 —— diff 不随历史持久化，按路径向 /api/diff 取：
-  //      用检查点里的「改动前内容」与当前文件对比。接口会注明对比基准（compare=current），
-  //      因为那可能是**累计**改动而不是当时那一次编辑，面板必须把这点说清楚。
-  const DIFF_RENDER_MAX_LINES = 2000;
-
-  // diffLineKind 判定一行 unified diff 的类型（纯函数，便于单测）。
-  // ⚠️ 顺序要紧：'+++' / '---' 必须先判，否则文件头会被当成增删行染色。
-  function diffLineKind(line) {
-    if (line.indexOf('+++') === 0 || line.indexOf('---') === 0) return 'file';
-    if (line.indexOf('@@') === 0) return 'hunk';
-    if (line[0] === '+') return 'add';
-    if (line[0] === '-') return 'del';
-    return 'ctx';
-  }
-
-  let diffOverlay = null;
-  let diffPanelOpen = false;
-  let diffTitleEl = null, diffMetaEl = null, diffNoteEl = null, diffBodyEl = null;
-
-  function ensureDiffPanel() {
-    if (diffOverlay) return;
-    diffOverlay = document.createElement('div');
-    diffOverlay.id = 'diff-overlay';
-    diffOverlay.className = 'overlay hidden';
-    diffOverlay.innerHTML =
-      '<div class="modal diff-modal">' +
-      '<div class="diff-head">' +
-      '<span id="diff-title" class="diff-title mono"></span>' +
-      '<span id="diff-meta" class="diff-meta"></span>' +
-      '<button type="button" id="diff-close" class="diff-close" title="关闭">✕</button>' +
-      '</div>' +
-      '<div id="diff-note" class="diff-note hidden"></div>' +
-      '<pre id="diff-body" class="diff diff-body"></pre>' +
-      '</div>';
-    document.body.appendChild(diffOverlay);
-    diffTitleEl = diffOverlay.querySelector('#diff-title');
-    diffMetaEl = diffOverlay.querySelector('#diff-meta');
-    diffNoteEl = diffOverlay.querySelector('#diff-note');
-    diffBodyEl = diffOverlay.querySelector('#diff-body');
-    diffOverlay.querySelector('#diff-close').addEventListener('click', closeDiffPanel);
-    // 点遮罩空白处也关（点内容区不关）
-    diffOverlay.addEventListener('click', function (ev) {
-      if (ev.target === diffOverlay) closeDiffPanel();
-    });
-  }
-
-  function showDiffPanel(info) {
-    ensureDiffPanel();
-    diffPanelOpen = true;
-    diffOverlay.classList.remove('hidden');
-    fillDiffPanel(info);
-  }
-
-  function closeDiffPanel() {
-    diffPanelOpen = false;
-    if (diffOverlay) diffOverlay.classList.add('hidden');
-  }
-
-  function fillDiffPanel(info) {
-    info = info || {};
-    if (!diffTitleEl) return;
-    diffTitleEl.textContent = info.path || '改动';
-    diffTitleEl.title = info.path || '';
-    const bits = [];
-    if (info.loading) bits.push('读取中…');
-    if (typeof info.added === 'number' && (info.added || info.removed)) {
-      bits.push('+' + info.added + ' -' + (info.removed || 0));
-    }
-    if (info.compare === 'current') bits.push('与当前文件对比');
-    diffMetaEl.textContent = bits.join(' · ');
-    diffNoteEl.textContent = info.note || '';
-    diffNoteEl.classList.toggle('hidden', !info.note);
-    renderDiffBody(info.diff || '');
-  }
-
-  function renderDiffBody(diff) {
-    if (!diffBodyEl) return;
-    diffBodyEl.textContent = '';
-    if (!diff) {
-      diffBodyEl.appendChild(document.createTextNode('（没有可显示的改动）'));
-      return;
-    }
-    const lines = diff.split('\n');
-    const capped = lines.length > DIFF_RENDER_MAX_LINES;
-    const shown = capped ? lines.slice(0, DIFF_RENDER_MAX_LINES) : lines;
-    const frag = document.createDocumentFragment();
-    for (let i = 0; i < shown.length; i++) {
-      const span = document.createElement('span');
-      // 直接复用 .diff 已有的逐行配色（.add/.del/.ctx/.hunk/.file），不另造一套。
-      span.className = diffLineKind(shown[i]);
-      span.textContent = shown[i] + '\n';
-      frag.appendChild(span);
-    }
-    if (capped) {
-      const span = document.createElement('span');
-      span.className = 'ctx';
-      span.textContent = '…（内容过多，仅显示前 ' + DIFF_RENDER_MAX_LINES + ' 行）\n';
-      frag.appendChild(span);
-    }
-    diffBodyEl.appendChild(frag);
-  }
-
-  // 点开一张工具卡片：有现成 diff 直接用，否则按路径向服务端取。
-  async function openToolDiff(el) {
-    const path = (el && el._path) || '';
-    const inline = (el && el._diff) || '';
-    showDiffPanel({ path: path, diff: inline, loading: !inline && !!path });
-    if (inline || !path) return;
-    try {
-      const r = await fetch('/api/diff?session_id=' + encodeURIComponent(sessionID) +
-        '&path=' + encodeURIComponent(path));
-      const d = await r.json();
-      if (!diffPanelOpen) return; // 用户已经关掉了：别再往里填
-      fillDiffPanel({
-        path: d.path || path, diff: d.diff || '', note: d.note || '',
-        added: d.added, removed: d.removed, compare: d.compare
-      });
-    } catch (e) {
-      if (diffPanelOpen) {
-        fillDiffPanel({ path: path, diff: '', note: '取 diff 失败：' + (e.message || '服务不可达') });
+    if (stats) {
+      for (const [n, sign, className] of [[stats.added, '+', 'add'], [stats.removed, '−', 'del']]) {
+        if (!n) continue;
+        const stat = document.createElement('span');
+        stat.className = 'diffstat ' + className;
+        stat.textContent = sign + n;
+        row.appendChild(stat);
       }
     }
+    if (kind || tool.path || tool.diff) {
+      const open = function () {
+        if (kind) workbench?.openCommand(tool.key);
+        else workbench?.openDiff({
+          path: tool.path, diff: tool.diff, stats: tool.stats, step: tool.step,
+          preview: tool.status !== 'success' && !!tool.diff
+        });
+      };
+      row.classList.add('clickable');
+      row.setAttribute('role', 'button');
+      row.setAttribute('tabindex', '0');
+      row.title = kind ? '在检视栏打开终端' : '在检视栏查看文件改动';
+      row.addEventListener('click', open);
+      row.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(); }
+      });
+    }
+    const group = EXPLORE_KINDS[toolLocalName(opts.name)];
+    if (group) appendExploreCard(row, group);
+    else ensureCol().appendChild(row);
+    activeTools.set(tool.key, row);
+    workbench?.setTool(tool);
+    scrollBottom();
   }
 
   function addError(text) {
@@ -2124,6 +2057,43 @@
 
   // 回复结束后的操作栏：复制 / 模型名 / 重新生成
   function addActions(replyText) {
+    const col = ensureCol();
+    const goal = lastAddedUserRow();
+    const records = [];
+    let resultBody = null;
+    for (let item = goal ? goal.nextElementSibling : col.firstElementChild; item; item = item.nextElementSibling) {
+      if (item.classList.contains('msg-actions')) return;
+      if (item._wbTool) records.push(item._wbTool);
+      if (item.classList.contains('msg-assistant')) resultBody = item;
+    }
+    const lastStatus = taskStatuses.get(sessionID);
+    if (resultBody && lastStatus !== 'error' && lastStatus !== 'cancelled') resultBody.classList.add('wb-result-body');
+    const files = new Set(records.filter(t => t.path && t.status === 'success').map(t => t.path));
+    const commands = records.filter(t => t.kind === 'terminal' && t.exit != null);
+    if (files.size || commands.length) {
+      const summary = document.createElement('div');
+      summary.className = 'wb-turn-summary';
+      const heading = document.createElement('strong');
+      heading.textContent = '执行记录';
+      summary.appendChild(heading);
+      if (files.size) {
+        const changes = document.createElement('button');
+        changes.type = 'button';
+        changes.className = 'wb-button';
+        changes.textContent = files.size + ' 个文件有写入操作';
+        changes.addEventListener('click', function () { workbench?.showInspector('changes'); });
+        summary.appendChild(changes);
+      }
+      if (commands.length) {
+        const terminal = document.createElement('button');
+        terminal.type = 'button';
+        terminal.className = 'wb-button';
+        terminal.textContent = commands.filter(t => t.exit === 0).length + ' / ' + commands.length + ' 条命令退出码为 0';
+        terminal.addEventListener('click', function () { workbench?.showInspector('terminal'); });
+        summary.appendChild(terminal);
+      }
+      col.appendChild(summary);
+    }
     const bar = document.createElement('div');
     bar.className = 'msg-actions';
 
@@ -2161,6 +2131,7 @@
         while (node) {
           const prev = node.previousSibling;
           if (node.classList && node.classList.contains('msg-user')) break;
+          if (node._wbTool) workbench?.removeTool(node._wbTool.key);
           node.remove();
           node = prev;
         }
@@ -2183,86 +2154,112 @@
     ensureCol().appendChild(bar);
     scrollBottom();
   }
-  // HITL 审批：内联批准 / 拒绝
-  // 审批条只显示工具中文短语（如「写入文件」），不暴露命令 / 路径等参数明文；
-  // 判定理由与动作目标放在悬浮提示里，需要时悬停即可查看。
-  function addApproval(req) {
-    // 断线重连或切会话补推同一条未决审批时去重，避免界面叠出重复卡片。
-    if (req && req.approval_id) {
-      const existing = messagesEl.querySelector('.msg-approval[data-approval-id="' + req.approval_id + '"]:not(.decided):not(.expired)');
-      if (existing) return;
-    }
-    const wrap = document.createElement('div');
-    wrap.className = 'msg-approval';
-    if (req && req.approval_id) wrap.dataset.approvalId = req.approval_id;
-    const label = document.createElement('div');
-    label.className = 'approval-text';
-    // 审批可能来自后台运行的另一个会话：显式标注来源，避免被误认为当前会话的操作。
-    // 审批可能来自后台会话的同一会话：前端可能已切到别的会话查看，
-    const fromOther = !!req.session_id && req.session_id !== sessionID;
-    // 子任务身份：一次委派最多并行 5 个子智能体（config.SubagentConcurrencyCap），
-    // 它们的审批会**同时**挂在界面上，而中文短语与 session_id 都相同 ——
-    // 没有这张标识，用户批错那张照样授权了一次真实的、不同的写入。
-    const subLabel = req.subagent_id
-      ? '（子任务 ' + req.subagent_id + (req.subagent_mode === 'implement' ? ' · 实现' : ' · 探索') + '）'
-      : '';
-    if (fromOther) {
-      const meta = sessionsCache.find(function (s) { return s.id === req.session_id; });
-      label.textContent = '需要审批（来自会话「' + ((meta && meta.title) || req.session_id) + '」' + subLabel + '）：' + toolPhrase(req.tool);
-      wrap.classList.add('from-other');
-    } else {
-      label.textContent = '需要审批' + subLabel + '：' + toolPhrase(req.tool);
-    }
-    if (req.subagent_id) wrap.classList.add('from-subagent');
-    const tip = [req.reason, req.action ? '目标：' + req.action : ''].filter(Boolean).join('\n');
-    if (tip) label.title = tip;
-    const btns = document.createElement('div');
-    btns.className = 'approval-btns';
-    const ok = document.createElement('button');
-    ok.type = 'button'; ok.className = 'approval-btn approve'; ok.textContent = '批准';
-    const no = document.createElement('button');
-    no.type = 'button'; no.className = 'approval-btn reject'; no.textContent = '拒绝';
-    function decide(approved) {
-      // 过期卡片不能再点：请求早已结束（cancel / 报错 / 断线重连 / 被下一轮取代），
-      // 服务端 resolve 对未知 id 是**静默 no-op** —— 早先这里不查活性就直接把文案
-      // 改成「—— 已批准」，于是用户点了、看着像批了，其实什么都没发生。
-      if (wrap.classList.contains('expired')) return;
-      wsSend({ type: 'hitl_decision', approval_id: req.approval_id, approved: approved });
-      label.textContent += approved ? ' —— 已批准' : ' —— 已拒绝';
-      ok.remove(); no.remove();
-      wrap.classList.add('decided');
-    }
-    ok.addEventListener('click', function () { decide(true); });
-    no.addEventListener('click', function () { decide(false); });
-    btns.appendChild(ok); btns.appendChild(no);
-    wrap.appendChild(label); wrap.appendChild(btns);
-    ensureCol().appendChild(wrap);
-    scrollBottom();
+  let pendingApprovalJump = '';
+
+  function approvalCard(id) {
+    return Array.from(messagesEl.querySelectorAll('.msg-approval')).find(function (card) {
+      return card.dataset.approvalId === id && !card.classList.contains('decided') && !card.classList.contains('expired');
+    });
   }
 
-  // expireApprovals 作废当前视图里所有待决审批条。
-  //
-  // 调用的四个时机 = 一轮任务/一次连接结束的全部路径：
-  //   busy  新一轮开始（上一轮的审批必然已失效）
-  //   idle  正常收尾
-  //   error 出错收尾
-  //   ready WebSocket 重连（旧连接上的审批随服务端 stop 一起作废）
-  //
-  // 纯前端处理，不改协议：服务端对未知 id 本来就是 no-op，不需要加 ack。
-  // 加 .expired 是为了既禁用按钮、又能让 decide() 识别「这张已经作废」。
-  function expireApprovals() {
-    const wraps = messagesEl.querySelectorAll('.msg-approval:not(.decided):not(.expired)');
-    wraps.forEach(function (wrap) {
-      wrap.classList.add('expired');
-      const label = wrap.querySelector('.approval-text');
-      if (label && label.textContent.indexOf('已失效') < 0) {
-        label.textContent += '（已失效）';
+  function addApproval(req) {
+    if (!req.approval_id || req.session_id !== sessionID || approvalCard(req.approval_id)) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'msg-approval wb-approval';
+    wrap.dataset.approvalId = req.approval_id;
+    const label = document.createElement('div');
+    label.className = 'approval-text';
+    label.textContent = '需要审批 · ' + toolPhrase(req.tool);
+    if (req.subagent_id) {
+      label.textContent += ' · 子任务 ' + req.subagent_id + (req.subagent_mode === 'implement' ? ' · 实现' : ' · 探索');
+      wrap.classList.add('from-subagent');
+    }
+    wrap.appendChild(label);
+    const details = CodeForgeWorkbench.jsonObject(req.detail);
+    const action = details.command || details.path || req.action;
+    if (action) {
+      const preview = document.createElement('pre');
+      preview.className = 'approval-preview';
+      preview.textContent = String(action).slice(0, 2000);
+      wrap.appendChild(preview);
+    }
+    if (req.reason) {
+      const reason = document.createElement('span');
+      reason.className = 'approval-reason';
+      reason.textContent = req.reason;
+      wrap.appendChild(reason);
+    }
+
+    const controls = document.createElement('div');
+    controls.className = 'approval-btns';
+    const allow = document.createElement('button');
+    allow.type = 'button';
+    allow.className = 'approval-btn approve';
+    allow.textContent = '允许一次';
+    const deny = document.createElement('button');
+    deny.type = 'button';
+    deny.className = 'approval-btn reject';
+    deny.textContent = '拒绝';
+    function decide(approved) {
+      if (wrap.classList.contains('expired') || wrap.classList.contains('decided') || allow.disabled) return;
+      if (!wsSend({ type: 'hitl_decision', approval_id: req.approval_id, approved: approved })) {
+        showBanner('连接已断开，审批未提交。', 'error');
+        return;
       }
-      wrap.querySelectorAll('.approval-btns button').forEach(function (b) {
-        b.disabled = true;
-        b.title = '该审批请求已结束（任务被打断、出错或连接已重连）';
+      allow.disabled = true;
+      deny.disabled = true;
+      label.textContent = '正在提交审批决定…';
+    }
+    allow.addEventListener('click', function () { decide(true); });
+    deny.addEventListener('click', function () { decide(false); });
+    controls.append(allow, deny);
+    if (req.diff) {
+      const inspect = document.createElement('button');
+      inspect.type = 'button';
+      inspect.className = 'wb-button';
+      inspect.textContent = '查看改动预览';
+      inspect.addEventListener('click', function () {
+        workbench?.openDiff({ path: details.path || req.action, diff: req.diff, preview: true });
       });
-    });
+      controls.appendChild(inspect);
+    }
+    wrap.appendChild(controls);
+    ensureCol().appendChild(wrap);
+    syncComposerMode();
+    scrollBottom();
+    if (pendingApprovalJump === req.approval_id) {
+      pendingApprovalJump = '';
+      focusApproval(wrap);
+    }
+  }
+
+  function focusApproval(card) {
+    followTail = false;
+    card.scrollIntoView({ block: 'center' });
+    card.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+  }
+
+  function goApproval(req) {
+    if (req.session_id !== sessionID) {
+      if (sessionChanging || workspaceChanging || sending) {
+        showBanner('正在切换任务，请稍候。', 'info');
+        return;
+      }
+      pendingApprovalJump = req.approval_id;
+      loadSession(req.session_id);
+      return;
+    }
+    const current = approvalCard(req.approval_id);
+    if (current) focusApproval(current);
+  }
+
+  function expireApprovals() {
+    for (const card of messagesEl.querySelectorAll('.msg-approval:not(.decided):not(.expired)')) {
+      workbench?.resolveApproval(card.dataset.approvalId);
+      card.classList.add('expired');
+      card.querySelector('.approval-text').textContent = '审批已结束';
+      card.querySelector('.approval-btns').remove();
+    }
   }
 
   // ---------- WebSocket：接入真实模型 ----------
@@ -2293,6 +2290,7 @@
   //
   // runningSessions：此刻有循环在跑的会话 id 集合。
   let runningSessions = new Set();
+  const taskStatuses = new Map();
   // streams：每个会话「已流出但尚未落盘」的思考/正文片段，sessionID -> {reason, text}。
   // 分桶的原因：切到别的会话时那一会话仍在流式输出，帧照样到达。若只有一个
   // runText，别的会话的增量会污染当前这一屏；而 replayHistory 切回来时又会
@@ -2417,20 +2415,17 @@
 
   function resolveApprovalCard(ev) {
     if (!ev || !ev.approval_id) return;
-    const wraps = messagesEl.querySelectorAll('.msg-approval[data-approval-id="' + ev.approval_id + '"]:not(.decided):not(.expired)');
-    wraps.forEach(function (wrap) {
-      const label = wrap.querySelector('.approval-text');
-      if (label) {
-        if (ev.cancelled) label.textContent += '（已取消）';
-        else label.textContent += ev.approved ? ' —— 已批准' : ' —— 已拒绝';
-      }
-      wrap.querySelectorAll('.approval-btns button').forEach(function (b) { b.remove(); });
-      wrap.classList.add(ev.cancelled ? 'expired' : 'decided');
-    });
+    workbench?.resolveApproval(ev.approval_id);
+    const wrap = approvalCard(ev.approval_id);
+    if (!wrap) return;
+    wrap.querySelector('.approval-text').textContent = ev.cancelled ? '审批已结束' : ev.approved ? '已允许本次操作' : '已拒绝本次操作';
+    wrap.querySelector('.approval-btns').remove();
+    wrap.classList.add(ev.cancelled ? 'expired' : 'decided');
   }
 
   function renderCtxUsage(d) {
     ctxUsage = d || null;
+    workbench?.setContext(ctxUsage);
     if (ctxUsage && (!ctxUsage.session_id || ctxUsage.session_id === sessionID)) {
       sessionModelId = (ctxUsage.session_model_id || '').trim();
       sessionModelName = sessionModelId ? (ctxUsage.model || sessionModelId) : '';
@@ -2601,9 +2596,11 @@
     if (!reasonEl) {
       reasonEl = document.createElement('details');
       reasonEl.className = 'msg-reasoning';
-      reasonEl.open = true; // 思考期间始终展开，不按行数中途折叠
       const summary = document.createElement('summary');
       summary.textContent = '思考过程';
+      const preview = document.createElement('span');
+      preview.className = 'wb-reason-preview';
+      summary.appendChild(preview);
       const body = document.createElement('div');
       body.className = 'reason-body';
       // 贴底跟随：只有「用户主动滚动」才停（wheel/触摸/按住），滚回底部自动恢复。
@@ -2626,6 +2623,7 @@
     reasonBuffer += delta;
     const body = ensureReason();
     body.textContent = reasonBuffer;
+    reasonEl.querySelector('.wb-reason-preview').textContent = reasonBuffer.trim().slice(-140);
     // 思考过程过长（>10 行）时收进「页内页」：限高 + 内部滚动，不撑长聊天列。
     body.classList.toggle('scroll', countLines(reasonBuffer) > 10);
     // 限高后必须让「页内页」自己贴底，否则新内容都在视口下方，看起来像卡住不动。
@@ -2643,7 +2641,7 @@
   // 只折叠一次：折叠后 reasonEl 置空，后续调用为 no-op，因此不会覆盖用户手动展开的结果。
   function foldReason() {
     if (reasonEl) {
-      reasonEl.open = false;
+      reasonEl.querySelector('.wb-reason-preview').remove();
       reasonEl = null;
     }
     reasonBuffer = '';
@@ -2746,6 +2744,7 @@
     sessionListEl.innerHTML = '';
     if (!sessionsCache.length) {
       sessionListEl.innerHTML = '<li class="session-empty" style="cursor:default">暂无项目</li>';
+      queueWorkbenchView();
       return;
     }
     // 分组（保持列表本身的更新时间倒序 → 组间按组内最新排序）
@@ -2855,7 +2854,11 @@
           const li = document.createElement('li');
           li.className = 'session-item'; // 三点定位/悬停规则只认这个类，别用 #session-list li
           li.dataset.id = s.id;
-          if (s.id === sessionID) li.classList.add('active');
+          li.tabIndex = 0;
+          if (s.id === sessionID) {
+            li.classList.add('active');
+            li.setAttribute('aria-current', 'true');
+          }
           li.textContent = s.title || '未命名会话';
           li.title = (s.title || '未命名会话') + '（' + (s.message_count || 0) + ' 条消息）';
           // 三点菜单（悬停浮现）：重命名 / 归档 / 删除
@@ -2883,12 +2886,18 @@
             if (s.id === sessionID) return;
             loadSession(s.id); // 运行中也允许切换：后台继续跑，只切视图
           });
+          li.addEventListener('keydown', function (event) {
+            if (event.target !== li || (event.key !== 'Enter' && event.key !== ' ')) return;
+            event.preventDefault();
+            li.click();
+          });
           ul.appendChild(li);
         });
         group.appendChild(ul);
       }
       sessionListEl.appendChild(group);
     });
+    queueWorkbenchView();
   }
 
   // 会话列表运行标记：正在运行的会话左侧加转圈；随 busy/idle 与列表重绘同步。
@@ -3375,10 +3384,12 @@
   let workspaceRoot = '';
   // 从服务端回读当前工作区（切换失败后把 workspaceRoot 回滚成真实状态）
   function loadSessionList2() {
-    fetch('/api/workspace').then(function (r) { return r.json(); })
-      .then(function (d) {
-        workspaceRoot = d.root || '';
-      });
+    const epoch = composerEpoch;
+    return api('/api/workspace').then(function (response) {
+      if (!response.ok || epoch !== composerEpoch || workspaceChanging) return;
+      workspaceRoot = response.data.root || '';
+      queueWorkbenchView();
+    });
   }
 
   // 主动拉一次会话列表（REST 与 WS sessions 事件同构）
@@ -3390,8 +3401,8 @@
   // 切换会话：请求服务端回放历史。
   // 运行中也允许切换：任务继续在后台跑，只换视图；未落盘片段按会话存在 streams 里
   // 跨视图保留，replayHistory 渲染完历史后自动补上。
-  function loadSession(id) {
-    if (!id || id === sessionID) return;
+  function loadSession(id, refresh) {
+    if (!id || (!refresh && id === sessionID)) return;
     if (sending || workspaceChanging || sessionChanging) { addInfo('正在发送或切换，请稍候'); return; }
     if (!wsReady) return;
     composerEpoch++;
@@ -3401,6 +3412,7 @@
     // 按钮不在这里刷：syncSendBtn 的形态要看 viewRunning()，而它比的是 sessionID ——
     // 那要等 replayHistory 把它换掉才知道。
     wsSend({ type: 'load_session', session_id: id });
+    queueWorkbenchView();
   }
 
   // awaitingHistoryFor = 「我发过 load_session，正在等的那一帧 history」的会话 id。
@@ -3428,6 +3440,7 @@
     syncSendBtn();
 
     (ev.messages || []).forEach(function (m) {
+      if (m.role === 'assistant') currentStep++;
       const blocks = m.content || [];
       blocks.forEach(function (b) {
         // ⚠️ 单块渲染失败**绝不能**让整次回放中断：本函数末尾还有 renderSessions
@@ -3449,23 +3462,24 @@
               appendText(b.text || ''); // 助手段落：markdown 渲染
             }
           } else if (b.type === 'tool_use') {
-            settleActiveTool();
             closeText();
-            // 回放出来的卡片：不传参数详情（不再有「鼠标一放一堆参数」），
-            // 只记下文件路径 —— 点开时向 /api/diff 取那次改动（见 openToolDiff）。
             addTool(toolLabel(b.name, b.input), {
               name: b.name,
-              path: toolFilePath(b.name, b.input)
+              path: toolFilePath(b.name, b.input),
+              id: b.id, input: b.input, historical: true
             });
           } else if (b.type === 'tool_result') {
-            settleActiveTool(); // 工具已完成：无 spinner
+            const result = CodeForgeWorkbench.jsonObject(b.content);
+            settleToolResult(b.tool_use_id, {
+              ...result, success: !b.is_error && result.success !== false,
+              error: result.error || (b.is_error ? b.content : '')
+            });
           }
         } catch (err) {
           console.warn('[replay] 跳过无法渲染的历史块', b && b.type, err);
         }
       });
     });
-    settleActiveTool();
     closeText();
     // 切回「正在后台运行」的会话：补上已流出但尚未落盘的思考/正文片段。
     // 运行中不挂操作栏（与正常流式输出期间一致，idle 时再出现）。
@@ -3473,6 +3487,7 @@
     // ⚠️ 读的是**该会话自己**的桶（streams），不是某个全局槽：并发时槽若被
     // 别的会话占了，把它的片段贴到这一屏就是串内容。
     const runningHere = viewRunning();
+    if (!runningHere) finishToolRows();
     if (runningHere) {
       const st = streams.get(ev.session_id) || { reason: '', text: '' };
       if (st.reason) appendReason(st.reason);
@@ -3489,6 +3504,8 @@
     editableBacks = new Set();
     syncUserEditButtons();
     renderSessions(sessionsCache); // 高亮切换后的 active
+    if (workbench) workbench.approvalsFor(sessionID).forEach(addApproval);
+    loadSessionList2();
   }
 
   // ---------- MCP 入口（仅查看；新增/启停/删除在 设置 → MCP 服务） ----------
@@ -3887,6 +3904,7 @@
       wsReady = true;
       sendVisibility(); // 告知服务端当前页面是否可见（决定任务完成是否弹系统通知）
       loadModels(); // 连接后预取模型名与思考分级（供操作栏显示模型名称）
+      queueWorkbenchView();
     });
     ws.addEventListener('close', function () {
       wsReady = false;
@@ -3896,6 +3914,7 @@
       // **非请求**的同会话 history 被误当成回包放行，把整屏拽走。必须清。
       awaitingHistoryFor = null;
       composerEpoch++;
+      queueWorkbenchView();
       setTimeout(connectWS, 2000); // 断线重连
     });
     ws.addEventListener('message', function (e) {
@@ -3909,20 +3928,25 @@
         case 'ready':
           runningSessions.clear();
           (ev.running_sessions || []).forEach(function (rid) { if (rid) runningSessions.add(rid); });
-          streams.clear();
+          for (const id of streams.keys()) {
+            if (!runningSessions.has(id)) streams.delete(id);
+          }
           syncSendBtn();
           syncRunBadges();
           renderSessions(ev.sessions || []);
           expireApprovals();
-          clearRunVisuals();
+          workbench?.resetApprovals();
+          if (!viewRunning()) clearRunVisuals();
           if (!sessionID) {
             restoreStartSession();
           } else if (runningSessions.has(sessionID) && lastSeqBySession.has(sessionID)) {
             wsSend({ type: 'replay', session_id: sessionID, last_seq: lastSeqBySession.get(sessionID) || 0 });
+          } else {
+            loadSession(sessionID, true);
           }
           break;
         case 'replay_gap':
-          if (ev.session_id && ev.session_id === sessionID) loadSession(sessionID);
+          if (ev.session_id && ev.session_id === sessionID) loadSession(sessionID, true);
           break;
         case 'replay_done':
           break;
@@ -3973,6 +3997,7 @@
             if (sessionID !== ev.session_id) composerEpoch++;
             sessionID = ev.session_id;
             sessionChanging = false;
+            queueWorkbenchView();
           }
           break;
         case 'todo':
@@ -3986,6 +4011,7 @@
           if (!ev.session_id || ev.session_id === sessionID) {
             setEditables(ev.editables || []);
             checkpointSteps = ev.steps || [];
+            workbench?.setCheckpoints(checkpointSteps);
             // 最后一轮没跑完（打断 / 报错 / 刷新后重新连上）时，服务端给出可重试锚点。
             // 页面刷新后视图是无状态的，只能靠服务端判；run 结束后的 checkpoints
             // 一定在 idle 之后到达，所以这里直接按结果挂/摘圆环即可。
@@ -4024,11 +4050,12 @@
           // 发送键形态都读它，**与当前视图是哪一屏无关**。
           if (ev.session_id) { runningSessions.add(ev.session_id); }
           else if (sessionID) { runningSessions.add(sessionID); }
+          taskStatuses.delete(ev.session_id || sessionID);
           syncRunBadges();
           // ⚠️ 下面开始的一切都只属于**当前视图**，别的会话的 busy 一行都不许碰。
           //
           // 原来这里没有任何归属判定，一次做 15 件事（清流式片段 / lastReply /
-          // optimisticBubble、resetSubagentCards、expireApprovals、settleActiveTool、
+          // optimisticBubble、resetSubagentCards、expireApprovals、finishToolRows、
           // showThinking…）。同项目两个会话并发时，B 的 busy 到达会把 A 正在流的
           // 内容清掉并盖上「正在思考」—— 两屏内容互相覆盖（2026-09 反馈）。
           if (!frameIsMine(ev)) break;
@@ -4047,13 +4074,19 @@
           // ⚠️ 这里**不能**用 clearRunVisuals 全量：busy 紧接着要 showThinking()，
           // 全量里的 removeThinking() 会把刚要建的提示拆掉。
           // 只收尾「被取代的那一轮不会再来事件」的部分：工具卡与参数生成占位。
-          settleActiveTool();
+          finishToolRows();
           if (pendingToolEl) { pendingToolEl.remove(); pendingToolEl = null; }
           syncSendBtn();
           showThinking();
           syncRunBadges();
           // 运行中不给编辑入口（上下文正在被消费）：按钮在 syncUserEditButtons 里统一摘掉。
           syncUserEditButtons();
+          break;
+        case 'step':
+          if (frameIsMine(ev)) currentStep = Number(ev.step) || 0;
+          break;
+        case 'done':
+          if (ev.session_id || sessionID) taskStatuses.set(ev.session_id || sessionID, 'done');
           break;
         case 'retry':
           if (!frameIsMine(ev)) break; // 后台会话的重试提示不画进当前视图
@@ -4093,7 +4126,6 @@
           removeResumeRing();
           removeThinking();
           removeRetry();
-          settleActiveTool();
           appendReason(ev.text || '');
           break;
         case 'text':
@@ -4105,7 +4137,6 @@
           removeThinking();
           removeRetry();
           foldReason();
-          settleActiveTool();
           appendText(ev.text || '');
           break;
         case 'tool_pending': {
@@ -4138,7 +4169,8 @@
             name: name,
             stats: ev.diff_stats,
             diff: ev.diff,
-            path: toolFilePath(name, ev.tool_input)
+            path: toolFilePath(name, ev.tool_input),
+            id: ev.tool_call_id, input: ev.tool_input, step: ev.step
           });
           break;
         }
@@ -4156,27 +4188,20 @@
           if (!frameIsMine(ev)) break;
           if (pendingToolEl) { pendingToolEl.remove(); pendingToolEl = null; }
           removeThinking();
-          // 成功路径与以前完全一致（撤掉 spinner 即收尾）；只有失败才追加 ⛔。
-          // 判定读服务端下发的 result.success —— 卡片文案是过去式的，
-          // 不看这个字段的话拒绝与失败都会被渲染成成功。
-          settleActiveTool(!!(ev.result && ev.result.success === false));
+          settleToolResult(ev.tool_call_id, ev.result || { success: false });
           closeText();
           // 工具执行结束后，模型通常会再次被调用；在下一段 reasoning/text 到来前明确提示等待。
-          if (viewRunning()) showThinking();
+          if (viewRunning() && !activeTools.size) showThinking();
           break;
         case 'hitl_request':
-          // 审批卡**要**给后台会话也显示（并标注来源，见 addApproval）——
-          // 用户不该因为切走了就看不到「有个任务在等我点头」。
-          // 但收尾当前这一屏的流式元素只能做本视图的：后台任务停下来时
-          // 把当前会话正在流的正文 fold 掉，那一屏就凭空少了一段。
+          workbench?.addApproval(ev);
           if (frameIsMine(ev)) {
             removeThinking();
             removeRetry();
-            settleActiveTool(); // 等待审批不算运行：撤掉 spinner
             foldReason();
             closeText();
           }
-          addApproval(ev); // 后台会话的审批会带 session_id，卡片上标注来源
+          addApproval(ev);
           break;
         case 'warn': {
           // 警告帧（目前只有限流）。**刻意不走 error 分支的任何收尾动作**：
@@ -4185,6 +4210,7 @@
           // 还挂在界面上等着回答，把它抹掉比标红更糟。
           // 只做两件收尾：解锁发送态 + 折叠思考区（否则「正在思考」一直转）。
           if (!frameIsMine(ev)) break;
+          if (ev.session_id || sessionID) taskStatuses.set(ev.session_id || sessionID, 'error');
           sending = false;
           sessionChanging = false;
           expireApprovals();
@@ -4194,6 +4220,10 @@
           break;
         }
         case 'error': {
+          if (ev.session_id && !frameIsMine(ev)) {
+            taskStatuses.set(ev.session_id, 'error');
+            break;
+          }
           sending = false;
           sessionChanging = false;
           // ⚠️ 这里**刻意不清** awaitingHistoryFor。
@@ -4215,6 +4245,7 @@
             break;
           }
           expireApprovals();
+          if (sessionID) taskStatuses.set(sessionID, 'error');
           clearRunVisuals();
           foldReason();
           closeText();
@@ -4256,6 +4287,7 @@
           if (ev.session_id) { runningSessions.delete(ev.session_id); }
           else { runningSessions.clear(); }
           if (ev.session_id) { streams.delete(ev.session_id); }
+          if (ev.reason === 'cancelled' && (ev.session_id || sessionID)) taskStatuses.set(ev.session_id || sessionID, 'cancelled');
           if (!frameIsMine(ev)) {
             // 后台会话跑完：只刷侧栏与按钮，不碰当前这一屏的任何节点。
             syncRunBadges();
@@ -4284,18 +4316,18 @@
           // 若这一轮压根没起步（没收到 busy），它就是条没落库的幻影 —— 移除，
           // 否则多出来的 .msg-user 会让 ✎ 的 back 序号全体错位。
           dropOptimisticBubble();
+          syncComposerMode();
           break;
         }
       }
+      queueWorkbenchView();
     });
   }
   connectWS();
 
   // ---------- 工作区状态 ----------
   // 初始化：回读后端当前工作区（发消息、侧栏归属都以它为准）
-  fetch('/api/workspace').then(function (r) { return r.json(); }).then(function (d) {
-    if (d.root) { workspaceRoot = d.root; }
-  }).catch(function () {});
+  loadSessionList2();
 
   function setWorkspace(path) {
     if (pendingUploads || sending || workspaceChanging || sessionChanging) {
@@ -4336,7 +4368,11 @@
     }).catch(function (err) {
       workspaceRoot = previous;
       return { ok: false, error: err.message || '无法切换工作区' };
-    }).finally(function () { workspaceChanging = false; });
+    }).finally(function () {
+      workspaceChanging = false;
+      loadSessionList2();
+      queueWorkbenchView();
+    });
     return done;
   }
   // 内置目录浏览选择器（Linux/macOS/Termux 等没有原生对话框的平台）。
@@ -4526,6 +4562,16 @@
   const form = $('#composer');
   const sendBtn = $('#send-btn');
   const input = $('#input');
+  const stopBtn = $('#wb-stop');
+  const steerLabel = $('#wb-steer-label');
+  const workbenchDesktop = window.matchMedia('(min-width: 821px) and (min-height: 521px)');
+  workbenchDesktop.addEventListener('change', syncSendBtn);
+
+  function stopCurrentTask() {
+    if (!viewRunning() || !wsSend({ type: 'cancel', session_id: sessionID })) return;
+    if (!hasModelReplied) showResumeRing();
+  }
+  stopBtn.addEventListener('click', stopCurrentTask);
 
   function syncSendBtn() {
     const hasText = !!String(input.value || '').trim();
@@ -4534,10 +4580,14 @@
     // 点下去必须是发送而不是转向。两者混用就会出现「B 的消息跑进 A」。
     const stop = viewRunning() && !hasText;   // 打断
     const dim = !viewRunning() && !hasText;   // 无事可做
-    sendBtn.classList.toggle('running', stop);
-    sendBtn.classList.toggle('dim', dim);
+    const desktop = workbenchDesktop.matches;
+    sendBtn.classList.toggle('running', stop && !desktop);
+    sendBtn.classList.toggle('dim', dim || (desktop && stop));
+    sendBtn.disabled = desktop && !hasText;
+    stopBtn.hidden = !desktop || !viewRunning();
+    steerLabel.hidden = !desktop || !viewRunning();
     let tip;
-    if (stop) {
+    if (stop && !desktop) {
       tip = '点击打断';
     } else if (viewRunning()) {
       tip = '发送（转向：任务继续跑，把这句话插进去）';
@@ -4697,6 +4747,7 @@
       const prev = node.previousSibling;
       const isUserRow = node.classList && node.classList.contains('msg-user') &&
         !node.classList.contains('msg-steer');
+      if (node._wbTool) workbench?.removeTool(node._wbTool.key);
       node.remove();
       if (isUserRow) {
         remaining--;
@@ -4735,7 +4786,8 @@
   function resetStreamRefs() {
     currentTextEl = null; textBuffer = '';
     reasonEl = null; reasonBuffer = ''; reasonPinned = false;
-    thinkingEl = null; activeToolEl = null; retryEl = null; pendingToolEl = null;
+    thinkingEl = null; retryEl = null; pendingToolEl = null;
+    activeTools.clear();
     resumeRingEl = null; // 漏它 → 「继续」圆环在那之后再也挂不出来（showResumeRing 有 ref 守卫）
     subagentCards.clear();
     lastReply = '';
@@ -4748,7 +4800,7 @@
   // —— 不抛异常，只是那个元素**从此不再出现**：
   //   漏 thinkingEl     → 归档后再发消息，第一条回复的「等待模型响应」永远不出现
   //                      （showThinking 撞上非空 ref 就静默 return）
-  //   漏 activeToolEl   → 工具卡永远转圈（settleActiveTool 是唯一清 .running 的函数）
+  //   漏 activeTools    → 并行工具行的运行态留在已被替换的视图里
   //   漏 resumeRingEl   → 「继续」圆环永久挂不出来（showResumeRing 同款守卫）
   //   漏 retryEl        → 「正在重试」横幅把文字写进已脱离文档的节点
   // 清单式复位天然会漏，所以收敛成单一入口。
@@ -4759,7 +4811,7 @@
     removeThinking();
     removeRetry();
     removeResumeRing();
-    settleActiveTool();
+    finishToolRows();
     if (pendingToolEl) { pendingToolEl.remove(); pendingToolEl = null; }
     resetSubagentCards();
     // 一轮结束（或被新一轮取代）：末尾那组探索没有下文了，收起来。
@@ -4776,7 +4828,9 @@
     // 所有指向「已被 innerHTML='' 销毁的节点」的引用必须一起作废
     currentTextEl = null; textBuffer = '';
     reasonEl = null; reasonBuffer = ''; reasonPinned = false;
-    thinkingEl = null; activeToolEl = null; retryEl = null; pendingToolEl = null;
+    thinkingEl = null; retryEl = null; pendingToolEl = null;
+    activeTools.clear();
+    currentStep = 0;
     resumeRingEl = null;
     exploreGroup = null;        // 探索分组节点也被 innerHTML='' 销毁了，引用一并作废
     exploreUserToggled = false;
@@ -4784,6 +4838,9 @@
     lastReply = '';
     optimisticBubble = null; // 视图整个没了，引用一并作废
     if (!opts.keepLastUser) lastUserText = '';
+    checkpointSteps = [];
+    workbench?.resetTask();
+    queueWorkbenchView();
   }
 
   // 把回滚结果转成一句人话（文件为空时说明「没有需要回退的改动」）。
@@ -5010,12 +5067,7 @@
     // 并没有任务，输入框里的字是**新消息**，按正常发送处理，绝不改道。
     if (viewRunning()) {
       if (String(input.value).trim()) { if (steerNow()) return; }
-      else {
-        wsSend({ type: 'cancel', session_id: sessionID });
-        // 未回复的打断：显示重试圆环，点击可从用户输入重新开始（保留上下文）
-        if (!hasModelReplied) showResumeRing();
-        return;
-      }
+      else { if (!workbenchDesktop.matches) stopCurrentTask(); return; }
     }
     const raw = String(override === undefined ? input.value : override).trim();
     if (!raw) return;
@@ -5024,6 +5076,7 @@
     const original = input.value;
     const socket = ws;
     sending = true;
+    queueWorkbenchView();
     try {
       const outgoing = expandFileAliases(raw);
       const p = await prepareMentions(outgoing, raw);
@@ -5058,15 +5111,24 @@
     } catch (err) {
       sending = false;
       addError('发送失败：' + (err.message || '服务不可达'));
+      queueWorkbenchView();
     }
   }
   form.addEventListener('submit', submitMessage);
 
-  // 快捷键：Enter 换行（textarea 默认行为），Shift+Enter 发送
+  // Enter 换行，Ctrl+Enter 和原有 Shift+Enter 均可发送。
   input.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' && e.shiftKey) {
+    if (e.isComposing || e.defaultPrevented) return;
+    if (e.key === 'Enter' && (e.shiftKey || e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       form.requestSubmit();
+    } else if (e.key === 'ArrowUp' && !input.value && !isEditing() && !viewRunning() && editableBacks.has(0)) {
+      const last = lastAddedUserRow();
+      const bubble = last && last.querySelector('.bubble');
+      if (bubble) {
+        e.preventDefault();
+        startEditMessage(bubble.dataset.rawText || '', 0);
+      }
     }
   });
 
@@ -5125,7 +5187,12 @@
     const plugins = atData.plugins.filter(function (p) {
       return hit(p.name + ' ' + p.description);
     });
-    if (!skills.length && !plugins.length) {
+    const canBrowse = !!workspaceRoot && hit('选择项目文件 路径');
+    const tasks = workspaceRoot ? sessionsCache.filter(function (session) {
+      return session.id !== sessionID && session.workspace === workspaceRoot && session.message_count &&
+        !runningSessions.has(session.id) && hit('任务 ' + session.title);
+    }).slice(0, 5) : [];
+    if (!skills.length && !plugins.length && !canBrowse && !tasks.length) {
       closeAtPop();
       if (q) return; // 过滤没命中：直接收起
       // 一条都没有：给提示（否则用户会以为 @ 坏了）
@@ -5133,7 +5200,7 @@
       atPop.className = 'at-skill-pop';
       const hint = document.createElement('div');
       hint.className = 'at-empty';
-      hint.textContent = '还没有可提及的技能或内置插件。';
+      hint.textContent = '当前没有可引用的技能、文件或任务。';
       atPop.appendChild(hint);
       atAnchor().appendChild(atPop);
       return;
@@ -5145,7 +5212,7 @@
     atPop.className = 'at-skill-pop';
     const title = document.createElement('div');
     title.className = 'at-title';
-    title.textContent = '提及技能 / 内置插件（↑↓ 选择，Enter 确认，Esc 取消）';
+    title.textContent = '引用项目内容（↑↓ 选择，Enter 确认）';
     atPop.appendChild(title);
     function addGroup(text) {
       const g = document.createElement('div');
@@ -5161,6 +5228,8 @@
       const item = { name: display || '' };
       // 插入 @ 提及用的 token：内置插件用 id（@plan），技能用 slug（@codeforge-build）
       if (meta) {
+        item.type = meta.type;
+        item.sessionID = meta.sessionID;
         if (meta.kind === 'builtin') { item.builtin = true; item.id = meta.id; }
         else { item.token = meta.token || display || ''; }
       }
@@ -5183,6 +5252,10 @@
       b.addEventListener('click', function () { pickAtItem(idx); });
       atPop.appendChild(b);
     }
+    if (canBrowse) {
+      addGroup('文件');
+      addRow('选择项目文件', '', { type: 'file', note: '浏览目录' });
+    }
     if (skills.length) {
       addGroup('技能');
       skills.forEach(function (sk) {
@@ -5193,6 +5266,12 @@
       addGroup('内置插件');
       plugins.forEach(function (p) {
         addRow(p.name, p.description, { kind: 'builtin', id: p.id || '', note: '@提及即触发', display: p.name });
+      });
+    }
+    if (tasks.length) {
+      addGroup('最近任务');
+      tasks.forEach(function (task) {
+        addRow(task.title || '未命名任务', '', { type: 'task', sessionID: task.id, note: '引用最近结论' });
       });
     }
     atAnchor().appendChild(atPop);
@@ -5215,6 +5294,20 @@
   function pickAtItem(i) {
     const it = atItems[i];
     if (!it) { closeAtPop(); return; }
+    const start = atStart;
+    const end = input.selectionStart;
+    if (it.type === 'file') {
+      setInputValue(input.value.slice(0, start) + input.value.slice(end));
+      input.setSelectionRange(start, start);
+      closeAtPop();
+      $('#more-browse-workspace').click();
+      return;
+    }
+    if (it.type === 'task') {
+      closeAtPop();
+      insertTaskReference(it, start, end);
+      return;
+    }
     // 内置插件插入 @id（@plan），技能插入 @slug（@codeforge-build），其余回退显示名
     const token = it.builtin ? it.id : (it.token || it.name);
     const before = input.value.slice(0, atStart);
@@ -5225,9 +5318,36 @@
     const pos = (before + '@' + token + ' ').length;
     input.setSelectionRange(pos, pos);
   }
+
+  async function insertTaskReference(item, start, end) {
+    const snap = composerSnapshot();
+    const draft = input.value;
+    const response = await api('/api/sessions?' + new URLSearchParams({ id: item.sessionID }));
+    if (!sameComposer(snap) || draft !== input.value) return;
+    const session = response.ok ? response.data.session : null;
+    if (!session || (session.Workspace || session.workspace) !== snap.workspace) {
+      showBanner('无法读取该项目中的任务。', 'error');
+      return;
+    }
+    const messages = session.Messages || session.messages || [];
+    let conclusion = '';
+    for (let i = messages.length - 1; i >= 0 && !conclusion; i--) {
+      const message = messages[i];
+      if (message.role !== 'assistant' || !Array.isArray(message.content)) continue;
+      if (message.content.some(block => block.type === 'tool_use')) continue;
+      conclusion = message.content.filter(block => block.type === 'text').map(block => block.text || '').join('\n').trim();
+    }
+    if (!conclusion) { showBanner('该任务还没有可以引用的结论。', 'info'); return; }
+    const cap = 1200;
+    const citation = '\n【任务引用 · ' + item.name + '】\n' + conclusion.slice(0, cap) + (conclusion.length > cap ? '…' : '') + '\n';
+    setInputValue(draft.slice(0, start) + citation + draft.slice(end));
+    input.focus();
+    input.setSelectionRange(start + citation.length, start + citation.length);
+  }
   input.addEventListener('input', function () {
     syncInputMirror(); // 内容一变就重画 @提及 高亮
     syncSendBtn();    // 有没有字决定按钮是「发送」还是变暗
+    if (input.value === '/' && input.selectionStart === 1) workbench?.openPalette(true);
     const cur = atContext();
     if (!cur) { closeAtPop(); atLoadedFor = -1; return; }
     atStart = cur.start;
@@ -5237,7 +5357,7 @@
     drawAtPop(cur.filter);
   });
   input.addEventListener('keydown', function (e) {
-    if (!atPop) return;
+    if (!atPop || e.defaultPrevented) return;
     if (!atItems.length) return; // 只有提示行，不参与上下键
     if (e.key === 'ArrowDown') { e.preventDefault(); atIdx = (atIdx + 1) % atItems.length; highlightAt(); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); atIdx = (atIdx - 1 + atItems.length) % atItems.length; highlightAt(); }
@@ -5531,6 +5651,7 @@
       followTail = true;
       syncToBottomBtn();
     }
+    queueWorkbenchView();
     if (empty === composerCentered) return;
     composerCentered = empty;
     const snap = composerSnap;
@@ -5715,28 +5836,24 @@
       hideWithAnim(settingsOverlay);
     }
   });
-  // Esc 打断 / 转向：任务在跑时按 Esc —— 输入框里有话就先转向（换个方向继续跑），
-  // 空着才是打断。任何弹层（设置、新建项目、终端选择、文件选择、@ 面板、更多菜单）
-  // 开着时一律让位：那些界面的 Esc 优先，这里不能抢。
   document.addEventListener('keydown', function (e) {
-    if (e.key !== 'Escape') return;
-    // diff 面板开着时，Esc 只关面板、不打断任务：面板是「看改动」的界面，
-    // 顺手把正在跑的任务停掉是灾难性的误操作。用 diffPanelOpen 而不是
-    // getElementById('diff-overlay')：面板是懒创建的，首次打开前那个节点还不存在。
-    if (diffPanelOpen) { e.preventDefault(); closeDiffPanel(); return; }
-    if (!viewRunning() || atPop || moreOpen) return;
+    if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || $('dialog[open]')) return;
     if (['settings-overlay', 'newproj-overlay', 'termux-overlay', 'picker-overlay']
       .some(function (id) {
         const el = document.getElementById(id);
         return el && !el.classList.contains('hidden');
       })) return;
+    if (atPop || moreOpen || $('.popup:not(.hidden)')) {
+      closeAtPop();
+      if (moreOpen) setMoreOpen(false);
+      closeAllPops(null);
+      e.preventDefault();
+      return;
+    }
+    if (workbench?.closeInspector()) { e.preventDefault(); return; }
+    if (!viewRunning()) return;
     e.preventDefault();
-    // 与发送按钮同一套判据：打断**只对当前会话**生效。
-    // 别的会话在跑时，当前会话没有任务可打断 —— 用户在 B 按 Esc 不该停掉 A。
-    if (!viewRunning()) { addInfo('当前会话没有正在运行的任务'); return; }
-    if (String(input.value || '').trim()) { if (steerNow()) return; return; }
-    wsSend({ type: 'cancel', session_id: sessionID });
-    if (!hasModelReplied) showResumeRing();
+    stopCurrentTask();
   });
   // 左侧分类导航（nav-back / nav-models 无 data-page，各自单独绑定）
   settingsOverlay.querySelectorAll('.nav-item[data-page]').forEach(function (item) {
@@ -5776,13 +5893,13 @@
     });
   })();
 
-  // ---------- 输入框外观：黑 / 白 / 透明（localStorage 记忆，默认黑色） ----------
+  // ---------- 输入框外观：黑 / 白 / 透明（显式选择保存在 localStorage） ----------
   //
   // 只切 class，不碰 inline style：外观是 CSS 里按 .cbox-* 重映射主题变量实现的
   // （见 app.css 的「输入框外观」段），JS 这边没有第二份真相。
   //
   // 白名单而非黑名单：localStorage 是用户可改的，存了别的东西时
-  // 落回默认值（黑色），而不是给 #composer 挂一个谁都不认识的 class。
+  // 落回默认值，而不是给 #composer 挂一个未知的 class。
   const CBOX_STYLES = ['black', 'white', 'clear'];
   const CBOX_DEFAULT = 'white';
   function applyComposerBox(v) {
@@ -5866,14 +5983,45 @@
   const BG_DARK_THRESHOLD = 0.4;   // 有效亮度低于此值 → 切浅色文字
 
   function syncBgTheme() {
-    if (!bgLayer.classList.contains('on') || bgAvgLum === null) {
-      // 没有背景图（或图还没量出来）→ 维持默认浅色主题
-      document.body.classList.remove('bg-dark');
-      return;
+    let dark = workbenchTheme === 'dark';
+    if (workbenchTheme === 'system') {
+      if (bgLayer.classList.contains('on') && bgAvgLum !== null) {
+        dark = bgAvgLum * (bgBright / 100) < BG_DARK_THRESHOLD;
+      } else {
+        dark = systemTheme.matches;
+      }
     }
-    const effective = bgAvgLum * (bgBright / 100);
-    document.body.classList.toggle('bg-dark', effective < BG_DARK_THRESHOLD);
+    document.body.classList.toggle('bg-dark', dark);
+    if (!localStorage.getItem('cf_composer_box')) applyComposerBox(dark ? 'black' : CBOX_DEFAULT);
   }
+
+  const themeNames = { light: '浅色', dark: '深色', system: '跟随系统' };
+  const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+  let workbenchTheme = localStorage.getItem('cf_workbench_theme') || 'system';
+  if (!Object.hasOwn(themeNames, workbenchTheme)) workbenchTheme = 'system';
+
+  function setWorkbenchTheme(theme) {
+    workbenchTheme = theme;
+    localStorage.setItem('cf_workbench_theme', theme);
+    document.querySelectorAll('#wb-theme-options [data-theme]').forEach(function (btn) {
+      const active = btn.dataset.theme === theme;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+    $('#wb-theme').title = '切换外观 · 当前' + themeNames[theme];
+    syncBgTheme();
+  }
+
+  function cycleWorkbenchTheme() {
+    const themes = Object.keys(themeNames);
+    setWorkbenchTheme(themes[(themes.indexOf(workbenchTheme) + 1) % themes.length]);
+  }
+
+  document.querySelectorAll('#wb-theme-options [data-theme]').forEach(function (btn) {
+    btn.addEventListener('click', function () { setWorkbenchTheme(btn.dataset.theme); });
+  });
+  systemTheme.addEventListener('change', syncBgTheme);
+  setWorkbenchTheme(workbenchTheme);
 
   // 量背景图的平均亮度：缩到 32×32 再读像素，代价可忽略。
   // 图片走同源接口（/api/appearance/background），canvas 不会被跨域污染。
@@ -10118,4 +10266,78 @@
     mirrorCtx();
     syncViewport();
   })();
+
+  let workbenchFrame = 0;
+  function queueWorkbenchView() {
+    if (!workbench || workbenchFrame) return;
+    workbenchFrame = requestAnimationFrame(function () {
+      workbenchFrame = 0;
+      const active = sessionsCache.find(s => s.id === sessionID);
+      const root = (active && active.workspace) || workspaceRoot;
+      const empty = messagesEl.childElementCount === 0;
+      workbench.updateView({
+        id: sessionID, root, activeRoot: workspaceRoot, sessions: sessionsCache, empty,
+        title: empty ? '' : (active && active.title) || '当前任务',
+        workspaceName: root ? wsDisplayName(root, active?.workspace_name || wsNameOf(root)) : '',
+        ready: wsReady, busy: anyRunning(),
+        changing: sessionChanging || workspaceChanging || sending,
+        status: viewRunning() ? 'running' : sending ? 'sending' : taskStatuses.get(sessionID)
+      });
+    });
+  }
+
+  async function rewindFromWorkbench(id, step) {
+    const session = sessionsCache.find(s => s.id === id);
+    if (anyRunning() || id !== sessionID || !session?.workspace || session.workspace !== workspaceRoot) {
+      showBanner('请在该任务所属项目中、且所有任务空闲时回滚。', 'warn');
+      return false;
+    }
+    const response = await api('/api/sessions/rewind', { method: 'POST', body: { id, to_step: step } });
+    if (!response.ok || !response.data.ok) {
+      showBanner(response.data.error || '回滚未完成。', 'error');
+      return false;
+    }
+    const result = response.data.result;
+    if (sessionID === id) {
+      addInfo(describeRewind(result));
+      wsSend({ type: 'checkpoints', session_id: id });
+    }
+    return !!result && !result.failed;
+  }
+
+  workbench = CodeForgeWorkbench.mount({
+    api, fmtTokens, ctxRow, ctxCompressBox, loadSession, toolPhrase, goApproval,
+    rewind: rewindFromWorkbench,
+    requestContext: function () { wsSend({ type: 'context', session_id: sessionID }); },
+    newTask: function () {
+      doNewSession();
+      input.focus();
+    },
+    chooseWorkspace: function () { $('#new-chat-btn').click(); },
+    selectModel: function () {
+      if (modelPop.classList.contains('hidden')) modelBtn.click();
+      modelBtn.focus();
+    },
+    browseFiles: function () { $('#more-browse-workspace').click(); },
+    settings: function () { openSettingsBtn.click(); },
+    theme: cycleWorkbenchTheme,
+    clearSlash: function () { if (input.value === '/') setInputValue(''); },
+    fillPrompt: function (prompt) {
+      setInputValue(prompt);
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (!(e.ctrlKey || e.metaKey) || e.defaultPrevented || e.isComposing || e.altKey) return;
+    if (!settingsOverlay.classList.contains('hidden') || $('.overlay:not(.hidden)') || $('dialog[open]')) return;
+    if (e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      workbench.openPalette(false);
+    } else if (e.key === '\\') {
+      e.preventDefault();
+      workbench.toggleInspector();
+    }
+  });
+  queueWorkbenchView();
 })();

@@ -22,6 +22,10 @@ const path = require('path');
 const DIST = path.join(__dirname, '..', 'dist');
 const UI_PATH = path.join(DIST, 'ui.js');
 const CSS_PATH = path.join(DIST, 'app.css');
+const WORKBENCH_PATH = path.join(DIST, 'workbench.js');
+const wbSrc = fs.readFileSync(WORKBENCH_PATH, 'utf8');
+const wbCss = fs.readFileSync(path.join(DIST, 'workbench.css'), 'utf8');
+const { diffRows, commandResult, changeIndex } = require(WORKBENCH_PATH);
 
 // ---------------------------------------------------------------------------
 // 从 ui.js 源码中截取具名函数（按花括号配对，能正确处理字符串里的括号）
@@ -72,8 +76,7 @@ function loadRenderer() {
     extractFunction(src, 'wsDisplayName'),
     extractFunction(src, 'retryReasonBrief'),
     extractFunction(src, 'describeLLMError'),
-    extractFunction(src, 'diffLineKind'),
-    'module.exports = { renderMD: renderMD, toolLabel: toolLabel, countLines: countLines, fmtTokens: fmtTokens, wsDisplayName: wsDisplayName, retryReasonBrief: retryReasonBrief, describeLLMError: describeLLMError, diffLineKind: diffLineKind };',
+    'module.exports = { renderMD: renderMD, toolLabel: toolLabel, countLines: countLines, fmtTokens: fmtTokens, wsDisplayName: wsDisplayName, retryReasonBrief: retryReasonBrief, describeLLMError: describeLLMError };',
   ].join('\n');
   return new Function('module', code + '\nreturn module.exports;')({});
 }
@@ -100,7 +103,7 @@ function check(name, cond) {
 // ---------------------------------------------------------------------------
 // 开始
 // ---------------------------------------------------------------------------
-let renderMD, toolLabel, countLines, fmtTokens, wsDisplayName, retryReasonBrief, describeLLMError, diffLineKind;
+let renderMD, toolLabel, countLines, fmtTokens, wsDisplayName, retryReasonBrief, describeLLMError;
 try {
   const api = loadRenderer();
   renderMD = api.renderMD;
@@ -110,7 +113,6 @@ try {
   wsDisplayName = api.wsDisplayName;
   retryReasonBrief = api.retryReasonBrief;
   describeLLMError = api.describeLLMError;
-  diffLineKind = api.diffLineKind;
 } catch (err) {
   console.error('无法从 ui.js 加载 renderMD：' + err.message);
   process.exit(1);
@@ -795,33 +797,30 @@ check('说明文字讲清「资源不走缓存」',
 
 group('工具卡片的失败标记（⛔）');
 
-check('tool_result 必须读 result.success（不看就分不出失败）',
-  // 卡片文案在 tool_call 阶段就用过去式写死，徽标/diff 用的还是预演结果；
-  // 不看 result.success 的话 Deny、「未找到 old_string」、「用户拒绝」全渲染成成功。
-  /settleActiveTool\(!!\(ev\.result && ev\.result\.success === false\)\)/.test(uiSrc));
-check('失败时追加 ⛔ 且只追加一次', /className = 'tool-denied'/.test(uiSrc) &&
-  /textContent = '⛔'/.test(uiSrc) &&
-  /if \(!activeToolEl\.querySelector\('\.tool-denied'\)\)/.test(uiSrc));
-check('成功路径刻意一行不改（产品要求）',
-  // settleActiveTool 无参调用 = 成功收尾；只有显式传 true 才加 ⛔
-  /if \(failed\) \{/.test(uiSrc) &&
-  /activeToolEl\.classList\.remove\('running'\);/.test(uiSrc) &&
-  !/success === true/.test(uiSrc));
+check('工具结果按 tool_call_id 与并行步骤关联',
+  uiCase('tool_result').includes('settleToolResult(ev.tool_call_id, ev.result') &&
+  extractFunction(uiSrc, 'settleToolResult').includes('activeTools.get(key)'));
+check('失败标记由结果和真实退出码决定，重复结果不会追加徽标',
+  extractFunction(uiSrc, 'settleToolResult').includes('activeTools.delete(key)') &&
+  /result\.success === false \|\| \(command && command\.exit !== null && command\.exit !== 0\)/.test(uiSrc));
+check('没有结果的工具退回未知态',
+  extractFunction(uiSrc, 'finishToolRows').includes("row.dataset.state = 'unknown'"));
 check('失败卡片用 danger 色，且 +N 徽标去色（避免「绿色成功」的错觉）',
   /\.msg-tool\.denied \{ color: var\(--danger\); \}/.test(css) &&
   /\.msg-tool\.denied \.diffstat\.add \{[^}]*color: var\(--text-dim\)/.test(css));
 
 group('审批卡片的失效处理（⛔ 同批修复）');
 
-check('expireApprovals 作废待决审批（禁用按钮 + 标注已失效）',
+check('expireApprovals 作废待决审批并收起操作按钮',
   uiSrc.includes('function expireApprovals()') &&
   /\.msg-approval:not\(\.decided\):not\(\.expired\)/.test(uiSrc) &&
-  /wrap\.classList\.add\('expired'\)/.test(uiSrc) &&
-  /已失效/.test(uiSrc));
-check('decide 拒绝已失效的卡片（否则点了会谎报「已批准」）',
-  // 服务端 resolve 对未知 id 是静默 no-op，早先这里不查活性就改文案。
-  /if \(wrap\.classList\.contains\('expired'\)\) return;/.test(uiSrc) &&
-  /classList\.add\('decided'\)/.test(uiSrc));
+  extractFunction(uiSrc, 'expireApprovals').includes("card.classList.add('expired')") &&
+  extractFunction(uiSrc, 'expireApprovals').includes("card.querySelector('.approval-btns').remove()"));
+check('提交审批后等服务端确认，已结束的卡片禁止提交',
+  /wrap\.classList\.contains\('expired'\) \|\| wrap\.classList\.contains\('decided'\) \|\| allow\.disabled/.test(uiSrc) &&
+  extractFunction(uiSrc, 'decide').includes('正在提交审批决定') &&
+  !extractFunction(uiSrc, 'decide').includes('已允许') &&
+  extractFunction(uiSrc, 'resolveApprovalCard').includes('已允许本次操作'));
 check('四个终止点都作废审批：idle / error / busy / ready',
   uiCase('idle').includes('expireApprovals()') &&
   uiCase('error').includes('expireApprovals()') &&
@@ -841,7 +840,8 @@ check('清屏只有 clearViewState 一个入口（消除 6 处分散清单）',
 check('clearViewState 作废全部指向已销毁节点的引用',
   // 漏 thinkingEl → 归档后再发消息，「等待模型响应」永不出现（showThinking 有 ref 守卫）
   // 漏 resumeRingEl → 「继续」圆环永久挂不出来（showResumeRing 同款守卫）
-  /function clearViewState\(opts\)[\s\S]{0,600}?thinkingEl = null; activeToolEl = null; retryEl = null; pendingToolEl = null;/.test(uiSrc) &&
+  /function clearViewState\(opts\)[\s\S]{0,600}?thinkingEl = null; retryEl = null; pendingToolEl = null;/.test(uiSrc) &&
+  extractFunction(uiSrc, 'clearViewState').includes('activeTools.clear()') &&
   /function clearViewState\(opts\)[\s\S]{0,600}?resumeRingEl = null;/.test(uiSrc) &&
   /function clearViewState\(opts\)[\s\S]{0,700}?optimisticBubble = null;/.test(uiSrc));
 check('切会话保留 lastUserText，归档/删除才清（两处旧行为不同）',
@@ -858,10 +858,11 @@ check('一轮收尾用 clearRunVisuals（idle/error/ready 共用）',
   uiCase('ready').includes('clearRunVisuals()'));
 check('busy 不用 clearRunVisuals 全量（紧接着要 showThinking，会被拆掉）',
   !uiCase('busy').includes('clearRunVisuals()') &&
-  uiCase('busy').includes('settleActiveTool()') &&
+  uiCase('busy').includes('finishToolRows()') &&
   uiCase('busy').includes('pendingToolEl'));
-check('ready 必须收尾工具卡（漏了就是一次网络抖动后永久转圈）',
-  uiCase('ready').includes('clearRunVisuals()'));
+check('重连保留运行中工具的关联，无运行时清理旧工具行',
+  uiCase('ready').includes('if (!viewRunning()) clearRunVisuals()') &&
+  uiCase('ready').includes("type: 'replay'"));
 
 group('幻影气泡回滚（避免 ✎ 改错消息）');
 
@@ -950,7 +951,7 @@ check('hitl_request 帧透传子任务身份',
   /"subagent_id":\s*req\.SubagentID/.test(brokerSrc) &&
   /"subagent_mode":\s*req\.SubagentMode/.test(brokerSrc));
 check('审批卡显示「子任务 X · 探索/实现」',
-  /const subLabel = req\.subagent_id/.test(uiSrc) &&
+  extractFunction(uiSrc, 'addApproval').includes('req.subagent_id') &&
   /子任务 /.test(uiSrc) &&
   /req\.subagent_mode === 'implement' \? ' · 实现' : ' · 探索'/.test(uiSrc));
 check('子智能体审批卡有区分样式（并行委派时多张并存）',
@@ -979,7 +980,7 @@ check('分组标题不参与上下键选择（dataset.idx 对齐 atItems）',
 check('数据按「每次新打开 @ 拉一次」缓存，不在输入时反复请求',
   /atLoadedFor !== cur\.start/.test(uiSrc) && /if \(!atData\) \{ loadAtData\(\); return; \}/.test(uiSrc));
 check('一条都没有时给提示而不是静默无反应',
-  /还没有可提及的技能或内置插件/.test(uiSrc) && /at-empty/.test(uiSrc));
+  /当前没有可引用的技能、文件或任务/.test(uiSrc) && /at-empty/.test(uiSrc));
 check('只有提示行时上下键不越界',
   /if \(!atItems\.length\) return;/.test(uiSrc));
 check('样式契约：分组标题 / 工具清单 / 空提示',
@@ -1185,10 +1186,8 @@ check('用户发送后立即显示等待提示',
   /addUser\(p\.display\);[\s\S]{0,700}?showThinking\(\)/.test(uiSrc));
 check('busy 事件显示等待提示',
   uiCase('busy').includes('showThinking()'));
-check('tool_result 后模型再次等待时显示提示',
-  // 窗口放宽：tool_result 分支里现在多了失败判定的注释（2026-09-27），
-  // 350 字符刚好卡在边界上，改动无关的行就会假失败。
-  /case 'tool_result':[\s\S]{0,900}?if \(viewRunning\(\)\) showThinking\(\)/.test(uiSrc));
+check('最后一条并行工具结果回到等待模型状态',
+  uiCase('tool_result').includes('if (viewRunning() && !activeTools.size) showThinking()'));
 check('reasoning/text/tool_call 到来时移除等待提示',
   uiCase('reasoning').includes('removeThinking()') &&
   uiCase('text').includes('removeThinking()') &&
@@ -1501,8 +1500,8 @@ const approvalBrokerSrc = fs.readFileSync(
 check('HITL 审批带会话来源（服务端下发 + 前端标注）',
   /"session_id":\s*sessionID/.test(approvalBrokerSrc) &&
   /c\.srv\.approvals\.ForSession\(sessionID\)/.test(wsHandlerSrc) &&
-  /const fromOther = !!req\.session_id && req\.session_id !== sessionID;/.test(uiSrc) &&
-  /\.msg-approval\.from-other\s*\{/.test(css));
+  extractFunction(uiSrc, 'addApproval').includes('req.session_id !== sessionID') &&
+  extractFunction(wbSrc, 'renderPending').includes('s.id === req.session_id'));
 
 // ---------------------------------------------------------------------------
 // 思考强度拉条：档位集合 + 按协议记忆（localStorage）
@@ -1555,8 +1554,8 @@ check('steps 模式用服务端 label 显示（None/Minimal/…/Xhigh/Max），n
   /if \(!thinkingVal \|\| thinkingVal === 'none' \|\| thinkingVal === '0'\) return '关闭';/.test(uiSrc));
 check('思考档位名首字母大写（缺 label 时退回大写原值）',
   /function capitalizeFirst\(s\)/.test(uiSrc) &&
-  /return thinkingVal \? capitalizeFirst\(thinkingVal\) : 'Medium';/.test(uiSrc) &&
-  /return hit \? \(hit\.label \|\| capitalizeFirst\(hit\.value\)\) : capitalizeFirst\(v\);/.test(uiSrc));
+  /return thinkingVal \? capitalizeFirst\(thinkingVal\) : '';/.test(uiSrc) &&
+  /btn\.textContent = step\.label \|\| capitalizeFirst\(step\.value\)/.test(uiSrc));
 
 // ---------- 归档页：项目级恢复（与侧栏「归档」对称） ----------
 // 侧栏 ⋯ 的「归档」一次点掉整组会话；归档页必须能一次恢复整组，
@@ -1752,7 +1751,7 @@ check('前端处理 tool_pending 事件并显示占位提示',
 check('占位提示声明与终态清理齐全（tool_call/tool_result/error/idle/回放）',
   /let pendingToolEl = null/.test(uiSrc) &&
   (uiSrc.match(/pendingToolEl\.remove\(\); pendingToolEl = null;/g) || []).length >= 4 &&
-  uiSrc.includes('thinkingEl = null; activeToolEl = null; retryEl = null; pendingToolEl = null;'));
+  uiSrc.includes('thinkingEl = null; retryEl = null; pendingToolEl = null;'));
 check('占位提示只提示状态，不泄露工具 ID',
   !/正在生成工具调用参数[^']*(read_file|write_file|edit_file|run_command)/.test(uiSrc));
 
@@ -2047,25 +2046,38 @@ group('工具卡片与 diff 面板');
 check('工具卡片不再把原始参数塞进 hover 提示',
   !/if \(detail\) d\.title = detail/.test(uiSrc) &&
   !/addTool\([\s\S]{0,160}?JSON\.stringify/.test(uiSrc));
-check('只有改文件的工具卡片可点击（edit/write/delete）',
+check('文件改动与命令各自打开关联的检视面板',
   /const DIFF_TOOLS = \{ edit_file: 1, write_file: 1, delete_file: 1 \};/.test(uiSrc) &&
-  extractFunction(uiSrc, 'toolFilePath').includes('DIFF_TOOLS'));
+  extractFunction(uiSrc, 'toolFilePath').includes('DIFF_TOOLS') &&
+  extractFunction(uiSrc, 'addTool').includes('openCommand(tool.key)'));
 check('可点击卡片键盘可达（role / tabindex / Enter）',
   extractFunction(uiSrc, 'addTool').includes("setAttribute('role', 'button')") &&
   extractFunction(uiSrc, 'addTool').includes("setAttribute('tabindex', '0')") &&
   extractFunction(uiSrc, 'addTool').includes("ev.key === 'Enter'"));
-check('diff 行分类：文件头优先于增删行（否则 --- / +++ 会被染成增删）',
-  diffLineKind('--- a.txt') === 'file' && diffLineKind('+++ a.txt') === 'file' &&
-  diffLineKind('+added') === 'add' && diffLineKind('-removed') === 'del' &&
-  diffLineKind('@@ -1,3 +1,4 @@') === 'hunk' && diffLineKind(' context') === 'ctx');
-check('diff 面板逐行复用 .diff 的配色类',
-  extractFunction(uiSrc, 'renderDiffBody').includes('diffLineKind(') &&
-  /class="diff diff-body"/.test(uiSrc) &&
-  /\.diff \.add\s*\{/.test(css) && /\.diff \.del\s*\{/.test(css));
-check('diff 面板 Esc 只关面板、不误打断任务',
-  /if \(diffPanelOpen\) \{ e\.preventDefault\(\); closeDiffPanel\(\); return; \}/.test(uiSrc));
-check('历史回放的卡片按路径向 /api/diff 取 diff',
-  extractFunction(uiSrc, 'openToolDiff').includes("'/api/diff?session_id='"));
+const changes = diffRows('--- a.txt\n+++ a.txt\n@@ -8,3 +9,4 @@\n context\n----removed\n++++added\n added context\n');
+check('diff 文件头、增删与上下文分别渲染，双列行号按 hunk 起点推进',
+  changes.rows.map(r => r.kind).join(',') === 'file,file,hunk,context,del,add,context' &&
+  changes.rows[3].before === 8 && changes.rows[3].after === 9 &&
+  changes.rows[4].before === 9 && changes.rows[4].after === null &&
+  changes.rows[5].before === null && changes.rows[5].after === 10 &&
+  changes.rows[6].before === 10 && changes.rows[6].after === 11);
+check('工作台检视栏为整行上色并显示变更前后行号',
+  extractFunction(wbSrc, 'renderDiff').includes('wb-line-no') &&
+  /\.wb-diff \.add\s*\{/.test(wbCss) && /\.wb-diff \.del\s*\{/.test(wbCss));
+check('Esc 优先关闭检视栏，运行控制保持独立',
+  /if \(workbench\?\.closeInspector\(\)\) \{ e\.preventDefault\(\); return; \}/.test(uiSrc));
+check('历史卡片按会话和路径获取 diff，换任务时丢弃迟到结果',
+  extractFunction(wbSrc, 'openDiff').includes("'/api/diff?'") &&
+  extractFunction(wbSrc, 'openDiff').includes('owner !== state.view.id'));
+check('命令退出状态使用工具结果中的实际元数据',
+  commandResult({ success: true, data: { exit_code: 2, output: '失败' }, metadata: { duration_ms: 457 } }).exit === 2 &&
+  commandResult({ success: true, data: { exit_code: 0, output: '通过' }, metadata: { duration_ms: 9 } }).duration === 9 &&
+  commandResult({ success: false, error: '审批超时' }).note === '审批超时');
+check('变更列表合并同一工作区路径的检查点和工具记录，排除未成功的工具',
+  changeIndex([{ step: 1, sample: 'C:\\work\\pkg\\main.go' }], [
+    { path: './pkg/main.go', status: 'success', step: 2 },
+    { path: 'pkg/ignored.go', status: 'failed', step: 3 }
+  ], 'C:\\work').length === 1);
 check('回放的卡片只带路径、不带 diff 文本（diff 不随历史持久化）',
   !/addTool\([\s\S]{0,160}?JSON\.stringify/.test(uiSrc));
 check('改过的卡片可点开看 diff（role / tabindex / Enter）',
@@ -2077,7 +2089,7 @@ check('历史回放的卡片带 path（点开时向 /api/diff 取 diff）',
   // 也是原始 Input），归一化由服务端 CheckpointFor 的三级容错负责
   // （精确 → 绝对化 → 边界后缀，见 pkg/agent/checkpoints.go 的 pathMatchers）。
   // 前端自己拼绝对路径反而会与「同后缀不同文件」的情况打架。
-     /addTool\(toolLabel\(b\.name, b\.input\), \{\s*\n?\s*name: b\.name,\s*\n?\s*path: toolFilePath\(b\.name, b\.input\)\s*\n?\s*\}\)/.test(uiSrc) &&
+     extractFunction(uiSrc, 'replayHistory').includes('path: toolFilePath(b.name, b.input)') &&
      /function toolFilePath\(name, input\)/.test(uiSrc));
 check('未匹配到记录时不谎报「已被回退」',
   // 大多数未命中是路径写法不同（模型传相对路径 / 大小写差异），
@@ -2623,15 +2635,18 @@ check('不再有「只提交自己那个字段」的保存（正是它会被对�
 group('深浅色自适应（文字永远清楚）');
 check('按「图片平均亮度 × 亮度系数」判定，而不是只看滑条值',
   /BG_DARK_THRESHOLD\s*=\s*0\.4/.test(uiSrc) &&
-  /const effective = bgAvgLum \* \(bgBright \/ 100\)/.test(uiSrc) &&
-  /classList\.toggle\('bg-dark', effective < BG_DARK_THRESHOLD\)/.test(uiSrc));
+  extractFunction(uiSrc, 'syncBgTheme').includes('dark = bgAvgLum * (bgBright / 100) < BG_DARK_THRESHOLD') &&
+  extractFunction(uiSrc, 'syncBgTheme').includes("classList.toggle('bg-dark', dark)"));
 check('平均亮度按感知权重计算（0.2126/0.7152/0.0722）',
   /0\.2126 \* d\[i\] \+ 0\.7152 \* d\[i \+ 1\] \+ 0\.0722 \* d\[i \+ 2\]/.test(uiSrc));
 check('亮度按图片 URL 缓存，拖动滑条不重复解码',
   /if \(bgLumFor === url && bgAvgLum !== null\)/.test(uiSrc));
-check('没有背景图时清掉 bg-dark（不误伤默认浅色主题）',
-  /!bgLayer\.classList\.contains\('on'\) \|\| bgAvgLum === null[\s\S]{0,120}?classList\.remove\('bg-dark'\)/.test(uiSrc));
-check('量不出亮度时退回浅色主题（不让主题卡在半路）',
+check('跟随系统且没有背景图时用系统主题',
+  extractFunction(uiSrc, 'syncBgTheme').includes('dark = systemTheme.matches'));
+check('输入框默认随深浅主题变化，已选的黑白或透明外观保留',
+  extractFunction(uiSrc, 'syncBgTheme').includes("if (!localStorage.getItem('cf_composer_box')) applyComposerBox(dark ? 'black' : CBOX_DEFAULT)") &&
+  /data-cbox="clear"/.test(htmlSrc));
+check('量不出背景亮度时退回系统主题',
   /catch \(e\) \{[\s\S]{0,80}?bgAvgLum = null;/.test(uiSrc));
 check('亮度一变立即重判深浅色',
   /function applyBgFilters\(blur, bright\) \{[\s\S]{0,160}?syncBgTheme\(\)/.test(uiSrc));
@@ -3151,7 +3166,8 @@ check('输入栏支持会话级切模与常用固定模型',
   /\/api\/models\/pinned/.test(uiSrc) &&
   /pop-scope-bar/.test(uiSrc));
 check('审批卡片按 approval_id 去重并处理 hitl_resolved',
-  /data-approval-id=/.test(uiSrc) &&
+  extractFunction(uiSrc, 'approvalCard').includes('card.dataset.approvalId === id') &&
+  extractFunction(uiSrc, 'addApproval').includes('approvalCard(req.approval_id)') &&
   /case 'hitl_resolved':/.test(uiSrc));
 check('内置插件页支持 settings_schema 动态表单渲染',
   /Array\.isArray\(p\.settings_schema\)/.test(uiSrc) &&

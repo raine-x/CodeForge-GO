@@ -46,9 +46,11 @@ function harness() {
     sendBtn: { classList: { add() {}, remove() {}, toggle() {} }, setAttribute() {} },
     // 按钮三态不是本组关注点（由 render_md.test.js 锁），打桩即可。
     syncSendBtn() {},
-    sessionsCache: [], loadSessionList() {}, messagesEl: {}, subagentCards: new Map(),
+    sessionsCache: [], loadSessionList() {}, loadSessionList2() {}, messagesEl: {}, subagentCards: new Map(),
     syncComposerMode() {}, renderSessions() {}, scrollBottom() {},
-    removeThinking() {}, removeRetry() {}, removeResumeRing() {}, showResumeRing() {}, settleActiveTool() {}, foldReason() {}, closeText() {},
+    workbench: null, queueWorkbenchView() {}, taskStatuses: new Map(),
+    workbenchDesktop: { matches: false }, stopCurrentTask() { sent.push({ type: 'cancel', session_id: 's1' }); },
+    removeThinking() {}, removeRetry() {}, removeResumeRing() {}, showResumeRing() {}, finishToolRows() {}, foldReason() {}, closeText() {},
     resetSubagentCards() {}, syncRunBadges() {}, maybeShowPlanActions() {},
     // submitMessage 开头会问「现在是不是编辑态」——这里只测附件路径，
     // 编辑重发由 checkpoints 测试覆盖，本框架恒为非编辑态。
