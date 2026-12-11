@@ -627,6 +627,8 @@
         : 'hsl(' + (207 + 69 * ratio) + ' 72% 53%)';
       track.style.setProperty('--effort-ratio', ratio);
       track.style.setProperty('--effort-color', color);
+      // 思考强度越高，流光气泡跑得越快：最低档 3.6s 一圈，满档 1.2s 一圈。
+      track.style.setProperty('--effort-dur', (3.6 - ratio * 2.4).toFixed(2) + 's');
       track.classList.toggle('at-start', ratio === 0);
       // 满档特效跟**档位状态**走，而不是只在「刚刚拖到 Max」的那一下：
       // 否则刷新页面 / 重新打开菜单就没有特效了，看着像没生效。
@@ -2742,7 +2744,7 @@
       reasonEl = document.createElement('details');
       reasonEl.className = 'msg-reasoning';
       const summary = document.createElement('summary');
-      summary.textContent = '推理记录';
+      summary.textContent = '思考过程';
       const preview = document.createElement('span');
       preview.className = 'wb-reason-preview';
       summary.appendChild(preview);

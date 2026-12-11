@@ -1560,6 +1560,9 @@ check('steps 模式用服务端 label 显示（None/Minimal/…/Xhigh/Max），n
   !/if \(thinkingVal === 'none'\) return '关闭'/.test(uiSrc) &&
   // range（Anthropic）的 0 档仍是「关闭」
   /if \(!thinkingVal \|\| thinkingVal === 'none' \|\| thinkingVal === '0'\) return '关闭';/.test(uiSrc));
+check('流光速度随思考强度提高而变快（时长由 --effort-dur 驱动）',
+  /setProperty\('--effort-dur'/.test(uiSrc) &&
+  /wb-effort-flow var\(--effort-dur/.test(wbCss));
 check('思考档位名首字母大写（缺 label 时退回大写原值）',
   /function capitalizeFirst\(s\)/.test(uiSrc) &&
   /return thinkingVal \? capitalizeFirst\(thinkingVal\) : '';/.test(uiSrc) &&

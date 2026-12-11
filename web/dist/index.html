@@ -273,7 +273,8 @@
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="4.5" r="2.2"/><circle cx="5" cy="19" r="2.2"/><circle cx="19" cy="19" r="2.2"/><path d="M12 6.7v5.1M12 11.8 6.4 17.2M12 11.8l5.6 5.4"/></svg>
           <span>子智能体</span>
         </button>
-        <button class="nav-item nav-item-text" data-page="mcp">
+        <button class="nav-item" data-page="mcp">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.6v4.4M15 2.6v4.4"/><path d="M6.4 7h11.2v3.4a5.6 5.6 0 0 1-11.2 0V7Z"/><path d="M12 16v5.4"/></svg>
           <span>MCP 服务</span>
         </button>
         <div class="nav-group">数据</div>
@@ -398,20 +399,19 @@
         <section id="page-skills" class="settings-page">
           <h2>技能</h2>
           <div class="settings-card">
-            <div class="row">
-              <div class="row-main">
-                <div class="row-title">技能库</div>
-                <div class="row-desc">支持工作区（&lt;工作区&gt;/.codeforge/skills）、用户级全局（~/.codeforge/skills）与兼容目录（.claude/skills）分层加载；对话中 @技能名 或命中触发词自动生效</div>
-              </div>
-              <div class="skill-toolbar">
-                <button type="button" id="skill-new-btn" class="btn">新建技能</button>
-                <select id="skill-import-scope" class="sk-select" title="导入目标层级">
-                  <option value="workspace">导入到工作区</option>
-                  <option value="global">导入到全局</option>
-                </select>
-                <button type="button" id="skill-import-btn" class="btn">导入 .zip</button>
-                <input type="file" id="skill-import-file" accept=".zip" hidden>
-              </div>
+            <!-- 说明与操作分开排：说明长、操作多，并排会把工具条挤成竖排一列。 -->
+            <div class="skill-intro">
+              <div class="row-title">技能库</div>
+              <div class="row-desc">支持工作区（&lt;工作区&gt;/.codeforge/skills）、用户级全局（~/.codeforge/skills）与兼容目录（.claude/skills）分层加载；对话中 @技能名 或命中触发词自动生效</div>
+            </div>
+            <div class="skill-toolbar">
+              <button type="button" id="skill-new-btn" class="btn">新建技能</button>
+              <select id="skill-import-scope" class="sk-select" title="导入目标层级">
+                <option value="workspace">导入到工作区</option>
+                <option value="global">导入到全局</option>
+              </select>
+              <button type="button" id="skill-import-btn" class="btn">导入 .zip</button>
+              <input type="file" id="skill-import-file" accept=".zip" hidden>
             </div>
             <div id="skill-editor" class="skill-editor hidden"></div>
             <div id="skill-items"></div>

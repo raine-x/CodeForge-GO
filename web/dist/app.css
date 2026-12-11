@@ -3519,7 +3519,8 @@ body.bg-dark .fs-tip {
 }
 
 /* ── v2 技能管理卡片、层级徽标与操作栏 ──────────────────────────────── */
-.skill-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.skill-intro { min-width: 0; }
+.skill-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 .sk-select {
   border: 1px solid var(--border); background: var(--bg-elev-2); color: var(--text);
   border-radius: var(--r-sm); font-size: 12px; padding: 5px 8px; font-family: inherit;
