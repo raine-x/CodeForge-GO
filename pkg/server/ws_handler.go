@@ -286,6 +286,8 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		"config":               s.configView(),
 		"running_sessions":     s.agent.RunningSessionIDs(),
 		"pending_approval_ids": pendingIDs,
+		// 各会话最近一轮的耗时：刷新页面后前端是空的，没有它就显示不出「工作了 X 时间」。
+		"worked": s.work.lastAll(),
 	})
 	// 重连即刻补推所有未决 HITL 审批卡片（刷新页面不丢失审批）。
 	for _, pa := range pending {
@@ -443,13 +445,13 @@ func (c *wsClient) dispatch(msg wsMessage) {
 			return
 		}
 		c.send(map[string]any{"type": "session", "session_id": sess.ID, "title": sess.Title})
-		c.send(map[string]any{"type": "sessions", "items": c.srv.agent.History().List("", false)})
+		c.send(c.srv.sessionsFrame())
 		c.send(c.srv.contextUsage(sess.ID))
 		c.send(c.srv.todoEvent(sess.ID)) // 新会话无清单：前端清空任务列
 		c.send(c.srv.checkpointEvent(sess.ID))
 
 	case "list_sessions":
-		c.send(map[string]any{"type": "sessions", "items": c.srv.agent.History().List("", false)})
+		c.send(c.srv.sessionsFrame())
 
 	case "load_session":
 		// 切换会话：回放该会话全部历史消息（前端用渲染原语重建聊天列）。
@@ -719,7 +721,7 @@ func (c *wsClient) run(sessionID, thinking, trigger, label string, agentFn func(
 	idleFrame := map[string]any{"type": "idle", "session_id": sessionID, "event_seq": idleSeq, "worked_ms": workedMS}
 	c.srv.events.Record(sessionID, idleSeq, idleFrame)
 	c.broadcastFrame(idleFrame)
-	c.broadcastFrame(map[string]any{"type": "sessions", "items": c.srv.agent.History().List("", false)})
+	c.broadcastFrame(c.srv.sessionsFrame())
 	c.broadcastFrame(c.srv.contextUsage(sessionID))
 	c.broadcastFrame(c.srv.checkpointEvent(sessionID))
 

@@ -1170,7 +1170,8 @@ check('侧栏转圈按会话查集合（两个会话可以同时转）',
   /const on = runningSessions\.has\(li\.dataset\.id\);/.test(uiSrc));
 check('打断提示随「当前视图是否在跑」变化',
   // viewRunning() 比的是 sessionID，所以必须在 sessionID 换掉之后才刷新
-  /sessionID = ev\.session_id \|\| '';[\s\S]{0,200}?syncSendBtn\(\);/.test(uiSrc) &&
+  // （窗口放宽到 400：中间插了 restoreWorkTimer，顺序约束不变）
+  /sessionID = ev\.session_id \|\| '';[\s\S]{0,400}?syncSendBtn\(\);/.test(uiSrc) &&
   // 打断态只由「当前视图在跑」决定：别的会话在后台跑时不该把本会话的
   // 发送键变成停止方块（点下去会变成打断一个不存在的任务）。
   /const stop = viewRunning\(\) && !hasText;/.test(uiSrc) &&
@@ -1915,10 +1916,21 @@ check('前端只显示服务端的计时，不自己计时',
   /'工作了 ' \+ fmtWork\(workElapsed\)/.test(uiSrc) &&
   /startWorkTimer\(ev\.started_at\)/.test(uiSrc) &&
   /stopWorkTimer\(ev\.worked_ms\)/.test(uiSrc));
-check('命令出了结果就从时间线收走（过程留在检视栏）',
-  /function collapseToolRow\(row, tool\)/.test(uiSrc) && /collapseToolRow\(row, tool\);/.test(uiSrc));
+check('命令出了结果就折进「执行过程」折叠块（折，不是删）',
+  /function ensureExecFold\(row\)/.test(uiSrc) && /function foldCommandRow\(row\)/.test(uiSrc) &&
+  /if \(tool\.kind === 'terminal'\) foldCommandRow\(row\);/.test(uiSrc) &&
+  /\.wb-exec-fold/.test(wbCss) &&
+  // 是折叠，不是删除：命令行不能被 remove 掉。
+  !/collapseToolRow/.test(uiSrc));
 check('时间线不再挂「执行记录」汇总块',
   !/textContent = '执行记录'/.test(uiSrc) && !/条命令退出码为 0/.test(uiSrc));
+check('最近一轮耗时由服务端随会话列表下发（刷新后仍显示「工作了 X」）',
+  (function () {
+    const src = fs.readFileSync(path.join(__dirname, '../..', 'pkg/server/server.go'), 'utf8');
+    return /func \(s \*Server\) sessionsFrame\(\)/.test(src) && /"worked": s\.work\.lastAll\(\)/.test(src);
+  })() && /workLastBySession = ev\.worked/.test(uiSrc) &&
+  // ready 帧也要带：刷新页面时前端先收到的是 ready，不是 sessions。
+  /"worked": s\.work\.lastAll\(\)/.test(fs.readFileSync(path.join(__dirname, '../..', 'pkg/server/ws_handler.go'), 'utf8')));
 check('密钥来源切换居中',
   /#page-models \.key-row \.key-seg \{ justify-self: center; \}/.test(css));
 check('设置页各卡片之间留出间隔',

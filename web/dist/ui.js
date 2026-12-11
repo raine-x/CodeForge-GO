@@ -1241,6 +1241,7 @@
   let workStartedAt = 0;   // 本轮的内核计时起点（Unix 毫秒）
   let workElapsed = null;  // 已结束时的内核耗时（毫秒）；null = 还在跑
   let workTicker = null;
+  let workLastBySession = {};   // 会话 → 最近一轮耗时（毫秒），来自服务端的 sessions 帧
 
   function fmtWork(ms) {
     const s = Math.max(0, Math.round(ms / 1000));
@@ -1282,12 +1283,59 @@
     renderWorkTimer();
   }
 
+  // restoreWorkTimer 在会话 id 落定后把服务端记着的「最近一轮耗时」显示出来。
+  //
+  // 为什么需要它：会话列表帧（带 worked）可能比历史帧先到，那时 sessionID 还是空的，
+  // 查不到对应会话的耗时；等会话 id 落定后再取一次。
+  function restoreWorkTimer() {
+    if (workStartedAt) return;   // 正在跑：以实时计时为准
+    const last = workLastBySession[sessionID];
+    workElapsed = last ? Number(last) : null;
+    renderWorkTimer();
+  }
+
   function clearWorkTimer() {
     if (workTicker) { clearInterval(workTicker); workTicker = null; }
     workStartedAt = 0;
     workElapsed = null;
     const el = document.getElementById('wb-work');
     if (el) el.hidden = true;
+  }
+
+  // ---------- 执行过程折叠块 ----------
+  //
+  // 命令出了结果就收进这个可折叠的 details（默认折着）：
+  //   · 折而不是删 —— 命令原文与输出是这一轮的事实，删了再也看不到；
+  //   · 但它们不该占着时间线把正文回复顶下去 —— 折起来，正文从回复开始。
+  let execFold = null;   // { details, summary, body, count }
+
+  function ensureExecFold(row) {
+    if (execFold) return execFold;
+    const details = document.createElement('details');
+    details.className = 'wb-exec-fold';
+    const summary = document.createElement('summary');
+    summary.className = 'wb-exec-fold-summary';
+    summary.textContent = '执行过程';
+    const body = document.createElement('div');
+    body.className = 'wb-exec-fold-body';
+    details.appendChild(summary);
+    details.appendChild(body);
+    const parent = row.parentElement;
+    if (parent) parent.insertBefore(details, row);
+    execFold = { details: details, summary: summary, body: body, count: 0 };
+    return execFold;
+  }
+
+  // foldCommandRow 把出了结果的命令行（连同输出尾部）收进折叠块。
+  function foldCommandRow(row) {
+    if (!row) return;
+    const tail = row.nextElementSibling;
+    const hasTail = tail && tail.classList.contains('wb-command-tail');
+    const fold = ensureExecFold(row);
+    fold.body.appendChild(row);
+    if (hasTail) fold.body.appendChild(tail);
+    fold.count += 1;
+    fold.summary.textContent = '执行过程（' + fold.count + ' 条命令）';
   }
 
   // ---------- 任务清单面板（输入卡片上方，可折叠） ----------
@@ -1503,6 +1551,9 @@
   }
   function addUser(text) {
     lastReply = '';
+    // 新的一轮开始：上一轮的「执行过程」折叠块就此封口，
+    // 否则多轮的命令会全并进第一个块里（回放历史时尤其明显）。
+    execFold = null;
     const row = document.createElement('div');
     row.className = 'msg-user';
     const b = document.createElement('div');
@@ -1828,18 +1879,9 @@
     }
     if (exploreGroup) updateExploreSummary(exploreGroup);
     workbench?.setTool(tool);
-    // 出了结果就把这行**收走**：命令过程在检视栏里看（终端 / 变更），
-    // 时间线只留正文回复 —— 否则一串命令日志把回复挤到下面去。
-    collapseToolRow(row, tool);
-  }
-
-  // collapseToolRow 把已出结果的命令行从时间线里收走（数据仍留在检视栏）。
-  function collapseToolRow(row, tool) {
-    if (!row) return;
-    if (tool && tool.kind !== 'terminal') return;  // 探索分组另有折叠逻辑，不动
-    const tail = row.nextElementSibling;
-    if (tail && tail.classList.contains('wb-command-tail')) tail.remove();
-    row.remove();
+    // 命令出了结果就**折起来**（不是删掉）：命令原文与输出留在折叠块里，
+    // 展开还能看；折着不占地方，正文回复直接接在后面。
+    if (tool.kind === 'terminal') foldCommandRow(row);
   }
 
   function finishToolRows() {
@@ -3644,9 +3686,11 @@
   function replayHistory(ev) {
     composerEpoch++;
     sessionChanging = false;
+    execFold = null;   // 回放重建视图：重新起一个折叠块
     // 切会话保留 lastUserText（重新生成要用），其余引用一律作废
     clearViewState({ keepLastUser: true });
     sessionID = ev.session_id || '';
+    restoreWorkTimer();   // 会话 id 落定：把服务端记着的上一轮耗时显示出来
     // sessionID 换了才刷按钮：viewRunning()（当前视图是否在跑）刚变成真值，
     // 打断按钮的提示要据此标不标「（正在运行的会话）」。早先在 loadSession 里刷，
     // 那时 sessionID 还没换，提示恒为「不在当前视图」——切回正在跑的那个会话时
@@ -4148,6 +4192,9 @@
           syncSendBtn();
           syncRunBadges();
           renderSessions(ev.sessions || []);
+          // ready 帧带着各会话最近一轮的耗时：刷新页面后前端是空的，
+          // 没有它就显示不出「工作了 X 时间」。
+          if (ev.worked) workLastBySession = ev.worked;
           expireApprovals(new Set(ev.pending_approval_ids || []));
           workbench?.resetApprovals();
           if (!viewRunning()) clearRunVisuals();
@@ -4169,6 +4216,15 @@
           break;
         case 'sessions':
           renderSessions(ev.items || []);
+          // 会话列表帧带着「最近一轮耗时」：刷新页面后前端是空的，
+          // 没有这批数据就显示不出「工作了 X 时间」（计时本来就是内核算的）。
+          if (ev.worked) {
+            workLastBySession = ev.worked;
+            if (!workStartedAt) {
+              const last = workLastBySession[sessionID];
+              if (last) { workElapsed = Number(last); renderWorkTimer(); }
+            }
+          }
           break;
         case 'history':
           // 权威快照到达：编辑重发的乐观改动已被库里的样子取代，pendingEdit 落地。
@@ -4211,6 +4267,7 @@
             if (sessionID !== ev.session_id) composerEpoch++;
             sessionID = ev.session_id;
             sessionChanging = false;
+            restoreWorkTimer();
             queueWorkbenchView();
           }
           break;
@@ -4273,6 +4330,8 @@
           // showThinking…）。同项目两个会话并发时，B 的 busy 到达会把 A 正在流的
           // 内容清掉并盖上「正在思考」—— 两屏内容互相覆盖（2026-09 反馈）。
           if (!frameIsMine(ev)) break;
+          // 新的一轮：上一轮的「执行过程」折叠块另起一块。
+          execFold = null;
           // 工作计时开始：起点由服务端给（内核计时），前端只负责显示。
           startWorkTimer(ev.started_at);
           sending = false;
@@ -5111,6 +5170,7 @@
     opts = opts || {};
     messagesEl.innerHTML = '';
     msgCol = null;
+    execFold = null;   // 视图重建：旧的折叠块已随 innerHTML 销毁
     // 所有指向「已被 innerHTML='' 销毁的节点」的引用必须一起作废
     currentTextEl = null; textBuffer = '';
     reasonEl = null; reasonBuffer = ''; reasonPinned = false;

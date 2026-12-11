@@ -523,6 +523,12 @@ body.bg-dark {
   #messages .wb-tool-row.clickable::marker { content: ''; }
   #messages .wb-tool-row.clickable .wb-tool-label::after { content: ' ›'; color: var(--text-dim); }
   #messages .msg-explore, #messages .msg-reasoning { align-self: stretch; border-left: 0; }
+  /* 执行过程折叠块：出了结果的命令收在这里，默认折着，展开还能看命令原文与输出。 */
+  #messages .wb-exec-fold { margin: 0 0 4px; }
+  #messages .wb-exec-fold > summary { cursor: pointer; padding: 5px 7px; margin-left: -7px; border-radius: var(--r-sm); color: var(--text-dim); font-size: 12px; }
+  #messages .wb-exec-fold > summary:hover { color: var(--text); background: var(--bg-elev); }
+  #messages .wb-exec-fold-body { display: flex; flex-direction: column; gap: 2px; padding: 2px 0 0 10px; }
+  #messages .wb-exec-fold-body > .wb-tool-row { margin-left: 0; }
   #messages .msg-thinking { padding-top: 4px; padding-bottom: 4px; }
   #messages .msg-thinking::before { border-color: var(--accent); background: var(--accent-dim); }
   #messages :is(.msg-explore, .msg-reasoning) > summary { max-width: 100%; padding: 5px 7px; margin-left: -7px; border-radius: var(--r-sm); }

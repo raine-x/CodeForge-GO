@@ -15,7 +15,9 @@
 
 悬停项目名可查看工作区路径。设置中的模型管理使用供应商、模型、详情三栏，供应商栏提供新建和编辑入口。编辑供应商配置时沿用已有的启停状态。
 
-任务头有一枚工作计时：运行时显示「工作中 X」，本轮结束（完成或被打断）显示「工作了 X 时间」（秒 / 分秒 / 小时分）。计时由服务端算（`busy.started_at`、`idle.worked_ms`、`work_done.worked_ms`），浏览器只负责显示。命令执行行出了结果就收进检视栏，时间线从正文回复开始。
+任务头有一枚工作计时：运行时显示「工作中 X」，本轮结束（完成或被打断）显示「工作了 X 时间」（秒 / 分秒 / 小时分）。计时由服务端算（`busy.started_at`、`idle.worked_ms`、`work_done.worked_ms`），浏览器只负责显示；最近一轮的耗时随 `ready` / `sessions` 帧下发，刷新页面后仍能显示。
+
+命令执行行出了结果就折进「执行过程」折叠块（默认折着，展开可见命令原文与输出），时间线从正文回复开始；末尾不再挂「执行记录」汇总块（内容都在检视栏里）。
 
 模型菜单按服务端提供的档位显示思考强度滑条。可拖动后松手选档，拖动过程中指针移出滑条也会继续跟随；也可点击档位文字，或在滑条获得焦点后用方向键、`Home` 和 `End` 调整。数字预算模式继续使用 token 预算滑条。
 
@@ -184,9 +186,9 @@
 
 | `type` | 核心字段 | 触发时机与语义 |
 |---|---|---|
-| `ready` | `sessions`, `tools`, `config`, `running_sessions`, `pending_approval_ids` | WS 建连成功首帧（含当前未决审批 ID 集合供前端重连去重，随后自动补推所有未决 `hitl_request`） |
+| `ready` | `sessions`, `tools`, `config`, `running_sessions`, `pending_approval_ids`, `worked` | WS 建连成功首帧（含当前未决审批 ID 集合供前端重连去重，随后自动补推所有未决 `hitl_request`；`worked` 是各会话最近一轮的耗时，前端据此在刷新后仍显示「工作了 X 时间」） |
 | `session` | `session_id`, `title?` | 新建会话或运行轮次启动时确认会话 ID |
-| `sessions` | `items` | 会话列表更新（新建、本轮收尾或响应 `list_sessions`） |
+| `sessions` | `items`, `worked` | 会话列表更新（新建、本轮收尾或响应 `list_sessions`）；`worked` 是各会话最近一轮的耗时（毫秒） |
 | `busy` | `session_id`, `event_seq`, `started_at` | 指定会话进入运行态；`started_at` 是**内核侧**计时起点（Unix 毫秒），前端据此显示运行中的计时 |
 | `idle` | `session_id?`, `event_seq?`, `reason?`, `note?`, `worked_ms` | 指定会话退出运行态或取消复位；`worked_ms` 是本轮耗时（毫秒，由服务端算） |
 | `work_done` | `session_id`, `event_seq`, `started_at`, `worked_ms`, `interrupted` | 被打断 / 被新任务取代的那一轮收尾：只交耗时，不动运行态（`idle` 会清掉新任务的忙状态） |
