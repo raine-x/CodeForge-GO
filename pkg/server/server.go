@@ -49,6 +49,47 @@ type Undoer interface {
 }
 
 // Server 是 CodeForge 的 Web 服务。
+// workTimers 记录每一轮工作的起始时刻（按「会话 + 轮次序号」分别记）。
+//
+// 计时**在服务端**：浏览器只负责把服务端给的时刻显示出来。页面被节流、切到后台、
+// 断线重连都不会让计时走偏 —— 前端自己计时的做法在这些场景下必然偏。
+//
+// 按轮次而不是按会话记：同一会话的新一轮会覆盖旧一轮的起始时刻，若按会话记，
+// 旧一轮收尾时会把新一轮的起始记录一起删掉，新一轮的耗时就成了 0。
+type workTimers struct {
+	mu     sync.Mutex
+	starts map[string]time.Time
+}
+
+func newWorkTimers() *workTimers { return &workTimers{starts: map[string]time.Time{}} }
+
+// workKey 把「会话 + 轮次」合成一个键。
+func workKey(sid string, seq int) string { return fmt.Sprintf("%s#%d", sid, seq) }
+
+// begin 开始一轮计时，返回起始时刻（Unix 毫秒）。
+func (t *workTimers) begin(sid string, seq int) int64 {
+	now := time.Now()
+	t.mu.Lock()
+	t.starts[workKey(sid, seq)] = now
+	t.mu.Unlock()
+	return now.UnixMilli()
+}
+
+// end 结束这一轮的计时并返回耗时（毫秒）。没有开始记录时返回 0。
+func (t *workTimers) end(sid string, seq int) int64 {
+	now := time.Now()
+	t.mu.Lock()
+	start, ok := t.starts[workKey(sid, seq)]
+	if ok {
+		delete(t.starts, workKey(sid, seq))
+	}
+	t.mu.Unlock()
+	if !ok {
+		return 0
+	}
+	return now.Sub(start).Milliseconds()
+}
+
 type Server struct {
 	cfgMu    sync.RWMutex
 	cfg      *config.Config
@@ -72,6 +113,8 @@ type Server struct {
 	approvals *ApprovalBroker
 	// events 维护每会话单调递增 event_seq 的有界事件环形缓冲（断线重连补放）。
 	events *EventLog
+	// work 记录每一轮工作的起始时刻：耗时由服务端算，前端只显示。
+	work *workTimers
 	// detachedRuns 保存 WS 断连时仍有未决审批或其它活跃标签页的后台会话取消句柄。
 	detachedMu   sync.Mutex
 	detachedRuns map[string]context.CancelFunc
@@ -118,6 +161,7 @@ func New(cfg *config.Config, ag *agent.Agent, executor *tools.Executor, registry
 		providerStore: config.NewProviderStore(providerStorePath(cfg)),
 		approvals:     NewApprovalBroker(),
 		events:        NewEventLog(),
+		work:          newWorkTimers(),
 		detachedRuns:  make(map[string]context.CancelFunc),
 		plugins:       cfg.Plugins,
 		done:          make(chan struct{}),

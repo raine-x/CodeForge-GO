@@ -465,6 +465,9 @@ body.bg-dark {
   #wb-title { margin: 1px 0 0; font-size: 16px; font-weight: 680; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .wb-header-actions { display: flex; align-items: center; gap: 6px; flex: none; }
   .wb-task-state { display: inline-flex; align-items: center; min-height: 30px; border: 0; border-radius: var(--r-sm); padding: 0 8px; color: var(--text-dim); background: transparent; font: inherit; font-size: 12px; white-space: nowrap; }
+  /* 工作计时：数字由服务端算（busy.started_at / idle.worked_ms），这里只显示。 */
+  .wb-work-timer { display: inline-flex; align-items: center; min-height: 30px; padding: 0 9px; border: 1px solid var(--border); border-radius: 999px; color: var(--text-dim); background: var(--bg-elev); font: 12px/1.2 var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .wb-work-timer.running { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
   .wb-task-state[data-status="error"] { color: var(--danger); }
   .wb-task-state[data-status="cancelled"], .wb-approval-shortcut { color: var(--warn); }
   .wb-approval-shortcut { cursor: pointer; }

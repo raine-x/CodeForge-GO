@@ -1232,6 +1232,64 @@
     g._body.appendChild(card);
     updateExploreSummary(g);
   }
+  // ---------- 工作计时（内核级计时，前端只显示） ----------
+  //
+  // 计时由服务端算：busy 帧带 started_at（内核的计时起点），idle / work_done
+  // 帧带 worked_ms（内核算出的总耗时）。前端在运行中只是把「现在 − 起点」
+  // 显示出来，结束时的数字一律用服务端的 worked_ms —— 页面被节流、切到后台、
+  // 断线重连都不会让计时走偏（前端自己计时就必然走偏）。
+  let workStartedAt = 0;   // 本轮的内核计时起点（Unix 毫秒）
+  let workElapsed = null;  // 已结束时的内核耗时（毫秒）；null = 还在跑
+  let workTicker = null;
+
+  function fmtWork(ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    if (s < 60) return s + ' 秒';
+    const m = Math.floor(s / 60);
+    if (m < 60) return m + ' 分 ' + (s % 60) + ' 秒';
+    return Math.floor(m / 60) + ' 小时 ' + (m % 60) + ' 分';
+  }
+
+  function renderWorkTimer() {
+    const el = document.getElementById('wb-work');
+    if (!el) return;
+    if (workElapsed !== null) {
+      el.textContent = '工作了 ' + fmtWork(workElapsed);
+      el.hidden = false;
+      el.classList.remove('running');
+      return;
+    }
+    if (!workStartedAt) { el.hidden = true; return; }
+    el.textContent = '工作中 ' + fmtWork(Date.now() - workStartedAt);
+    el.hidden = false;
+    el.classList.add('running');
+  }
+
+  function startWorkTimer(startedAt) {
+    workStartedAt = startedAt || Date.now();
+    workElapsed = null;
+    if (workTicker) { clearInterval(workTicker); workTicker = null; }
+    workTicker = setInterval(renderWorkTimer, 1000);
+    renderWorkTimer();
+  }
+
+  function stopWorkTimer(workedMs) {
+    if (workTicker) { clearInterval(workTicker); workTicker = null; }
+    // 服务端给了就用服务端的；没给（老服务端）才退回本地差值兜底。
+    workElapsed = (typeof workedMs === 'number' && workedMs > 0)
+      ? workedMs
+      : (workStartedAt ? Date.now() - workStartedAt : 0);
+    renderWorkTimer();
+  }
+
+  function clearWorkTimer() {
+    if (workTicker) { clearInterval(workTicker); workTicker = null; }
+    workStartedAt = 0;
+    workElapsed = null;
+    const el = document.getElementById('wb-work');
+    if (el) el.hidden = true;
+  }
+
   // ---------- 任务清单面板（输入卡片上方，可折叠） ----------
   // todo 事件驱动：○待办 / ◐进行中 / ✓完成 / ✕取消；点标题折叠/展开。
   //
@@ -1770,6 +1828,18 @@
     }
     if (exploreGroup) updateExploreSummary(exploreGroup);
     workbench?.setTool(tool);
+    // 出了结果就把这行**收走**：命令过程在检视栏里看（终端 / 变更），
+    // 时间线只留正文回复 —— 否则一串命令日志把回复挤到下面去。
+    collapseToolRow(row, tool);
+  }
+
+  // collapseToolRow 把已出结果的命令行从时间线里收走（数据仍留在检视栏）。
+  function collapseToolRow(row, tool) {
+    if (!row) return;
+    if (tool && tool.kind !== 'terminal') return;  // 探索分组另有折叠逻辑，不动
+    const tail = row.nextElementSibling;
+    if (tail && tail.classList.contains('wb-command-tail')) tail.remove();
+    row.remove();
   }
 
   function finishToolRows() {
@@ -2199,41 +2269,15 @@
   function addActions(replyText) {
     const col = ensureCol();
     const goal = lastAddedUserRow();
-    const records = [];
     let resultBody = null;
     for (let item = goal ? goal.nextElementSibling : col.firstElementChild; item; item = item.nextElementSibling) {
       if (item.classList.contains('msg-actions')) return;
-      if (item._wbTool) records.push(item._wbTool);
       if (item.classList.contains('msg-assistant')) resultBody = item;
     }
     const lastStatus = taskStatuses.get(sessionID);
     if (resultBody && lastStatus !== 'error' && lastStatus !== 'cancelled') resultBody.classList.add('wb-result-body');
-    const files = new Set(records.filter(t => t.path && t.status === 'success').map(t => t.path));
-    const commands = records.filter(t => t.kind === 'terminal' && t.exit != null);
-    if (files.size || commands.length) {
-      const summary = document.createElement('div');
-      summary.className = 'wb-turn-summary';
-      const heading = document.createElement('strong');
-      heading.textContent = '执行记录';
-      summary.appendChild(heading);
-      if (files.size) {
-        const changes = document.createElement('button');
-        changes.type = 'button';
-        changes.className = 'wb-button';
-        changes.textContent = files.size + ' 个文件有写入操作';
-        changes.addEventListener('click', function () { workbench?.showInspector('changes'); });
-        summary.appendChild(changes);
-      }
-      if (commands.length) {
-        const terminal = document.createElement('button');
-        terminal.type = 'button';
-        terminal.className = 'wb-button';
-        terminal.textContent = commands.filter(t => t.exit === 0).length + ' / ' + commands.length + ' 条命令退出码为 0';
-        terminal.addEventListener('click', function () { workbench?.showInspector('terminal'); });
-        summary.appendChild(terminal);
-      }
-      col.appendChild(summary);
-    }
+    // 「执行记录」汇总块去掉：文件改动与命令输出在检视栏里都有，
+    // 时间线再挂一份只是把正文回复往下挤。
     const bar = document.createElement('div');
     bar.className = 'msg-actions';
 
@@ -3576,6 +3620,7 @@
     if (!wsReady) return;
     composerEpoch++;
     sessionChanging = true;
+    clearWorkTimer();   // 换会话：计时属于上一轮，别跟着串过去
     // 记账：这一帧 history 是**我请求的**，必须放行（case 'history' 的守卫靠它）。
     awaitingHistoryFor = id;
     // 按钮不在这里刷：syncSendBtn 的形态要看 viewRunning()，而它比的是 sessionID ——
@@ -4228,6 +4273,8 @@
           // showThinking…）。同项目两个会话并发时，B 的 busy 到达会把 A 正在流的
           // 内容清掉并盖上「正在思考」—— 两屏内容互相覆盖（2026-09 反馈）。
           if (!frameIsMine(ev)) break;
+          // 工作计时开始：起点由服务端给（内核计时），前端只负责显示。
+          startWorkTimer(ev.started_at);
           sending = false;
           const bs = streamOf(ev.session_id); bs.reason = ''; bs.text = '';
           lastReply = '';
@@ -4450,6 +4497,13 @@
           addInfo(ev.text || '当前工作区与该会话不一致，继续发消息会读到当前项目的文件');
           break;
         }
+        case 'work_done':
+          // 被打断 / 被新任务取代的那一轮：服务端把这一轮的耗时算好发过来。
+          // 只认**当前这一轮**的计时起点，否则旧任务的结果会盖掉新任务的计时。
+          if (frameIsMine(ev) && ev.started_at && ev.started_at === workStartedAt) {
+            stopWorkTimer(ev.worked_ms);
+          }
+          break;
         case 'idle': {
           // ⚠️ 顺序要紧：运行态**无条件**摘除，DOM 收尾才受归属判定管。
           //
@@ -4471,6 +4525,8 @@
           clearRunVisuals();
           foldReason();
           closeText();
+          // 本轮结束：耗时用服务端算好的 worked_ms（前端不自己计时）。
+          stopWorkTimer(ev.worked_ms);
           if (lastReply) addActions(lastReply);
           hasModelReplied = false;
           syncSendBtn();

@@ -15,6 +15,8 @@
 
 悬停项目名可查看工作区路径。设置中的模型管理使用供应商、模型、详情三栏，供应商栏提供新建和编辑入口。编辑供应商配置时沿用已有的启停状态。
 
+任务头有一枚工作计时：运行时显示「工作中 X」，本轮结束（完成或被打断）显示「工作了 X 时间」（秒 / 分秒 / 小时分）。计时由服务端算（`busy.started_at`、`idle.worked_ms`、`work_done.worked_ms`），浏览器只负责显示。命令执行行出了结果就收进检视栏，时间线从正文回复开始。
+
 模型菜单按服务端提供的档位显示思考强度滑条。可拖动后松手选档，拖动过程中指针移出滑条也会继续跟随；也可点击档位文字，或在滑条获得焦点后用方向键、`Home` 和 `End` 调整。数字预算模式继续使用 token 预算滑条。
 
 ## 1. 鉴权与通用约定
@@ -185,8 +187,9 @@
 | `ready` | `sessions`, `tools`, `config`, `running_sessions`, `pending_approval_ids` | WS 建连成功首帧（含当前未决审批 ID 集合供前端重连去重，随后自动补推所有未决 `hitl_request`） |
 | `session` | `session_id`, `title?` | 新建会话或运行轮次启动时确认会话 ID |
 | `sessions` | `items` | 会话列表更新（新建、本轮收尾或响应 `list_sessions`） |
-| `busy` | `session_id`, `event_seq` | 指定会话进入运行态 |
-| `idle` | `session_id?`, `event_seq?`, `reason?`, `note?` | 指定会话退出运行态或取消复位 |
+| `busy` | `session_id`, `event_seq`, `started_at` | 指定会话进入运行态；`started_at` 是**内核侧**计时起点（Unix 毫秒），前端据此显示运行中的计时 |
+| `idle` | `session_id?`, `event_seq?`, `reason?`, `note?`, `worked_ms` | 指定会话退出运行态或取消复位；`worked_ms` 是本轮耗时（毫秒，由服务端算） |
+| `work_done` | `session_id`, `event_seq`, `started_at`, `worked_ms`, `interrupted` | 被打断 / 被新任务取代的那一轮收尾：只交耗时，不动运行态（`idle` 会清掉新任务的忙状态） |
 | `history` | `session_id`, `title?`, `messages` | 切换会话或历史被截断后下发完整消息快照 |
 | `context` | `session_id`, `used`, `raw`, `budget`, `messages`, `percent`, `compressed`, `over_budget`, `summarized`, `window`, `reserve`, `model`, `model_id`, `session_model_id`, `default_model_id`, `total_tokens`, `cache_hit`, `cache_miss` | 会话生效模型上下文占用与累计用量快照 |
 | `todo` | `session_id`, `todos` | 任务清单实时刷新 |

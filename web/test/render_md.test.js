@@ -1904,6 +1904,21 @@ check('令牌失效自愈：401 时重试一次（服务端已在 401 响应里�
 check('重命名失败会提示原因，不静默回退成旧名字',
   /重命名失败/.test(uiSrc) && /重命名项目失败/.test(uiSrc) &&
   /api\('\/api\/sessions', \{ method: 'PATCH'/.test(uiSrc));
+check('工作计时在服务端算：busy 带 started_at，idle / work_done 带 worked_ms',
+  (function () {
+    const src = fs.readFileSync(path.join(__dirname, '../..', 'pkg/server/ws_handler.go'), 'utf8');
+    return /"started_at": startedAt/.test(src) && /"worked_ms": workedMS/.test(src) &&
+      /"type": "work_done"/.test(src);
+  })());
+check('前端只显示服务端的计时，不自己计时',
+  /function fmtWork\(ms\)/.test(uiSrc) &&
+  /'工作了 ' \+ fmtWork\(workElapsed\)/.test(uiSrc) &&
+  /startWorkTimer\(ev\.started_at\)/.test(uiSrc) &&
+  /stopWorkTimer\(ev\.worked_ms\)/.test(uiSrc));
+check('命令出了结果就从时间线收走（过程留在检视栏）',
+  /function collapseToolRow\(row, tool\)/.test(uiSrc) && /collapseToolRow\(row, tool\);/.test(uiSrc));
+check('时间线不再挂「执行记录」汇总块',
+  !/textContent = '执行记录'/.test(uiSrc) && !/条命令退出码为 0/.test(uiSrc));
 check('密钥来源切换居中',
   /#page-models \.key-row \.key-seg \{ justify-self: center; \}/.test(css));
 check('设置页各卡片之间留出间隔',

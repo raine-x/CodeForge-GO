@@ -74,6 +74,10 @@ function harness() {
     expireApprovals() {},
     // idle/error 分支会调它收尾本轮可视元素（工具卡 / 思考提示 / 重试圆环…）。纯视图层。
     clearRunVisuals() {},
+    // 工作计时（任务头那枚「工作中 / 工作了 X」）：纯视图层，计时由服务端算。
+    // ⚠️ 缺它会让 h.event('busy') 直接抛 ReferenceError —— WS 的 onmessage 没有
+    // try/catch，一抛就整个测试炸在那里，看不出跟「发送时机」有关。
+    startWorkTimer() {}, stopWorkTimer() {}, clearWorkTimer() {},
     // pendingEdit：编辑重发已发出、尚未收到服务端权威快照的标志。idle/error 分支会读写它。
     pendingEdit: false,
     setTimeout() {},

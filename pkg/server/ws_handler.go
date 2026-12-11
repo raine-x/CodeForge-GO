@@ -688,12 +688,26 @@ func (c *wsClient) run(sessionID, thinking, trigger, label string, agentFn func(
 
 	c.broadcastFrame(map[string]any{"type": "session", "session_id": sessionID})
 	busySeq := c.srv.events.NextSeq(sessionID)
-	busyFrame := map[string]any{"type": "busy", "session_id": sessionID, "event_seq": busySeq}
+	// started_at 是**内核侧**的计时起点：前端据此显示运行中的计时，
+	// 结束时的总耗时由下面的 worked_ms 给出（同样是服务端算的）。
+	startedAt := c.srv.work.begin(sessionID, mySeq)
+	busyFrame := map[string]any{"type": "busy", "session_id": sessionID, "event_seq": busySeq, "started_at": startedAt}
 	c.srv.events.Record(sessionID, busySeq, busyFrame)
 	c.broadcastFrame(busyFrame)
 
 	runErr := agentFn(ctx, emit)
 	if !owns() {
+		// 本轮被取代或被打断：计时到此为止，把耗时交回去 ——
+		// 否则「打断了就停表」这件事谁都不知道。
+		// 单独发一帧 work_done（**不带 idle**）：idle 会清掉**新一轮**的运行态，
+		// 那一轮已经 busy 过了，清掉就等于把新任务显示成「已完成」。
+		if worked := c.srv.work.end(sessionID, mySeq); worked > 0 {
+			seq := c.srv.events.NextSeq(sessionID)
+			frame := map[string]any{"type": "work_done", "session_id": sessionID, "event_seq": seq,
+				"started_at": startedAt, "worked_ms": worked, "interrupted": true}
+			c.srv.events.Record(sessionID, seq, frame)
+			c.broadcastFrame(frame)
+		}
 		logx.Debugf("会话=%s 本轮已被更新的轮次取代，跳过收尾事件", sessionID)
 		return
 	}
@@ -701,7 +715,8 @@ func (c *wsClient) run(sessionID, thinking, trigger, label string, agentFn func(
 		c.sendRunErr(sessionID, "生成回复", runErr)
 	}
 	idleSeq := c.srv.events.NextSeq(sessionID)
-	idleFrame := map[string]any{"type": "idle", "session_id": sessionID, "event_seq": idleSeq}
+	workedMS := c.srv.work.end(sessionID, mySeq)
+	idleFrame := map[string]any{"type": "idle", "session_id": sessionID, "event_seq": idleSeq, "worked_ms": workedMS}
 	c.srv.events.Record(sessionID, idleSeq, idleFrame)
 	c.broadcastFrame(idleFrame)
 	c.broadcastFrame(map[string]any{"type": "sessions", "items": c.srv.agent.History().List("", false)})
