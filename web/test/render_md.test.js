@@ -1668,36 +1668,6 @@ group('工具调用轮数（max_steps）');
     uiSrc.includes('refreshMaxStepsForm') && /\{ max_steps: v \}/.test(uiSrc));
 }
 
-group('外观设置：液态玻璃开关');
-{
-  const html = fs.readFileSync(path.join(DIST, 'index.html'), 'utf8');
-  const appearance = html.slice(html.indexOf('id="page-appearance"'), html.indexOf('id="page-models"'));
-  check('外观页有「新外观」开关行',
-    appearance.includes('新外观') && /id="opt-liquid-glass"/.test(appearance));
-  check('开关复用系统通知同款 switch 结构',
-    /<label class="switch">\s*<input type="checkbox" id="opt-liquid-glass">/.test(appearance) &&
-    appearance.includes('switch-track') && appearance.includes('switch-knob'));
-  // 玻璃效果契约：body 类开关 + 四个切换组件 + 技能参数移植
-  check('CSS 以 body.liquid-glass 为开关，默认关闭时不生效',
-    css.includes('body.liquid-glass .settings-nav') && !/\:root[^{]*liquid/.test(css));
-  check('玻璃效果覆盖四个切换组件（左导航/皮肤分段/模型tab/MCP tab）',
-    css.includes('body.liquid-glass .settings-nav .nav-item.active') &&
-    css.includes('body.liquid-glass .skin-seg button.active') &&
-    css.includes('body.liquid-glass .models-tab.active') &&
-    css.includes('body.liquid-glass .mcp-tab.active'));
-  check('透镜参数来自 liquid-glass-button 技能（磨砂 blur18 / 白渐变 / 辉光）',
-    css.includes('backdrop-filter: blur(18px)') &&
-    css.includes('linear-gradient(135deg, rgba(255,255,255,.82)') &&
-    css.includes('rgba(67,115,245,.20)'));
-  // JS 接线：localStorage 记忆 + 动态切换 + 默认关闭
-  check('开关接线：toggle body 类并写 localStorage（cf_liquid_glass）',
-    uiSrc.includes("classList.toggle('liquid-glass', !!on)") &&
-    uiSrc.includes("localStorage.getItem('cf_liquid_glass') === '1'") &&
-    uiSrc.includes("localStorage.setItem('cf_liquid_glass', el.checked ? '1' : '0')"));
-  check('默认关闭：非 "1" 一律按关闭处理',
-    uiSrc.includes('applyLiquidGlass(localStorage.getItem(\'cf_liquid_glass\') === \'1\'); // 默认关闭'));
-}
-
 group('移动端触摸高亮');
 check('禁用 WebView 默认点击遮罩，不改动全局焦点轮廓',
   /\*\s*\{[^}]*-webkit-tap-highlight-color:\s*transparent\s*;/.test(css) &&

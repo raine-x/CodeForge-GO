@@ -125,20 +125,16 @@
   // 供发送消息等外部时机实时校验权限状态
   window.CodeForgePerm = { refresh: refreshPerm };
 
-  // ---------- 皮肤（最高思考强度特效）----------
-  let skin = localStorage.getItem('cf_skin') === 'forge' ? 'forge' : 'meteor';
-
-  // 强度颜色：随皮肤取不同色相带（meteor 蓝→粉紫；forge 金→橙红，升温感）
+  // ---------- 思考强度配色 ----------
+  // 强度色带：低档蓝、高档粉紫（随强度升温）。
   function intensityColor(ratio) {
-    const hue = skin === 'forge' ? 45 - ratio * 33 : 207 + ratio * (330 - 207);
+    const hue = 207 + ratio * (330 - 207);
     return 'hsl(' + hue.toFixed(0) + ' 85% 60%)';
   }
   // 填充渐变：左端深、右端（滑块处）亮，像视频里发热的一端
   function fillGradient(ratio) {
     const c = intensityColor(ratio);
-    return skin === 'forge'
-      ? 'linear-gradient(90deg, hsl(12 78% 46%), ' + c + ')'
-      : 'linear-gradient(90deg, hsl(207 88% 58%), ' + c + ')';
+    return 'linear-gradient(90deg, hsl(207 88% 58%), ' + c + ')';
   }
 
   // ---------- 模型选择 ----------
@@ -622,9 +618,7 @@
 
     function paint(index, ratio) {
       activeIndex = index;
-      const color = skin === 'forge'
-        ? intensityColor(ratio)
-        : 'hsl(' + (207 + 69 * ratio) + ' 72% 53%)';
+      const color = intensityColor(ratio);
       track.style.setProperty('--effort-ratio', ratio);
       track.style.setProperty('--effort-color', color);
       // 思考强度越高，流光气泡跑得越快：最低档 3.6s 一圈，满档 1.2s 一圈。
@@ -786,7 +780,7 @@
     }
     levelList.innerHTML =
       '<div class="level-slider-wrap">' +
-      '<div class="fancy-slider' + (skin === 'forge' ? ' skin-forge' : '') + '" id="level-slider">' +
+      '<div class="fancy-slider" id="level-slider">' +
       '<div class="fs-track"><div class="fs-fill">' + dust + '</div>' + dots + '</div>' +
       '<div class="fs-thumb"><span class="fs-tip"></span></div>' +
       '</div></div>';
@@ -6021,11 +6015,6 @@
   const settingsOverlay = $('#settings-overlay');
   const openSettingsBtn = $('#open-settings');
 
-  function refreshSkinSeg() {
-    document.querySelectorAll('#skin-seg button').forEach(function (b) {
-      b.classList.toggle('active', b.dataset.skin === skin);
-    });
-  }
   // 「任务完成通知」开关：读服务端当前偏好并回填；切换时写回并落盘 config/local.yaml。
   function refreshNotifySwitch() {
     var el = document.getElementById('settings-notify');
@@ -6228,7 +6217,6 @@
     });
   })();
   openSettingsBtn.addEventListener('click', function () {
-    refreshSkinSeg();
     // 常规页信息回填
     fetch('/api/workspace').then(function (r) { return r.json(); }).then(function (d) {
       var el = document.getElementById('settings-workdir');
@@ -6309,34 +6297,6 @@
       });
     });
   });
-  // 皮肤分段选择：点击即时生效
-  document.querySelectorAll('#skin-seg button').forEach(function (b) {
-    b.addEventListener('click', function () {
-      if (b.dataset.skin === skin) return;
-      skin = b.dataset.skin;
-      localStorage.setItem('cf_skin', skin);
-      refreshSkinSeg();
-      buildSlider();      // 用新皮肤重建滑条
-      renderModelPop();
-    });
-  });
-
-  // ---------- 液态玻璃（设置→外观开关；localStorage 记忆，默认关闭） ----------
-  function applyLiquidGlass(on) {
-    document.body.classList.toggle('liquid-glass', !!on);
-    const el = document.getElementById('opt-liquid-glass');
-    if (el) el.checked = !!on;
-  }
-  (function initLiquidGlass() {
-    const el = document.getElementById('opt-liquid-glass');
-    if (!el) return;
-    applyLiquidGlass(localStorage.getItem('cf_liquid_glass') === '1'); // 默认关闭
-    el.addEventListener('change', function () {
-      localStorage.setItem('cf_liquid_glass', el.checked ? '1' : '0');
-      applyLiquidGlass(el.checked);
-    });
-  })();
-
   // ---------- 输入框外观：黑 / 白 / 透明（显式选择保存在 localStorage） ----------
   //
   // 只切 class，不碰 inline style：外观是 CSS 里按 .cbox-* 重映射主题变量实现的

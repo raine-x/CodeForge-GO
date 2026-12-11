@@ -661,119 +661,6 @@ body { background: transparent; }
 .switch input:focus-visible + .switch-track { outline: 2px solid var(--accent); outline-offset: 2px; }
 .switch input:disabled + .switch-track { opacity: .5; }
 
-/* ---------- 液态玻璃（设置→外观开关；开启时 body.liquid-glass 生效）---------- */
-/* 参数移植自 liquid-glass-button 技能：磨砂底座（blur 18 / 白 0.55→0.22 渐变 /
-   白 0.60 边框 / 黑 0.10 阴影）+ 玻璃透镜（白 0.82→0.22 渐变 / 白 0.70 边框
-   1.4px / primary 0.20 辉光 / 顶部镜面反光条），过渡 180ms。默认关闭时不加载。 */
-body.liquid-glass .settings-nav {
-  background: linear-gradient(180deg, rgba(255,255,255,.55), rgba(255,255,255,.22));
-  border-right-color: rgba(255,255,255,.60);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-  box-shadow: 8px 0 20px rgba(0,0,0,.10);
-}
-/* 每个导航项 = preview.html 的玻璃气泡原配方整体转 90°：
-   顶部受光 → 左缘受光，光斑位置按顺时针 90° 重新映射，conic 环 from 180deg */
-body.liquid-glass .settings-nav .nav-item:not(.nav-back) {
-  position: relative;
-  overflow: hidden;
-  background:
-    radial-gradient(120% 120% at 45% 50%, rgba(30,40,70,.05), rgba(30,40,70,0) 60%),
-    linear-gradient(90deg, rgba(255,255,255,.55), rgba(255,255,255,.28));
-  border: 1px solid rgba(255,255,255,.60);
-  backdrop-filter: blur(12px) saturate(1.8) brightness(1.08);
-  -webkit-backdrop-filter: blur(12px) saturate(1.8) brightness(1.08);
-  box-shadow: 2px 0 10px rgba(20,35,80,.10), 0 0 6px rgba(255,255,255,.45), inset 1px 1px 1px rgba(255,255,255,.80);
-  transition: background .18s ease, box-shadow .18s ease;
-}
-/* ::before = 四个边缘光斑（在文字下层，screen 只提亮） */
-body.liquid-glass .settings-nav .nav-item:not(.nav-back)::before {
-  content: '';
-  position: absolute; inset: 0;
-  background:
-    radial-gradient(30% 55% at 0% 76%, rgba(255,255,255,1), rgba(255,255,255,0) 65%),
-    radial-gradient(18% 30% at 3% 14%, rgba(255,255,255,.8), rgba(255,255,255,0) 68%),
-    radial-gradient(16% 25% at 100% 22%, rgba(255,255,255,.7), rgba(255,255,255,0) 68%),
-    radial-gradient(18% 34% at 68% 100%, rgba(255,255,255,.55), rgba(255,255,255,0) 65%);
-  mix-blend-mode: screen;
-  pointer-events: none;
-}
-/* ::after = conic 反光环（mask 挖空只剩 3px 边缘环，不遮文字） */
-body.liquid-glass .settings-nav .nav-item:not(.nav-back)::after {
-  content: '';
-  position: absolute; inset: 0;
-  border-radius: var(--r-md);
-  padding: 3px;
-  background: conic-gradient(from 180deg,
-    #fff, rgba(255,255,255,.18) 55deg, rgba(255,255,255,.45) 64deg,
-    rgba(255,255,255,.1) 100deg, rgba(255,255,255,.6) 126deg,
-    rgba(255,255,255,.68) 136deg, rgba(255,255,255,.14) 168deg,
-    rgba(255,255,255,.75) 196deg, rgba(255,255,255,.22) 236deg,
-    rgba(255,255,255,.08) 264deg, rgba(255,255,255,.95) 290deg,
-    rgba(255,255,255,.35) 318deg, #fff);
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-          mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-          mask-composite: exclude;
-  pointer-events: none;
-}
-body.liquid-glass .settings-nav .nav-item { transition: background .18s ease, box-shadow .18s ease; }
-body.liquid-glass .settings-nav .nav-item.active {
-  background:
-    radial-gradient(120% 120% at 45% 50%, rgba(30,40,70,.05), rgba(30,40,70,0) 60%),
-    linear-gradient(90deg, rgba(255,255,255,.85), rgba(255,255,255,.35));
-  border-color: rgba(255,255,255,.70);
-  box-shadow: 0 0 18px rgba(67,115,245,.20), inset 1px 1px 1px rgba(255,255,255,.90);
-}
-body.liquid-glass .skin-seg,
-body.liquid-glass .models-tabs {
-  background: linear-gradient(180deg, rgba(255,255,255,.55), rgba(255,255,255,.22));
-  border: 1px solid rgba(255,255,255,.60);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-  box-shadow: 0 8px 20px rgba(0,0,0,.10);
-}
-body.liquid-glass .skin-seg button,
-body.liquid-glass .models-tab {
-  transition: background .18s ease, color .18s ease, box-shadow .18s ease, transform .14s ease;
-}
-body.liquid-glass .skin-seg button.active,
-body.liquid-glass .models-tab.active {
-  background: linear-gradient(135deg, rgba(255,255,255,.82), rgba(255,255,255,.22));
-  border: 1.4px solid rgba(255,255,255,.70);
-  box-shadow: 0 0 18px rgba(67,115,245,.20), inset 0 1px 0 rgba(255,255,255,.85);
-  position: relative;
-}
-body.liquid-glass .skin-seg button.active::before,
-body.liquid-glass .models-tab.active::before {
-  content: '';
-  position: absolute; top: 2px; left: 8px; right: 8px; height: 8px;
-  border-radius: 20px;
-  background: linear-gradient(180deg, rgba(255,255,255,.85), rgba(255,255,255,0));
-  pointer-events: none;
-}
-body.liquid-glass .mcp-tab {
-  background: linear-gradient(180deg, rgba(255,255,255,.55), rgba(255,255,255,.22));
-  border-color: rgba(255,255,255,.60);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-  box-shadow: 0 8px 20px rgba(0,0,0,.10);
-  transition: background .18s ease, color .18s ease, box-shadow .18s ease;
-}
-body.liquid-glass .mcp-tab.active {
-  background: linear-gradient(135deg, rgba(255,255,255,.82), rgba(255,255,255,.22));
-  border: 1.4px solid rgba(255,255,255,.70);
-  box-shadow: 0 0 18px rgba(67,115,245,.20), inset 0 1px 0 rgba(255,255,255,.85);
-  color: var(--text);
-  position: relative;
-}
-body.liquid-glass .mcp-tab.active::before {
-  content: '';
-  position: absolute; top: 2px; left: 12px; right: 12px; height: 8px;
-  border-radius: 20px;
-  background: linear-gradient(180deg, rgba(255,255,255,.85), rgba(255,255,255,0));
-  pointer-events: none;
-}
 /* ---------- 自定义背景图（设置 → 外观）：最底层 fixed 层，绝不遮挡内容 ---------- */
 #bg-layer {
   position: fixed; inset: 0;
@@ -2609,16 +2496,11 @@ body.has-bg #messages {
   height: 30px;
   cursor: pointer;
   touch-action: none;
-  /* 皮肤变量：meteor 冷色星流 / forge 暖色炉火（渐变与光晕色由 JS 随强度设定） */
+  /* 星流粒子与光晕色（渐变与光晕色由 JS 随强度设定） */
   --p-dot: #d5e6ff;
   --p-streak: rgba(255, 255, 255, .95);
   --glow: #7aa7ff;
   --fxo: 1;
-}
-.fancy-slider.skin-forge {
-  --p-dot: #ffdda6;
-  --p-streak: rgba(255, 236, 200, .95);
-  --glow: #ff9d3c;
 }
 /* 暗色胶囊轨道（内凹，衬托发光填充） */
 .fs-track {
