@@ -328,7 +328,6 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/plugins", s.requireAuth(s.handlePlugins))
 	mux.HandleFunc("/api/builtin-plugins", s.requireAuth(s.handleBuiltinPlugins))
 	mux.HandleFunc("/api/subagents", s.requireAuth(s.handleSubagentPrefs))
-	mux.HandleFunc("/api/undo", s.requireAuth(s.handleUndo))
 	mux.HandleFunc("/api/diff", s.requireAuth(s.handleDiff))
 	mux.HandleFunc("/api/context/compress", s.requireAuth(s.handleContextCompress))
 	mux.HandleFunc("/api/workspace", s.requireAuth(s.handleWorkspace))

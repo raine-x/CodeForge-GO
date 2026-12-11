@@ -404,6 +404,7 @@
                 <div class="row-desc">支持工作区（&lt;工作区&gt;/.codeforge/skills）、用户级全局（~/.codeforge/skills）与兼容目录（.claude/skills）分层加载；对话中 @技能名 或命中触发词自动生效</div>
               </div>
               <div class="skill-toolbar">
+                <button type="button" id="skill-new-btn" class="btn">新建技能</button>
                 <select id="skill-import-scope" class="sk-select" title="导入目标层级">
                   <option value="workspace">导入到工作区</option>
                   <option value="global">导入到全局</option>
@@ -412,6 +413,7 @@
                 <input type="file" id="skill-import-file" accept=".zip" hidden>
               </div>
             </div>
+            <div id="skill-editor" class="skill-editor hidden"></div>
             <div id="skill-items"></div>
           </div>
         </section>

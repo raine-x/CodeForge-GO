@@ -49,7 +49,7 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 - `pkg/tools/` — 工具接口、注册表、统一执行器（`Executor` / `ExecutionRecord` / `ToolHook`）、角色工厂（`Role`）与大结果外置（`ToolOutStore`）。
 - `pkg/tools/builtin/` — 内置工具实现与会话级文件守卫（`FS`：围栏、指纹 CAS、撤销栈）。
 - `pkg/tools/plugins/` — 外部插件驱动（MCP stdio、MCP Streamable HTTP、HTTP Webhook、wazero WASM）。
-- `web/dist/` — 无构建前端源码（`index.html`、`app.css`、`ui.js`、`drag.js`），经 `web/embed.go` 内嵌；`web/test/` 存放零依赖 Node 回归测试。
+- `web/dist/` — 无构建前端源码（`index.html`、`app.css`、`ui.js`、`drag.js`、`workbench.js`、`workbench.css`），经 `web/embed.go` 内嵌；`web/test/` 存放零依赖 Node 回归测试。
 - `API.md` — 对外暴露功能的权威接口清单。
 - `docs/` — 发布流程与架构分析结论。
 
@@ -77,7 +77,7 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 
 ### 现有对外暴露功能概览（完整定义见 `API.md`）
 
-- **HTTP API（43 条路由）**：系统与诊断（`/`、`/api/health`、`/api/shutdown`、`/api/doctor`、`/api/cost`）、配置与策略（`/api/config`、`/api/perm`、`/api/notify`）、供应商与模型库（`/api/providers/*`、`/api/models/*` 含 `/api/models/pinned`）、工作区与文件（`/api/workspace`、`/api/workspaces`、`/api/tree`、`/api/pick_folder`、`/api/pick_file`、`/api/stage_file`、`/api/upload_file`）、会话与回滚（`/api/sessions`、`/api/sessions/rewind`、`/api/sessions/model`、`/api/context/compress`、`/api/undo`、`/api/diff`）、能力管理（`/api/memory`、`/api/skills*` 含导入导出、`/api/plugins`、`/api/builtin-plugins`、`/api/subagents`）、外观与平台（`/api/appearance*`、`/api/termux/tools`）。
+- **HTTP API（42 条路由）**：系统与诊断（`/`、`/api/health`、`/api/shutdown`、`/api/doctor`、`/api/cost`）、配置与策略（`/api/config`、`/api/perm`、`/api/notify`）、供应商与模型库（`/api/providers/*`、`/api/models/*` 含 `/api/models/pinned`）、工作区与文件（`/api/workspace`、`/api/workspaces`、`/api/tree`、`/api/pick_folder`、`/api/pick_file`、`/api/stage_file`、`/api/upload_file`）、会话与回滚（`/api/sessions`、`/api/sessions/rewind`、`/api/sessions/model`、`/api/context/compress`、`/api/diff`）、能力管理（`/api/memory`、`/api/skills*` 含导入导出、`/api/plugins`、`/api/builtin-plugins`、`/api/subagents`）、外观与平台（`/api/appearance*`、`/api/termux/tools`）。
 - **WebSocket（`/ws`）**：16 类客户端上行消息（对话含单轮切模、转向、重试/继续/编辑重发、回滚、会话管理、`replay` 补放、审批决策、上下文与可见性）与服务端状态帧（含 `hitl_resolved`、`replay_done`/`replay_gap`）/ Agent 执行流帧（均带 `event_seq`）。
 - **CLI 入口**：`start` / `stop` / `restart` 子命令与 `-config` / `-workdir` / `-no-open` / `-continue` / `-resume` 选项。
 - **外部插件协议**：MCP stdio（`mcp`）、MCP Streamable HTTP（`mcp-http`）、HTTP Webhook（`http`）、wazero WASM ABI（`wasm`）。

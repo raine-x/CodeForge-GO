@@ -272,15 +272,23 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close()
 	}()
 
+	pending := s.approvals.PendingAll()
+	pendingIDs := make([]string, 0, len(pending))
+	for _, pa := range pending {
+		if id, ok := pa["approval_id"].(string); ok && id != "" {
+			pendingIDs = append(pendingIDs, id)
+		}
+	}
 	client.send(map[string]any{
-		"type":             "ready",
-		"sessions":         s.agent.History().List("", false), // 侧栏按工作区分组展示全部
-		"tools":            s.registry.Names(),
-		"config":           s.configView(),
-		"running_sessions": s.agent.RunningSessionIDs(),
+		"type":                 "ready",
+		"sessions":             s.agent.History().List("", false), // 侧栏按工作区分组展示全部
+		"tools":                s.registry.Names(),
+		"config":               s.configView(),
+		"running_sessions":     s.agent.RunningSessionIDs(),
+		"pending_approval_ids": pendingIDs,
 	})
 	// 重连即刻补推所有未决 HITL 审批卡片（刷新页面不丢失审批）。
-	for _, pa := range s.approvals.PendingAll() {
+	for _, pa := range pending {
 		client.send(pa)
 	}
 

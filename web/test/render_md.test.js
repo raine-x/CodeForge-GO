@@ -812,10 +812,10 @@ check('失败卡片用 danger 色，且 +N 徽标去色（避免「绿色成功�
 group('审批卡片的失效处理（⛔ 同批修复）');
 
 check('expireApprovals 作废待决审批并收起操作按钮',
-  uiSrc.includes('function expireApprovals()') &&
+  /function expireApprovals\(/.test(uiSrc) &&
   /\.msg-approval:not\(\.decided\):not\(\.expired\)/.test(uiSrc) &&
   extractFunction(uiSrc, 'expireApprovals').includes("card.classList.add('expired')") &&
-  extractFunction(uiSrc, 'expireApprovals').includes("card.querySelector('.approval-btns').remove()"));
+  /\.approval-btns[\s\S]*\.remove\(\)/.test(extractFunction(uiSrc, 'expireApprovals')));
 check('提交审批后等服务端确认，已结束的卡片禁止提交',
   /wrap\.classList\.contains\('expired'\) \|\| wrap\.classList\.contains\('decided'\) \|\| allow\.disabled/.test(uiSrc) &&
   extractFunction(uiSrc, 'decide').includes('正在提交审批决定') &&
@@ -825,7 +825,7 @@ check('四个终止点都作废审批：idle / error / busy / ready',
   uiCase('idle').includes('expireApprovals()') &&
   uiCase('error').includes('expireApprovals()') &&
   uiCase('busy').includes('expireApprovals()') &&
-  uiCase('ready').includes('expireApprovals()'));
+  uiCase('ready').includes('expireApprovals('));
 check('失效样式存在（一眼看出点不动了）',
   /\.msg-approval\.expired \{[^}]*border-style: dashed/.test(css) &&
   /\.msg-approval\.expired \.approval-btn \{[^}]*cursor: not-allowed/.test(css));
@@ -2972,10 +2972,9 @@ check('热切换：内核启停统一注销/注册插件归属工具',
   /rt\.Tools\.Unregister\(name\)/.test(pluginRegSrc) &&
   /rt\.Tools\.Register\(t\)/.test(pluginRegSrc));
 
-check('设置项走通用 setting 描述符（前端不按插件 id 硬编码）',
-  /func \(s \*Server\) builtinSetting\(id string\) \*builtinSettingDesc/.test(bpHandlerSrc) &&
-  /item\["setting"\] = set/.test(bpHandlerSrc) &&
-  /if \(p\.setting && typeof p\.setting\.min === 'number'\)/.test(uiSrc));
+check('设置项走通用 settings_schema 描述符（前端不按插件 id 硬编码）',
+  /"settings_schema":\s*m\.SettingsSchema/.test(bpHandlerSrc) &&
+  /Array\.isArray\(p\.settings_schema\)/.test(uiSrc));
 
 check('轮数夹在 [1, 20] 且有硬顶常量',
   /GoalModeMaxRoundsCap = 20/.test(configSrc) &&
@@ -3167,14 +3166,21 @@ check('审批卡片按 approval_id 去重并处理 hitl_resolved',
 check('内置插件页支持 settings_schema 动态表单渲染',
   /Array\.isArray\(p\.settings_schema\)/.test(uiSrc) &&
   /settings:\s*patch/.test(uiSrc));
-check('技能管理页支持分层徽标、导入导出 .zip 与原位二次确认删除',
+check('技能管理页支持分层徽标、新建/编辑、导入导出 .zip 与原位二次确认删除',
+  /id="skill-new-btn"/.test(htmlSrc) &&
+  /id="skill-editor"/.test(htmlSrc) &&
+  /function openSkillEditor/.test(uiSrc) &&
   /\/api\/skills\/import/.test(uiSrc) &&
   /\/api\/skills\/export/.test(uiSrc) &&
   /确认删除\?/.test(uiSrc));
-check('常规页提供系统自检（/api/doctor）与用量统计（/api/cost）且表格可横向滚动',
+check('常规页提供系统自检（/api/doctor）与用量统计（/api/cost，含当前会话与合计行）且表格可横向滚动',
   /\/api\/doctor/.test(uiSrc) &&
   /\/api\/cost/.test(uiSrc) &&
+  /buildCostTable\('当前会话',\s*d\.session\)/.test(uiSrc) &&
   /\.cost-table-wrap\s*\{[^}]*overflow-x:\s*auto/.test(css));
+check('重连审批保留仍有效的 pending_approval_ids 且处理 steer_queued',
+  /expireApprovals\(new Set\(ev\.pending_approval_ids \|\| \[\]\)\)/.test(uiSrc) &&
+  /case 'steer_queued':/.test(uiSrc));
 
 console.log('\n' + '-'.repeat(52));
 if (failures.length) {

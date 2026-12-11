@@ -605,31 +605,6 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleUndo 撤销最近一次文件写入。
-func (s *Server) handleUndo(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	path, ok := s.fs.Undo()
-	if !ok {
-		// 「有路径但撤不了」与「没得撤」是两回事，**文案必须分开**。
-		// 前者通常是「改动前的内容过大、没保留下来」；说成「没有可撤销的操作」
-		// 是在对用户说假话 —— 明明有一步操作摆在那里。
-		msg := "没有可撤销的操作"
-		if path != "" {
-			msg = "这次改动前的内容过大或已被清理，无法自动还原（改动本身已成功，但没有留副本）"
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": msg})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"path":      path,
-		"remaining": s.fs.UndoDepth(),
-	})
-}
-
 // handleContextCompress 主动压缩会话的较早历史（上下文面板上的「立即压缩上下文」）。
 //
 // 状态码分得细，是因为前端要给出不同说法：

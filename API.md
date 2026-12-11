@@ -110,7 +110,6 @@
 | `/api/sessions/rewind` | `POST` | Cookie | 按检查点将工作区文件回滚到 `to_step` 之前（不改对话历史） | `{id, to_step}` | `{ok: true, result}` |
 | `/api/sessions/model` | `POST` | Cookie | 为指定会话独立绑定/切换模型（走 ModelPool 热切换，不动全局默认与其它会话；`model_id` 传空恢复跟随全局默认） | `{session_id, model_id}` | `{ok: true, session_id, model_id, display_name, context}`；超窗返回 `409 {ok:false, error, code:"context_overflow"}` |
 | `/api/context/compress` | `POST` | Cookie | 主动触发会话较早历史的摘要压缩（运行中/无可压缩返回 `409`，上游失败返回 `502`） | `{session_id?}` | `{ok: true, session_id, summarized, added, before, after, budget}` |
-| `/api/undo` | `POST` | Cookie | 撤销最近一次文件写入快照 | — | `{ok, path?, remaining?, message?}` |
 | `/api/diff` | `GET` | Cookie | 基于会话检查点按需计算文件当前内容与改动前的 unified diff | Query: `session_id`, `path`, `step?` | `{path, step?, existed?, diff, added?, removed?, compare?("current"), note?}` |
 
 ### 2.6 记忆、技能、插件与子智能体策略
@@ -182,7 +181,7 @@
 
 | `type` | 核心字段 | 触发时机与语义 |
 |---|---|---|
-| `ready` | `sessions`, `tools`, `config`, `running_sessions` | WS 建连成功首帧（随后自动补推所有未决 `hitl_request`） |
+| `ready` | `sessions`, `tools`, `config`, `running_sessions`, `pending_approval_ids` | WS 建连成功首帧（含当前未决审批 ID 集合供前端重连去重，随后自动补推所有未决 `hitl_request`） |
 | `session` | `session_id`, `title?` | 新建会话或运行轮次启动时确认会话 ID |
 | `sessions` | `items` | 会话列表更新（新建、本轮收尾或响应 `list_sessions`） |
 | `busy` | `session_id`, `event_seq` | 指定会话进入运行态 |
