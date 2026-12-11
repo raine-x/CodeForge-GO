@@ -259,6 +259,8 @@ func (s *Server) modelLibraryPayload() map[string]any {
 
 	for _, m := range models {
 		id, _ := m["id"].(string)
+		protocol, _ := m["protocol"].(string)
+		m["thinking"] = llm.ThinkingSpecFor(protocol)
 		if id != active {
 			continue
 		}

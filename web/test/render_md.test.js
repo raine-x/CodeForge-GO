@@ -1546,6 +1546,12 @@ check('加载 / 切模型时恢复记忆档位（不再一律吃默认值）',
 check('拖拽 / 点档后落盘记忆',
   (uiSrc.match(/saveThinking\(\);/g) || []).length >= 2 &&
   /saveThinking\(\);\s*\n\s*syncLevelUI\(\);/.test(uiSrc));
+check('枚举档用可拖动、键盘可访问且可点击文字档位的滑条',
+  /function buildSteppedSlider\(spec\)/.test(uiSrc) &&
+  /class="wb-effort-track" role="slider"/.test(uiSrc) &&
+  /track\.addEventListener\('pointerup',/.test(uiSrc) &&
+  /track\.addEventListener\('keydown',/.test(uiSrc) &&
+  /button\.addEventListener\('click', function \(\) \{ commit\(index\); \}\)/.test(uiSrc));
 check('steps 模式用服务端 label 显示（None/Minimal/…/Xhigh/Max），none 不再中文化成「关闭」',
   // none 是真实下发的档位，中文化成「关闭」会和「不设置」混淆
   /hit\.label \|\| capitalizeFirst\(hit\.value\)/.test(uiSrc) &&
@@ -1555,7 +1561,7 @@ check('steps 模式用服务端 label 显示（None/Minimal/…/Xhigh/Max），n
 check('思考档位名首字母大写（缺 label 时退回大写原值）',
   /function capitalizeFirst\(s\)/.test(uiSrc) &&
   /return thinkingVal \? capitalizeFirst\(thinkingVal\) : '';/.test(uiSrc) &&
-  /new Option\(step\.label \|\| capitalizeFirst\(step\.value\), step\.value\)/.test(uiSrc));
+  /step\.label \|\| capitalizeFirst\(step\.value\) \|\| '未指定'/.test(uiSrc));
 
 // ---------- 归档页：项目级恢复（与侧栏「归档」对称） ----------
 // 侧栏 ⋯ 的「归档」一次点掉整组会话；归档页必须能一次恢复整组，

@@ -37,12 +37,7 @@
     document.querySelectorAll('.popup').forEach(function (p) {
       if (p !== except) hideWithAnim(p);
     });
-    // 关闭弹层时若正处于滑块拖动中（Esc / 点击外部），复位拖动状态，
-    // 否则下次 pointerup 会误吸附一次档位。
-    if (slider && slider.classList.contains('dragging')) {
-      slider.classList.remove('dragging');
-      dragRatio = null;
-    }
+    if (except !== modelPop) cancelSliderDrag();
   }
 
   // 点击空白处关闭全部弹层
@@ -150,7 +145,8 @@
   let model = '';          // 当前配置的模型（由 /api/config 拉取）
   let modelName = '';      // 模型显示名（后端 display_name 参数，缺省用 id）
   let modelInLib = true;   // 生效模型是否仍在模型库中（库被删空 → 界面提示重新配置）
-  let thinkingSpec = null; // 上游思考分级规格（steps/range/none)
+  let defaultThinkingSpec = { mode: 'none' }; // 全局默认模型的思考规格
+  let thinkingSpec = null; // 当前会话实际使用的思考规格（steps/range/none）
   let thinkingVal = '';    // 当前思考参数原值（枚举或 budget 数字）
   let modelsLoaded = false;
   let modelChoices = [];   // 模型库快照（/api/models/list 脱敏列表）：对话框弹层据此列出全部可选模型
@@ -186,8 +182,21 @@
     return spec.default || '';
   }
   function saveThinking() {
-    if (!thinkingSpec || thinkingSpec.mode === 'none' || !thinkingVal) return;
-    try { localStorage.setItem(thinkingStorageKey(thinkingSpec), thinkingVal); } catch (_) { /* 隐私模式等：忽略 */ }
+    if (!thinkingSpec || thinkingSpec.mode === 'none') return;
+    try {
+      const key = thinkingStorageKey(thinkingSpec);
+      if (thinkingVal) localStorage.setItem(key, thinkingVal);
+      else if (thinkingSpec.mode === 'steps') localStorage.removeItem(key);
+    } catch (_) { /* 隐私模式等：忽略 */ }
+  }
+
+  function refreshThinkingSpec() {
+    const boundModel = sessionID && sessionModelId && modelChoices.find(choice => choice.id === sessionModelId);
+    const spec = boundModel?.thinking || defaultThinkingSpec;
+    if (spec === thinkingSpec) return;
+    thinkingSpec = spec;
+    thinkingVal = pickThinking(thinkingSpec);
+    buildSlider();
   }
 
   // 拉取模型库快照：失败时保留上一次结果，不打断当前生效配置的加载。
@@ -214,12 +223,11 @@
         model = (cfg.model || '').trim();
         modelName = (cfg.display_name || cfg.model_display_name || '').trim(); // 预留显示名字段
         modelInLib = cfg.model_in_library !== false; // 缺省 true 兼容旧后端
-        thinkingSpec = cfg.thinking || { mode: 'none' };
-        thinkingVal = pickThinking(thinkingSpec);
+        defaultThinkingSpec = cfg.thinking || { mode: 'none' };
       }
     } catch (_) { /* 拉取失败按无模型处理 */ }
     await fetchModelChoices();
-    buildSlider();
+    refreshThinkingSpec();
     renderModelBtn();
     renderModelPop();
   }
@@ -498,6 +506,7 @@
       }
       sessionModelId = (d.model_id || '').trim();
       sessionModelName = (d.display_name || sessionModelId || '').trim();
+      refreshThinkingSpec();
       if (d.context) renderCtxUsage(d.context);
       renderModelBtn();
       renderModelPop();
@@ -556,8 +565,8 @@
       model = (cfg.model || id).trim();
       modelName = (cfg.display_name || cfg.model_display_name || '').trim();
       modelInLib = cfg.model_in_library !== false;
-      thinkingSpec = cfg.thinking || { mode: 'none' };
-      thinkingVal = pickThinking(thinkingSpec); // 按协议恢复上次选择的档位（含「关闭」）
+      defaultThinkingSpec = cfg.thinking || { mode: 'none' };
+      refreshThinkingSpec();
       modelsLoaded = false; // 强制重拉，保证弹层选中态与思考分级是服务端的最新值
       loadModels();
       const mEl = document.getElementById('settings-model');
@@ -573,47 +582,146 @@
   }
 
   // ---------- 思考强度滑条（按上游分级动态构建） ----------
-  let slider = null;
-  let dragRatio = null; // 拖动中的连续位置（线性跟随）；模块级供 closeAllPops 复位
+  let cancelSliderDrag = function () {};
+
+  function buildSteppedSlider(spec) {
+    const steps = (spec.steps || []).slice();
+    if (!steps.some(step => step.value === thinkingVal)) steps.unshift({ value: thinkingVal });
+    const lastIndex = steps.length - 1;
+    levelList.innerHTML = '<div class="wb-effort">' +
+      '<div class="wb-effort-heading"><span id="wb-effort-title">思考强度</span><span class="wb-effort-value" aria-hidden="true"></span></div>' +
+      '<div id="wb-effort" class="wb-effort-track" role="slider" aria-labelledby="wb-effort-title" aria-valuemin="0">' +
+        '<div class="wb-effort-bar" aria-hidden="true"><div class="wb-effort-fill"></div>' +
+        '<div class="wb-effort-dots"></div><div class="wb-effort-travel"><span class="wb-effort-thumb"></span></div></div>' +
+      '</div><div class="wb-effort-stops"></div></div>';
+    const track = levelList.querySelector('#wb-effort');
+    const dots = levelList.querySelector('.wb-effort-dots');
+    const stops = levelList.querySelector('.wb-effort-stops');
+    const readout = levelList.querySelector('.wb-effort-value');
+    const labels = steps.map(step => step.label || capitalizeFirst(step.value) || '未指定');
+    let pointerId = null;
+    let activeIndex = 0;
+    track.tabIndex = lastIndex ? 0 : -1;
+    track.setAttribute('aria-valuemax', lastIndex);
+    if (!lastIndex) track.setAttribute('aria-disabled', 'true');
+    stops.classList.toggle('dense', steps.length >= 7);
+
+    const buttons = labels.map(function (label, index) {
+      const position = (lastIndex ? index / lastIndex * 100 : 0) + '%';
+      const dot = document.createElement('span');
+      dot.style.left = position;
+      dots.appendChild(dot);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.style.left = position;
+      button.addEventListener('click', function () { commit(index); });
+      stops.appendChild(button);
+      return button;
+    });
+
+    function paint(index, ratio) {
+      activeIndex = index;
+      const color = skin === 'forge'
+        ? intensityColor(ratio)
+        : 'hsl(' + (207 + 69 * ratio) + ' 72% 53%)';
+      track.style.setProperty('--effort-ratio', ratio);
+      track.style.setProperty('--effort-color', color);
+      track.classList.toggle('at-start', ratio === 0);
+      track.setAttribute('aria-valuenow', index);
+      track.setAttribute('aria-valuetext', labels[index]);
+      readout.textContent = labels[index];
+      buttons.forEach(function (button, i) { button.setAttribute('aria-pressed', String(i === index)); });
+    }
+
+    syncLevelUI = function () {
+      if (pointerId !== null) return;
+      const index = Math.max(0, steps.findIndex(step => step.value === thinkingVal));
+      paint(index, lastIndex ? index / lastIndex : 0);
+    };
+
+    function releasePointer() {
+      const id = pointerId;
+      pointerId = null;
+      track.classList.remove('dragging');
+      if (id !== null && track.hasPointerCapture(id)) track.releasePointerCapture(id);
+    }
+
+    cancelSliderDrag = function () {
+      if (pointerId === null) return;
+      releasePointer();
+      syncLevelUI();
+    };
+
+    function commit(index) {
+      releasePointer();
+      const changed = thinkingVal !== steps[index].value;
+      thinkingVal = steps[index].value;
+      saveThinking();
+      syncLevelUI();
+      renderModelBtn();
+      track.classList.toggle('effort-max', changed && index === lastIndex && lastIndex > 0);
+    }
+
+    function pointerRatio(event) {
+      const travel = dots.getBoundingClientRect();
+      return Math.max(0, Math.min(1, (event.clientX - travel.left) / Math.max(1, travel.width)));
+    }
+
+    track.addEventListener('pointerdown', function (event) {
+      if (!lastIndex || pointerId !== null || event.button !== 0) return;
+      track.focus({ preventScroll: true });
+      pointerId = event.pointerId;
+      track.setPointerCapture(pointerId);
+      track.classList.remove('effort-max');
+      track.classList.add('dragging');
+      const ratio = pointerRatio(event);
+      paint(Math.round(ratio * lastIndex), ratio);
+    });
+    track.addEventListener('pointermove', function (event) {
+      if (event.pointerId !== pointerId) return;
+      const ratio = pointerRatio(event);
+      paint(Math.round(ratio * lastIndex), ratio);
+    });
+    track.addEventListener('pointerup', function (event) {
+      if (event.pointerId === pointerId) commit(Math.round(pointerRatio(event) * lastIndex));
+    });
+    track.addEventListener('pointercancel', function (event) {
+      if (event.pointerId === pointerId) cancelSliderDrag();
+    });
+    track.addEventListener('lostpointercapture', function (event) {
+      if (event.pointerId === pointerId) cancelSliderDrag();
+    });
+    track.addEventListener('keydown', function (event) {
+      let index = activeIndex;
+      switch (event.key) {
+        case 'ArrowRight': case 'ArrowUp': index++; break;
+        case 'ArrowLeft': case 'ArrowDown': index--; break;
+        case 'Home': index = 0; break;
+        case 'End': index = lastIndex; break;
+        default: return;
+      }
+      event.preventDefault();
+      commit(Math.max(0, Math.min(lastIndex, index)));
+    });
+    syncLevelUI();
+  }
+
   // document 级拖动监听的清理句柄：buildSlider 每次重建时先移除旧监听，
   // 避免模型切换等重建场景下重复挂载、旧闭包误触发。
   let detachSliderDrag = null;
   function buildSlider() {
+    cancelSliderDrag();
+    cancelSliderDrag = function () {};
     if (detachSliderDrag) { detachSliderDrag(); detachSliderDrag = null; }
     const spec = thinkingSpec || { mode: 'none' };
-    if (spec.mode === 'none') {
+    if (spec.mode === 'none' || (spec.mode === 'steps' && !spec.steps?.length)) {
       levelList.innerHTML = '<div class="pop-tip">当前模型不支持思考强度</div>';
-      slider = null;
       syncLevelUI = function () {};
       return;
     }
     if (spec.mode === 'steps') {
-      slider = null;
-      const wrap = document.createElement('div');
-      wrap.className = 'wb-levels';
-      const label = document.createElement('label');
-      label.className = 'wb-levels-head';
-      label.htmlFor = 'wb-effort';
-      label.textContent = '推理强度';
-      const select = document.createElement('select');
-      select.id = 'wb-effort';
-      select.className = 'wb-effort';
-      const steps = spec.steps || [];
-      if (!thinkingVal && !steps.some(step => step.value === '')) {
-        select.add(new Option('未指定', ''));
-      }
-      steps.forEach(function (step) {
-        select.add(new Option(step.label || capitalizeFirst(step.value), step.value));
-      });
-      select.addEventListener('change', function () {
-        thinkingVal = select.value;
-        saveThinking();
-        renderModelBtn();
-      });
-      syncLevelUI = function () { select.value = thinkingVal; };
-      wrap.append(label, select);
-      levelList.replaceChildren(wrap);
-      syncLevelUI();
+      buildSteppedSlider(spec);
       return;
     }
     const n = spec.mode === 'steps' ? (spec.steps || []).length : 9; // range 用 9 个刻度点示意
@@ -644,7 +752,7 @@
       '<div class="fs-track"><div class="fs-fill">' + dust + '</div>' + dots + '</div>' +
       '<div class="fs-thumb"><span class="fs-tip"></span></div>' +
       '</div></div>';
-    slider = levelList.querySelector('#level-slider');
+    const slider = levelList.querySelector('#level-slider');
     const fill = slider.querySelector('.fs-fill');
     const thumb = slider.querySelector('.fs-thumb');
     const tip = slider.querySelector('.fs-tip');
@@ -706,7 +814,6 @@
       }
       return { v: v, ratio: ratio };
     }
-    dragRatio = null; // 拖动中的连续位置（线性跟随）
     // 拖动预览：滑块线性跟随 + 实时变色（保持槽内）
     function previewAt(ratio) {
       const color = intensityColor(ratio);
@@ -740,8 +847,7 @@
       try { slider.setPointerCapture(e.pointerId); } catch (_) { /* 合成事件/指针已释放时忽略 */ }
       slider.classList.add('dragging');
       const hit = nearestValue(e.clientX);
-      dragRatio = hit.ratio;
-      previewAt(dragRatio); // 线性跟随，不吸附
+      previewAt(hit.ratio); // 线性跟随，不吸附
       tip.textContent = hit.v === thinkingVal ? thinkingLabel() : previewLabel(hit.v);
     });
     // 拖动中的 pointermove / pointerup / pointercancel 挂在 document：
@@ -759,14 +865,12 @@
     function onSliderMove(e) {
       if (!slider.classList.contains('dragging')) return;
       const hit = nearestValue(e.clientX);
-      dragRatio = hit.ratio;
-      previewAt(dragRatio);
+      previewAt(hit.ratio);
       tip.textContent = previewLabel(hit.v);
     }
     function onSliderUp(e) {
       if (!slider.classList.contains('dragging')) return;
       slider.classList.remove('dragging');
-      dragRatio = null;
       // 松手：吸附最近档位（动画过渡），不关闭弹层
       const hit = nearestValue(e.clientX);
       thinkingVal = hit.v;
@@ -776,9 +880,11 @@
     }
     function onSliderCancel() {
       slider.classList.remove('dragging');
-      dragRatio = null;
       syncLevelUI();
     }
+    cancelSliderDrag = function () {
+      if (slider.classList.contains('dragging')) onSliderCancel();
+    };
   }
   function syncLevelUI() {} // spec 加载后由 buildSlider 覆盖
   modelBtn.addEventListener('click', function (e) {
@@ -2425,6 +2531,7 @@
     if (ctxUsage && (!ctxUsage.session_id || ctxUsage.session_id === sessionID)) {
       sessionModelId = (ctxUsage.session_model_id || '').trim();
       sessionModelName = sessionModelId ? (ctxUsage.model || sessionModelId) : '';
+      refreshThinkingSpec();
       renderModelBtn();
     }
     const pct = ctxUsage ? Math.max(0, Number(ctxUsage.percent) || 0) : 0;
@@ -2967,6 +3074,7 @@
     sessionID = ''; // 等服务端 session 事件回填
     sessionModelId = '';
     sessionModelName = '';
+    refreshThinkingSpec();
     renderModelBtn();
     syncComposerMode(); // 新会话为空：输入卡片回到居中
   }

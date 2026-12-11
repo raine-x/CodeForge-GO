@@ -13,6 +13,8 @@
 
 悬停项目名可查看工作区路径。设置中的模型管理使用供应商、模型、详情三栏，供应商栏提供新建和编辑入口。
 
+模型菜单按服务端提供的档位显示思考强度滑条。可拖动后松手选档，也可点击档位文字，或在滑条获得焦点后用方向键、`Home` 和 `End` 调整。数字预算模式继续使用 token 预算滑条。
+
 ## 1. 鉴权与通用约定
 
 ### 1.1 鉴权方式
@@ -66,10 +68,10 @@
 
 | 路径 | 方法 | 鉴权 | 说明 | 请求参数 / Body | 响应核心字段 |
 |---|---|---|---|---|---|
-| `/api/providers/list` | `GET` | Cookie | 列出供应商库、模型库、当前全局 `active` 模型与 `pinned` 常用列表 | — | `{models, providers, active, pinned}` |
+| `/api/providers/list` | `GET` | Cookie | 与 `/api/models/list` 共用响应，列出供应商库、含 `thinking` 规格的模型库、当前全局 `active` 模型与 `pinned` 常用列表 | — | `{models, providers, active, pinned}` |
 | `/api/providers/save` | `POST` | Cookie | 新增或按 `id` 更新供应商；失效 ModelPool 缓存，若影响当前生效模型则立即热切换 | `{id, name?, base_url, protocol("openai"\|"anthropic"), key_source("env"\|"plain"), key_name?, key_value?, key_touched?, disabled?}` | `{ok: true, hot, providers, models, key_plain?}` |
 | `/api/providers/delete` | `POST` | Cookie | 删除供应商，将连接信息内联回其下模型并失效 ModelPool 缓存 | `{provider}` | `{ok: true, detached, providers, models}` |
-| `/api/models/list` | `GET` | Cookie | 列出脱敏模型库、供应商库与常用固定列表 | — | `{models, providers, active, pinned}` |
+| `/api/models/list` | `GET` | Cookie | 列出脱敏模型库、供应商库与常用固定列表，模型条目含按实际协议解析的 `thinking` 规格 | — | `{models, providers, active, pinned}` |
 | `/api/models/save` | `POST` | Cookie | 新增或按 `id` 更新模型条目并失效对应 ModelPool 句柄；若为当前生效模型则热切换 | `{id, name?, provider_id?, base_url?, protocol?, key_source?, key_name?, key_value?, inherit_key?, ctx_in?, ctx_out?, vision?(三态 *bool), video?(三态 *bool), rpm?}` | `{ok: true, models, providers}` |
 | `/api/models/save_batch` | `POST` | Cookie | 批量添加模型（已存在条目跳过不覆盖，新增条目同步失效 ModelPool） | `{models:[{id,name?}], provider_id?, base_url?, protocol?, key_source?, key_name?, key_value?, ctx_in?, ctx_out?}` | `{ok: true, added, skipped, failed, added_ids, skipped_ids, failed_ids, models, providers}` |
 | `/api/models/delete` | `POST` | Cookie | 从模型库删除条目并失效 ModelPool 对应句柄（不中断当前运行会话） | `{model}` | `{ok: true, models}` |
