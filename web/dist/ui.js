@@ -2662,7 +2662,24 @@
   // ---------- 项目 / 会话侧栏（SQLite 持久化）----------
   // 术语统一：左栏分组叫「项目」（键 = 会话的 workspace），分组内的条目叫「会话」。
   const sessionListEl = document.getElementById('session-list');
+  const projectPathTooltip = document.getElementById('project-path-tooltip');
   let sessionsCache = []; // 最近一次 sessions 事件/列表（全部项目）
+
+  function hideProjectPath() { projectPathTooltip.hidden = true; }
+
+  function showProjectPath(anchor, workspace) {
+    projectPathTooltip.textContent = workspace || '未选择项目目录';
+    projectPathTooltip.hidden = false;
+    const bounds = anchor.getBoundingClientRect();
+    const right = document.documentElement.clientWidth - projectPathTooltip.offsetWidth - 8;
+    const height = projectPathTooltip.offsetHeight;
+    const below = bounds.bottom + 6;
+    projectPathTooltip.style.left = Math.max(8, Math.min(bounds.left, right)) + 'px';
+    projectPathTooltip.style.top = (below + height <= window.innerHeight - 8 ? below : Math.max(8, bounds.top - height - 6)) + 'px';
+  }
+
+  document.addEventListener('scroll', hideProjectPath, { capture: true, passive: true });
+  window.addEventListener('resize', hideProjectPath);
 
   // 项目名显示：优先用**项目自定义显示名**（workspace_names 表，随 /api/sessions 的
   // workspace_name 下发）；没设过则取路径最后一段；空串（未选择项目）显示「新项目」。
@@ -2736,6 +2753,7 @@
   // 渲染侧栏：项目 = 按工作区分组；项目行 = 折叠箭头 + 项目名 + ＋（新建会话）+ ⋯（项目操作）
   const wsFolded = {}; // workspace → 是否折叠（内存态，刷新重置）
   function renderSessions(items) {
+    hideProjectPath();
     sessionsCache = items || [];
     sessionListEl.innerHTML = '';
     if (!sessionsCache.length) {
@@ -2787,7 +2805,10 @@
       const name = document.createElement('span');
       name.className = 'ws-name';
       name.textContent = groupName;
-      name.title = ws || '新项目'; // 悬浮看真实工作区路径
+      name.addEventListener('pointerenter', function (event) {
+        if (event.pointerType !== 'touch') showProjectPath(name, ws);
+      });
+      name.addEventListener('pointerleave', hideProjectPath);
 
       function toggleFold() {
         wsFolded[ws] = !wsFolded[ws];
@@ -5991,10 +6012,10 @@
     if (!localStorage.getItem('cf_composer_box')) applyComposerBox(dark ? 'black' : CBOX_DEFAULT);
   }
 
-  const themeNames = { light: '浅色', dark: '深色', system: '跟随系统' };
+  const workbenchThemes = ['light', 'dark', 'system'];
   const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
   let workbenchTheme = localStorage.getItem('cf_workbench_theme') || 'system';
-  if (!Object.hasOwn(themeNames, workbenchTheme)) workbenchTheme = 'system';
+  if (!workbenchThemes.includes(workbenchTheme)) workbenchTheme = 'system';
 
   function setWorkbenchTheme(theme) {
     workbenchTheme = theme;
@@ -6004,13 +6025,11 @@
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', String(active));
     });
-    $('#wb-theme').title = '切换外观 · 当前' + themeNames[theme];
     syncBgTheme();
   }
 
   function cycleWorkbenchTheme() {
-    const themes = Object.keys(themeNames);
-    setWorkbenchTheme(themes[(themes.indexOf(workbenchTheme) + 1) % themes.length]);
+    setWorkbenchTheme(workbenchThemes[(workbenchThemes.indexOf(workbenchTheme) + 1) % workbenchThemes.length]);
   }
 
   document.querySelectorAll('#wb-theme-options [data-theme]').forEach(function (btn) {
@@ -7155,7 +7174,7 @@
     var eyeWrap = el('span', 'key-eye-wrap');
     var plainIn = mkInput('password', (p && p.key_plain) ? p.key_plain : '',
       (p && p.key_set && !p.key_plain) ? '已保存（留空保持不变）' : 'sk-... 或 ${VAR}');
-    var eye = el('button', 'key-eye', '👁');
+    var eye = el('button', 'key-eye', '显示');
     eye.type = 'button';
     eyeWrap.appendChild(plainIn); eyeWrap.appendChild(eye);
     wrap.appendChild(seg); wrap.appendChild(envIn); wrap.appendChild(eyeWrap);
@@ -7165,9 +7184,13 @@
     function apply() {
       envBtn.classList.toggle('active', src === 'env');
       plainBtn.classList.toggle('active', src === 'plain');
-      envIn.style.display = src === 'env' ? '' : 'none';
-      plainIn.style.display = src === 'plain' ? '' : 'none';
-      eye.style.display = (src === 'plain' && plainIn.value) ? '' : 'none';
+      envBtn.setAttribute('aria-pressed', String(src === 'env'));
+      plainBtn.setAttribute('aria-pressed', String(src === 'plain'));
+      envIn.hidden = src !== 'env';
+      eyeWrap.hidden = src !== 'plain';
+      eye.hidden = !plainIn.value;
+      if (eyeWrap.hidden || eye.hidden) plainIn.type = 'password';
+      eye.textContent = plainIn.type === 'password' ? '显示' : '隐藏';
     }
     envBtn.addEventListener('click', function () { if (src !== 'env') touched = true; src = 'env'; apply(); });
     plainBtn.addEventListener('click', function () { if (src !== 'plain') touched = true; src = 'plain'; apply(); });
@@ -7176,7 +7199,7 @@
     eye.addEventListener('click', function () {
       var show = plainIn.type === 'password';
       plainIn.type = show ? 'text' : 'password';
-      eye.textContent = show ? '🙈' : '👁';
+      apply();
     });
     apply();
     return {
@@ -7198,22 +7221,26 @@
     function provItem(id, label, count, opts) {
       opts = opts || {};
       if (q && label.toLowerCase().indexOf(q) < 0 && (opts.sub || '').toLowerCase().indexOf(q) < 0) return;
-      var b = el('button', 'prov-item' + (provSel === id ? ' active' : ''));
+      var row = el('div', 'prov-item' + (provSel === id ? ' active' : ''));
+      var b = el('button', 'prov-select');
       b.type = 'button';
+      if (provSel === id) b.setAttribute('aria-current', 'true');
       b.appendChild(el('span', 'pv-dot' + (opts.disabled ? ' off' : '')));
       var nm = el('span', 'pv-name', label);
       if (opts.sub) nm.title = opts.sub;
       b.appendChild(nm);
       b.appendChild(el('span', 'pv-cnt', String(count)));
-      if (opts.gear) {
-        var g = el('button', 'pv-gear', '⚙');
+      row.appendChild(b);
+      if (opts.manageable) {
+        var g = el('button', 'pv-gear', '编辑');
         g.type = 'button';
         g.title = '编辑供应商连接信息';
+        g.setAttribute('aria-label', '编辑供应商 ' + label);
         g.addEventListener('click', function (e) {
           e.stopPropagation();
           openProviderDetail(id);
         });
-        b.appendChild(g);
+        row.appendChild(g);
       }
       b.addEventListener('click', function () {
         provSel = id;
@@ -7223,7 +7250,7 @@
         renderDetailEmpty();
         m3Show('models');
       });
-      box.appendChild(b);
+      box.appendChild(row);
     }
 
     provItem(ALL, '全部模型', modelsCache.length);
@@ -7233,12 +7260,12 @@
       provItem(p.id, p.name || p.id, modelsOfProvider(p.id).length, {
         disabled: p.disabled,
         sub: p.base_url,
-        gear: true
+        manageable: true
       });
     });
 
     if (!box.children.length) {
-      box.appendChild(el('div', 'list-empty', q ? '没有匹配的供应商' : '还没有供应商，点下方新建'));
+      box.appendChild(el('div', 'list-empty', q ? '没有匹配的供应商' : '还没有供应商'));
     }
   }
 
@@ -7376,7 +7403,7 @@
     batchSel = {};
     batchPanelKind = '';
     var btn = $('#m-batch');
-    btn.classList.toggle('primary', on);
+    btn.setAttribute('aria-pressed', String(on));
     btn.textContent = on ? '退出批量' : '批量管理';
     $('#m-batch-bar').classList.toggle('hidden', !on);
     $('#m-batch-panel').classList.add('hidden');

@@ -287,9 +287,6 @@
 
     function setContext(context) {
       state.context = context;
-      const shortcut = get('wb-context-shortcut');
-      shortcut.hidden = !context;
-      shortcut.querySelector('span').textContent = context ? Math.max(0, Number(context.percent) || 0).toFixed(0) + '%' : '';
       if (state.tab === 'context' && !inspector.hidden) refreshInspector();
     }
 
@@ -631,12 +628,10 @@
 
     get('wb-command').addEventListener('click', () => openPalette(false));
     get('wb-command-close').addEventListener('click', () => palette.close());
-    get('wb-theme').addEventListener('click', actions.theme);
     get('wb-new-task').addEventListener('click', actions.newTask);
     get('wb-choose-workspace').addEventListener('click', actions.chooseWorkspace);
     get('wb-toggle-inspector').addEventListener('click', toggleInspector);
     get('wb-close-inspector').addEventListener('click', closeInspector);
-    get('wb-context-shortcut').addEventListener('click', function () { showInspector('context'); actions.requestContext(); });
     get('wb-approval-shortcut').addEventListener('click', function () {
       const request = approvalsFor(state.view.id)[0] || state.approvals.values().next().value;
       if (request) actions.goApproval(request);

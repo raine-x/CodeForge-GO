@@ -418,6 +418,8 @@ body { background: transparent; }
   box-shadow: 0 6px 24px rgba(31, 36, 48, .16);
   padding: 5px;
 }
+.at-skill-pop, #more-skills-pop { scrollbar-width: none; }
+.at-skill-pop::-webkit-scrollbar, #more-skills-pop::-webkit-scrollbar { display: none; }
 .at-skill-pop .at-title {
   font-size: 11px; color: var(--text-dim);
   padding: 4px 8px 6px;
@@ -3711,16 +3713,21 @@ body.bg-dark .fs-tip {
   border-right: 1px solid var(--border-soft);
 }
 #page-models .m3-side-head { padding: 12px 10px 8px; }
+#page-models .m3-side-title { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+#page-models .m3-side-title h2 { margin: 0; font-size: 13px; font-weight: 600; }
 #page-models .m3-side-head input { width: 100%; padding: 7px 10px; font-size: 12.5px; }
 #page-models .m3-side-list { flex: 1; overflow-y: auto; padding: 2px 8px 8px; min-height: 0; }
-#page-models .m3-side-foot { padding: 8px 10px 12px; border-top: 1px solid var(--border-soft); }
 
 #page-models .prov-item {
-  display: flex; align-items: center; gap: 8px; width: 100%;
-  padding: 8px 10px; margin-bottom: 2px; border-radius: 8px;
+  display: grid; grid-template-columns: minmax(0, 1fr) 36px; align-items: center; gap: 4px; width: 100%;
+  padding: 0 4px 0 0; margin-bottom: 2px; border-radius: 8px;
   border: 1px solid transparent; background: none;
   color: var(--text-dim); font-size: 13px; font-family: inherit;
-  text-align: left; cursor: pointer;
+}
+#page-models .prov-select {
+  display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 34px;
+  border: 0; border-radius: 7px; padding: 6px 4px 6px 9px;
+  background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
 #page-models .prov-item:hover { background: var(--bg-elev-2); color: var(--text); }
 #page-models .prov-item.active { background: var(--accent-dim); color: var(--text); border-color: rgba(122, 162, 255, .35); }
@@ -3731,8 +3738,8 @@ body.bg-dark .fs-tip {
 }
 #page-models .prov-item.active .pv-cnt { background: rgba(122, 162, 255, .16); color: var(--accent); }
 #page-models .prov-item .pv-gear {
-  flex: none; border: 0; background: none; color: var(--text-faint);
-  cursor: pointer; padding: 2px 4px; border-radius: 5px; font-size: 13px;
+  border: 0; background: none; color: var(--text-dim);
+  cursor: pointer; padding: 4px 3px; border-radius: 5px; font: inherit; font-size: 12px;
 }
 #page-models .prov-item .pv-gear:hover { color: var(--accent); background: var(--bg-elev-3); }
 #page-models .pv-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; }
@@ -3750,6 +3757,7 @@ body.bg-dark .fs-tip {
 #page-models .m3-sub { font-size: 12px; color: var(--text-dim); margin-top: 2px; }
 #page-models .m3-back { display: none; }
 #page-models .m3-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#page-models #m-batch[aria-pressed="true"] { background: var(--accent-dim); border-color: var(--accent); color: var(--accent); }
 #page-models .m3-tools input[type="search"] { width: 150px; padding: 6px 10px; font-size: 12.5px; }
 #page-models .m3-list { flex: 1; overflow-y: auto; padding: 10px 12px 20px; min-height: 0; }
 
@@ -3833,12 +3841,17 @@ body.bg-dark .fs-tip {
 /* 输入/输出上下两行排（并排会把每个数字框压到半个栏宽，chips 也挤成两截） */
 #page-models .ctx-pair { display: flex; flex-direction: column; gap: 12px; }
 
-/* 密钥控件：眼睛按钮叠在输入框内（旧的 .key-eye-wrap 是行内并排，这里必须覆盖） */
-#page-models .key-eye-wrap { position: relative; flex: 1; min-width: 150px; display: flex; }
-#page-models .key-eye-wrap input { width: 100%; }
+/* 两种凭据使用同一列，明文框为显示按钮保留固定宽度。 */
+#page-models .key-row { display: grid; grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+#page-models .key-row .key-seg { justify-self: start; }
+#page-models .key-row input { width: 100%; min-width: 0; }
+#page-models .key-eye-wrap { position: relative; min-width: 0; display: block; }
+#page-models .key-eye-wrap input { padding-inline-end: 60px; }
+#page-models .key-eye-wrap input::-ms-reveal { display: none; }
+#page-models .key-row [hidden] { display: none; }
 #page-models .key-eye {
-  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
-  border: 0; background: none; cursor: pointer; font-size: 14px; color: var(--text-dim);
+  position: absolute; inset-inline-end: 5px; top: 50%; transform: translateY(-50%);
+  border: 0; background: none; cursor: pointer; font-size: 12px; color: var(--text-dim);
 }
 
 /* 三态能力（不声明 / 支持 / 不支持）：撑满整行、三等分，避免右侧留一大块空白 */

@@ -3087,6 +3087,26 @@ check('模型管理保留供应商、模型、详情三栏，移除布局切换�
 check('历史布局偏好不会影响模型页，备选布局的渲染和样式均已删除',
   !/cf_models_layout|renderModelLayouts|mlRenderTable|mlRenderCards|mlRenderStudio/.test(uiSrc) &&
   !/ml-alt-active|\.models-alt|\.ml-table/.test(cssCode));
+check('供应商栏提供可独立聚焦的新建与编辑入口',
+  /供应商管理<\/h2><button[^>]*id="m-prov-new"/.test(htmlSrc) &&
+  extractFunction(uiSrc, 'renderProvSide').includes("row.appendChild(g)"));
+check('两种密钥模式只显示一个输入框，明文框预留显示按钮空间',
+  extractFunction(uiSrc, 'buildKeyControl').includes("eyeWrap.hidden = src !== 'plain'") &&
+  /\.key-eye-wrap input\s*\{ padding-inline-end: 60px; \}/.test(cssCode));
+check('批量管理的选中态使用成对的前景与背景色',
+  extractFunction(uiSrc, 'setBatchMode').includes("btn.setAttribute('aria-pressed', String(on))") &&
+  /#m-batch\[aria-pressed="true"\]\s*\{[^}]*background:[^}]*color: var\(--accent\)/.test(cssCode));
+
+group('工作台外观与项目路径');
+check('检视栏保留上下文，外观设置保留主题选项',
+  !/id="(?:wb-context-shortcut|wb-theme)"/.test(htmlSrc) &&
+  htmlSrc.includes('id="wb-tab-context"') && htmlSrc.includes('id="wb-theme-options"'));
+check('悬停项目名提示实际工作区，目录未选择时给出提示',
+  extractFunction(uiSrc, 'renderSessions').includes('showProjectPath(name, ws)') &&
+  extractFunction(uiSrc, 'showProjectPath').includes("workspace || '未选择项目目录'"));
+check('技能浮层隐藏滚动条并保留纵向滚动',
+  /\.at-skill-pop, #more-skills-pop\s*\{ scrollbar-width: none;/.test(cssCode) &&
+  /\.at-skill-pop\s*\{[^}]*overflow-y: auto/.test(cssCode) && /\.popup\.popup-right\s*\{[^}]*overflow-y: auto/.test(cssCode));
 
 group('v2 架构适配：会话切模 / 编辑自动权限 / 重连审批 / 动态插件表单 / 技能与诊断');
 check('权限控制支持 accept_edits（编辑自动）',
