@@ -90,9 +90,6 @@
     const inspector = get('wb-inspector');
     const tabs = Array.from(get('wb-inspector-tabs').querySelectorAll('[data-wb-tab]'));
     const content = get('wb-inspector-content');
-    const palette = get('wb-palette');
-    const search = get('wb-command-query');
-    const commandList = get('wb-command-results');
     const confirmDialog = get('wb-confirm');
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     const contentAnimations = new WeakMap();
@@ -105,9 +102,6 @@
     let renderedPending = '';
     let inspectorFrame = 0;
     let width = 420;
-    let paletteIndex = 0;
-    let paletteCommands = [];
-    let slashPalette = false;
     let changeRequest = 0;
 
     function node(tag, className, text) {
@@ -559,75 +553,6 @@
       refreshInspector();
     });
 
-    function commandOptions() {
-      const commands = [
-        { label: '新建任务', fn: actions.newTask },
-        { label: '选择模型', fn: actions.selectModel },
-        { label: '浏览项目文件', fn: actions.browseFiles },
-        { label: '打开设置', fn: actions.settings },
-        { label: '切换外观', fn: actions.theme },
-        { label: '查看变更', key: 'Ctrl+\\', fn: () => showInspector('changes') },
-        { label: '查看终端', fn: () => showInspector('terminal') },
-        { label: '查看计划', fn: () => showInspector('plan') }
-      ];
-      for (const session of state.view.sessions || []) {
-        commands.push({ label: '切换任务 · ' + projectLabel(session), terms: session.workspace, fn: () => actions.loadSession(session.id) });
-      }
-      return commands;
-    }
-
-    function highlightCommand(follow) {
-      const options = commandList.querySelectorAll('button');
-      options.forEach(function (b, i) { b.dataset.active = String(i === paletteIndex); });
-      if (follow && options[paletteIndex]) options[paletteIndex].scrollIntoView({ block: 'nearest' });
-    }
-
-    function runCommand(item) {
-      palette.close();
-      if (slashPalette) actions.clearSlash();
-      item.fn();
-    }
-
-    function drawCommands() {
-      const query = search.value.trim().toLowerCase();
-      paletteCommands = commandOptions().filter(item => (item.label + ' ' + (item.terms || '')).toLowerCase().includes(query)).slice(0, 40);
-      paletteIndex = 0;
-      const rows = paletteCommands.map(function (item, index) {
-        const row = button('wb-command-result', undefined, () => runCommand(item));
-        row.append(node('span', '', item.label));
-        if (item.key) row.append(node('kbd', '', item.key));
-        row.addEventListener('pointerenter', function () { paletteIndex = index; highlightCommand(false); });
-        return row;
-      });
-      commandList.replaceChildren(...rows);
-      if (!rows.length) empty(commandList, '没有匹配的命令或任务。');
-      highlightCommand(false);
-    }
-
-    function openPalette(slash) {
-      if (palette.open || confirmDialog.open) return;
-      slashPalette = Boolean(slash);
-      search.value = '';
-      drawCommands();
-      palette.showModal();
-      search.focus();
-    }
-
-    search.addEventListener('input', drawCommands);
-    search.addEventListener('keydown', function (event) {
-      if (event.isComposing || !paletteCommands.length) return;
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        paletteIndex = (paletteIndex + (event.key === 'ArrowDown' ? 1 : -1) + paletteCommands.length) % paletteCommands.length;
-        highlightCommand(true);
-      } else if (event.key === 'Enter') {
-        event.preventDefault();
-        runCommand(paletteCommands[paletteIndex]);
-      }
-    });
-
-    get('wb-command').addEventListener('click', () => openPalette(false));
-    get('wb-command-close').addEventListener('click', () => palette.close());
     get('wb-new-task').addEventListener('click', actions.newTask);
     get('wb-choose-workspace').addEventListener('click', actions.chooseWorkspace);
     get('wb-toggle-inspector').addEventListener('click', toggleInspector);
@@ -682,7 +607,7 @@
 
     return { updateView, addApproval, resolveApproval, resetApprovals, approvalsFor,
       setCheckpoints, setPlan, setContext, setTool, removeTool, resetTask, showInspector,
-      closeInspector, toggleInspector, openDiff, openCommand, openPalette };
+      closeInspector, toggleInspector, openDiff, openCommand };
   }
 
   const exports = { mount, diffRows, jsonObject, commandResult, changeIndex, pathLabel };

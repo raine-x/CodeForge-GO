@@ -5565,7 +5565,6 @@
   input.addEventListener('input', function () {
     syncInputMirror(); // 内容一变就重画 @提及 高亮
     syncSendBtn();    // 有没有字决定按钮是「发送」还是变暗
-    if (input.value === '/' && input.selectionStart === 1) workbench?.openPalette(true);
     const cur = atContext();
     if (!cur) { closeAtPop(); atLoadedFor = -1; return; }
     atStart = cur.start;
@@ -8862,7 +8861,6 @@
     browseFiles: function () { $('#more-browse-workspace').click(); },
     settings: function () { openSettingsBtn.click(); },
     theme: cycleWorkbenchTheme,
-    clearSlash: function () { if (input.value === '/') setInputValue(''); },
     fillPrompt: function (prompt) {
       setInputValue(prompt);
       input.focus();
@@ -8872,10 +8870,7 @@
   document.addEventListener('keydown', function (e) {
     if (!(e.ctrlKey || e.metaKey) || e.defaultPrevented || e.isComposing || e.altKey) return;
     if (!settingsOverlay.classList.contains('hidden') || $('.overlay:not(.hidden)') || $('dialog[open]')) return;
-    if (e.key.toLowerCase() === 'k') {
-      e.preventDefault();
-      workbench.openPalette(false);
-    } else if (e.key === '\\') {
+    if (e.key === '\\') {
       e.preventDefault();
       workbench.toggleInspector();
     }

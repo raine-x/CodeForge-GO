@@ -80,7 +80,6 @@
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.09a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
           <span>设置</span>
         </button>
-        <button type="button" id="wb-command" class="wb-icon wb-text-button" title="命令面板（Ctrl+K）" aria-label="命令面板" aria-keyshortcuts="Control+k">命令</button>
         <!-- 上下文占用进度条（底部栏右侧空位）：条宽 = 已用 token / 压缩预算，
              点击向上弹出明细（模型窗口、已用、预算、占比、消息条数）。 -->
         <div class="pop-anchor ctx-anchor">
@@ -152,7 +151,7 @@
                只留光标。两层必须严格重合，参数改动要同步（见 app.css 的 .input-mirror）。 -->
           <div id="input-wrap" class="input-wrap">
             <div id="input-mirror" class="input-mirror" aria-hidden="true"></div>
-            <textarea id="input" rows="2" aria-label="任务描述" placeholder="输入任务，@ 引用内容，/ 打开命令"></textarea>
+            <textarea id="input" rows="2" aria-label="任务描述" placeholder="输入任务，@ 引用内容"></textarea>
           </div>
           <div class="composer-bottom">
             <div class="bottom-left">
@@ -237,11 +236,6 @@
       <div id="wb-inspector-content" class="wb-inspector-content" role="tabpanel" aria-labelledby="wb-tab-changes"></div>
     </aside>
   </div>
-  <dialog id="wb-palette" class="wb-dialog" aria-label="命令面板">
-    <header><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4.5 4.5"/></svg><input id="wb-command-query" aria-label="搜索命令或任务" placeholder="搜索命令或任务" autocomplete="off"><button type="button" id="wb-command-close" class="wb-key" aria-label="关闭命令面板">Esc</button></header>
-    <div id="wb-command-results" class="wb-command-results"></div>
-    <footer><kbd>↑</kbd> <kbd>↓</kbd> 选择 <kbd>Enter</kbd> 执行</footer>
-  </dialog>
   <dialog id="wb-confirm" class="wb-dialog wb-confirm" aria-labelledby="wb-confirm-title">
     <form method="dialog"><h2 id="wb-confirm-title"></h2><p id="wb-confirm-copy"></p><footer><button class="wb-button" value="cancel" autofocus>取消</button><button class="wb-button wb-danger-button" value="restore">确认回滚</button></footer></form>
   </dialog>
