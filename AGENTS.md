@@ -35,16 +35,18 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 
 - `cmd/agent/` — CLI 入口、参数解析、进程生命周期、内存软上限与装配。
 - `config/` — 配置加载、`${VAR}` 环境变量展开（`env_expand.go`）、状态回写（`state.go`）、模型库与供应商库。
-- `pkg/agent/` — ReAct 主循环、会话历史、四档上下文压缩、检查点、能力门、子智能体、目标模式、内置插件与技能。
+- `pkg/agent/` — ReAct 主循环、批并发只读调度、三级模型路由与跨模型历史适配、会话历史、L0 微压缩与四档压缩、检查点、能力门、子智能体与目标模式。
 - `pkg/backend/` — 纯 IO 执行环境抽象（10 方法）及本机实现，不包含工作区围栏判断。
 - `pkg/errs/` — 错误分类（`Classify` / `Kind`）与面向用户的中文翻译。
-- `pkg/llm/` — OpenAI 兼容与 Anthropic SSE 适配、流式重试与客户端预约式 RPM 滑动窗口。
+- `pkg/llm/` — OpenAI 兼容与 Anthropic SSE 适配（含提示词缓存分块）、`ModelPool` 多模型热池、流式重试与客户端预约式 RPM 滑动窗口。
 - `pkg/logx/` — 跨平台结构化日志。
 - `pkg/platform/` — 平台差异封装（Shell 选择、进程组、系统通知、Termux 检测）。
-- `pkg/security/` — 三级策略判定引擎（`Allow / Ask / Deny`）与 JSONL 审计日志。
-- `pkg/server/` — HTTP REST API、WebSocket 实时流、HITL 审批与附件处理。
-- `pkg/store/` — 纯 Go SQLite（`modernc.org/sqlite`）持久化与表迁移。
-- `pkg/tools/` — 工具接口、注册表、统一执行器（`Executor`）、角色工厂（`Role`）与大结果外置（`ToolOutStore`）。
+- `pkg/plugins/` — 内置插件内核 v2（单点注册、声明式 `SettingsSchema`、统一激活态机、`BeforeModel`/`BeforeFinish`/`ToolHook` 钩子与 6 个内置插件）。
+- `pkg/security/` — 三级策略判定引擎（`Allow / Ask / Deny`，含 `accept_edits` 模式与 fail-closed 正则校验）与 JSONL 审计日志。
+- `pkg/server/` — HTTP REST API、WebSocket 实时流、服务端 `ApprovalBroker` 审批托管、`EventLog` 序号补放、系统自检/用量与附件处理。
+- `pkg/skills/` — 技能引擎 v2（四层分层加载、`yaml.v3` 完整 frontmatter、参数模板展开、安全资源读取与 `.zip` 导入导出）。
+- `pkg/store/` — 纯 Go SQLite（`modernc.org/sqlite`）持久化与表迁移（含每模型校准系数、插件会话态与模型用量表）。
+- `pkg/tools/` — 工具接口、注册表、统一执行器（`Executor` / `ExecutionRecord` / `ToolHook`）、角色工厂（`Role`）与大结果外置（`ToolOutStore`）。
 - `pkg/tools/builtin/` — 内置工具实现与会话级文件守卫（`FS`：围栏、指纹 CAS、撤销栈）。
 - `pkg/tools/plugins/` — 外部插件驱动（MCP stdio、MCP Streamable HTTP、HTTP Webhook、wazero WASM）。
 - `web/dist/` — 无构建前端源码（`index.html`、`app.css`、`ui.js`、`drag.js`），经 `web/embed.go` 内嵌；`web/test/` 存放零依赖 Node 回归测试。
@@ -59,10 +61,13 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 | --- | --- | --- |
 | 对外暴露功能与协议清单 | `API.md` | 前端、外部集成与后续重构（见 Common changes） |
 | HTTP 路由与鉴权 | `pkg/server/server.go` (`Routes`) | `pkg/server/*`, `API.md` |
-| WebSocket 上下行帧 | `pkg/server/ws_handler.go`, `pkg/agent/agent.go` (`Event`) | `web/dist/ui.js`, `API.md` |
+| WebSocket 上下行帧与审批托管 | `pkg/server/ws_handler.go`, `pkg/server/approval_broker.go`, `pkg/agent/agent.go` (`Event`) | `web/dist/ui.js`, `API.md` |
 | CLI 子命令与参数 | `cmd/agent/main.go` | 启停/续跑流程, `API.md` |
+| 内置插件内核与设置表单 | `pkg/plugins/kernel.go`, `pkg/plugins/registry.go` | `pkg/agent`, `pkg/server/builtin_plugins_handler.go`, `API.md` |
+| 四层技能引擎与导入导出 | `pkg/skills/parser.go`, `pkg/skills/loader.go`, `pkg/skills/package.go` | `pkg/agent/skills.go`, `pkg/server/skills_handler.go`, `API.md` |
+| 多模型热池与路由 | `pkg/llm/pool.go`, `pkg/agent/model_ctx.go` | `pkg/server/server.go`, `pkg/server/models.go` |
 | 外部插件协议 | `pkg/tools/plugins/driver_*.go` | `PluginManager`, `API.md` |
-| 工具副作用等级 | 各工具 `Metadata() Metadata` | `Executor`, `pkg/tools/builtin/side_effect_test.go` |
+| 工具副作用与 Diff 契约 | 各工具 `Metadata() Metadata` / `DiffProvider` | `Executor`, `Registry.MissingDiffTools`, `pkg/tools/builtin/side_effect_test.go` |
 | 工作区文件围栏 | `builtin.FS.checkScope` + `backend.Backend.Realpath` | 所有内置文件/命令工具, `pkg/tools/builtin/layering_test.go` |
 | 界面可写配置持久化 | `config/state.go` (`stateProjection` / `SaveState`) | `pkg/server/*`（禁止调用废弃的 `SaveWholeConfig`） |
 | 环境变量展开 | `config/env_expand.go` (`expandEnvYAML`) | `providers.yaml` / `models.yaml` / `local.yaml` |
@@ -72,11 +77,11 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 
 ### 现有对外暴露功能概览（完整定义见 `API.md`）
 
-- **HTTP API（37 条路由）**：系统（`/`、`/api/health`、`/api/shutdown`）、配置与策略（`/api/config`、`/api/perm`、`/api/notify`）、供应商与模型库（`/api/providers/*`、`/api/models/*`）、工作区与文件（`/api/workspace`、`/api/workspaces`、`/api/tree`、`/api/pick_folder`、`/api/pick_file`、`/api/stage_file`、`/api/upload_file`）、会话与回滚（`/api/sessions`、`/api/sessions/rewind`、`/api/context/compress`、`/api/undo`、`/api/diff`）、能力管理（`/api/memory`、`/api/skills`、`/api/plugins`、`/api/builtin-plugins`、`/api/subagents`）、外观与平台（`/api/appearance*`、`/api/termux/tools`）。
-- **WebSocket（`/ws`）**：15 类客户端上行消息（对话、转向、重试/继续/编辑重发、回滚、会话管理、审批决策、上下文与可见性）与服务端状态帧 / Agent 执行流帧。
+- **HTTP API（43 条路由）**：系统与诊断（`/`、`/api/health`、`/api/shutdown`、`/api/doctor`、`/api/cost`）、配置与策略（`/api/config`、`/api/perm`、`/api/notify`）、供应商与模型库（`/api/providers/*`、`/api/models/*` 含 `/api/models/pinned`）、工作区与文件（`/api/workspace`、`/api/workspaces`、`/api/tree`、`/api/pick_folder`、`/api/pick_file`、`/api/stage_file`、`/api/upload_file`）、会话与回滚（`/api/sessions`、`/api/sessions/rewind`、`/api/sessions/model`、`/api/context/compress`、`/api/undo`、`/api/diff`）、能力管理（`/api/memory`、`/api/skills*` 含导入导出、`/api/plugins`、`/api/builtin-plugins`、`/api/subagents`）、外观与平台（`/api/appearance*`、`/api/termux/tools`）。
+- **WebSocket（`/ws`）**：16 类客户端上行消息（对话含单轮切模、转向、重试/继续/编辑重发、回滚、会话管理、`replay` 补放、审批决策、上下文与可见性）与服务端状态帧（含 `hitl_resolved`、`replay_done`/`replay_gap`）/ Agent 执行流帧（均带 `event_seq`）。
 - **CLI 入口**：`start` / `stop` / `restart` 子命令与 `-config` / `-workdir` / `-no-open` / `-continue` / `-resume` 选项。
 - **外部插件协议**：MCP stdio（`mcp`）、MCP Streamable HTTP（`mcp-http`）、HTTP Webhook（`http`）、wazero WASM ABI（`wasm`）。
-- **模型可见能力**：16 个内置工具、6 个内置插件（`skill_creator`、`multi_agent`、`plan`、`goal_mode`、`vulnerability_research`、`reverse_analysis`）及工作区技能约定（`.codeforge/skills/<slug>/SKILL.md`）。
+- **模型可见能力**：17 个内置工具（新增 `skill_read_resource`）、内置插件内核 v2（6 个内置插件：`skill_creator`、`multi_agent`、`plan`、`goal_mode`、`vulnerability_research`、`reverse_analysis`）及四层技能引擎 v2（`builtin < global < compat < workspace`）。
 
 ### 复用清单（新增能力前先查找复用）
 
@@ -84,12 +89,16 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 | --- | --- |
 | 错误分类与友好文案 | `pkg/errs` (`Classify` / `Kind` / `FriendlyOr`) |
 | 平台差异与进程组 | `pkg/platform` (`Shell` / `StartGrouped` / `CloseGroup`) |
-| 会话运行域透传 | `pkg/tools` (`SessionFrom` / `WithSession`) |
+| 会话运行域与权威执行记录 | `pkg/tools` (`SessionFrom` / `WithSession` / `ExecutionRecord` / `ToolHook`) |
 | 安全字符串截断 | `pkg/tools/executor.go` (`truncateString`) |
-| 审计日志（nil 安全） | `pkg/security` (`AuditLogger`) |
+| 审计日志（nil 安全） | `pkg/security` (`AuditLogger` / `ConfigErrors`) |
+| 多模型热池与跨模型历史适配 | `pkg/llm/pool.go` (`ModelPool`), `pkg/agent/history_adapter.go` (`AdaptMessagesForModel`) |
+| 内置插件内核与钩子 | `pkg/plugins` (`Registry` / `PromptContributor` / `TurnHook` / `ToolHookProvider`) |
+| 四层技能引擎与安全打包 | `pkg/skills` (`Engine` / `Parse` / `RenderBody` / `ExportZip` / `ImportZip`) |
+| 服务端审批托管与事件重放 | `pkg/server/approval_broker.go` (`ApprovalBroker` / `EventLog`) |
 | 远端工具适配 | `pkg/tools/plugins/loader.go` (`RemoteTool`) |
 | 文件撤销抽象 | `pkg/server/server.go` (`Undoer`) |
-| 上下文预算与四档压缩 | `pkg/agent` (`prepareMessagesBudget` / `Compress`) |
+| 上下文预算、微压缩与四档压缩 | `pkg/agent` (`Microcompact` / `prepareMessagesBudget` / `Compress`) |
 | 系统提示与项目记忆 | `pkg/agent/prompt.go`, `pkg/agent/project_memory.go`（`AGENTS.md` 优先于 `CLAUDE.md`） |
 | 媒体能力门 | `pkg/agent/capability.go` (`mediaVerdict` / `ForgetMediaCapability`) |
 | 客户端 RPM 节流 | `pkg/llm/ratelimit.go` (`reserve` / `AcquireSlot`) |
@@ -105,6 +114,7 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
   - 严禁直接调用 `os.*` / `exec.*` / `filepath.Walk` / `filepath.EvalSymlinks`，一律通过 `backend.Backend`（受 `layering_test.go` AST 断言约束；仅撤销 scratch、命令扫描宿主 `~`、宿主浏览器渲染三类例外须登记在 `allowed` 表）。
   - 所有写工作区工具必须完整执行五件套：`noWorkspace()` + `ResolveChecked*` + `casWrite`/`casEdit`/`casRemove` + `snapshot` + `markReadSeen`。
 - **新增 YAML 配置加载点**：必须接入 `expandEnvYAML`；未设置的环境变量按空处理并在启动日志点名，不中断启动。界面可改项统一走 `config/state.go` 的 `SaveState`，禁止调用 `SaveWholeConfig()`。
+- **新增内置插件**：在 `pkg/plugins/` 实现 `Plugin` 接口（可选实现 `PromptContributor` / `ToolContributor` / `TurnHook` / `ToolHookProvider`）并在 `cmd/agent/main.go` 注册一次，严禁在 `config`、`pkg/server` 或 `pkg/agent` 添加按插件 ID 硬编码的 switch 分支。
 - **修改子智能体策略或目标模式**：子智能体上限必须在 Agent、调度器、工具 schema 三处同步；目标模式审查者必须与 `goal_verify` 一并注册并传入真实 `audit`。
 - **修改前端 `web/dist/ui.js`**：新增请求优先走统一 `api()` 封装，避免裸 `fetch`；改动后必须运行 `make test-web` 全部测试（源码结构断言需同步更新）。
 
@@ -142,12 +152,11 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 
 ## Active migrations and known limits
 
-- **进行中目标**：权威 `ExecutionRecord`（统一审计/事件/检查点）、工作区会话化（解除进程级单工作区限制）、ReAct 循环状态化与多 `tool_call` 批并发、事件序号重放。
+- **进行中目标**：工作区会话化（解除进程级单工作区限制，允许跨项目并发会话）。
 - **已知边界（修复后删除）**：
-  - `ScopeChecker` / `DiffProvider` / `ReadGate` / `TimeoutPolicy` 仍为运行时类型断言（`delete_file` 与 `create_skill` 暂缺 `DiffProvider`）。
-  - 尚无 OS 级沙箱；命令黑名单正则末尾锚定可被拼接绕过。
-  - 未决审批挂在单条 WS 连接的 `wsApprover` 上，刷新页面后丢失；WS `CheckOrigin` 目前仅放行本机回环地址。
-  - `Server.cfg` 并发读写尚无锁保护；`History.cache` 与 `FS.pathLocks` 只增不减；`markReadSeen` 达 20000 条时清空全表。
+  - `ScopeChecker` / `DiffProvider` / `ReadGate` / `TimeoutPolicy` 仍为运行时类型断言（写/删工作区工具的 `DiffProvider` 覆盖已由 `Registry.MissingDiffTools` 与 `side_effect_test.go` 强制锁住）。
+  - 尚无 OS 级沙箱；命令黑名单仍属基于正则的文本防线。
+  - `History.cache` 与 `FS.pathLocks` 只增不减；`markReadSeen` 达 20000 条时清空全表。
   - 撤销还原 `FS.restore` 未再次过 `checkScope`；单次 CAS 读峰值与 `checkpoints.old_content` 无硬大小上限；CAS 仅保证进程内互斥。
   - `checkpoints.go` 路径大小写折叠仅在 Windows 生效；`run.json` 中令牌明文落盘；文件围栏在 `pkg/server` 尚存两处词法副本（`pathWithin`、`attachmentRelative`）。
   - 能力记忆为进程级（重启清空）；视频 token 按 1 token/KiB 估算；`isUnsupportedMediaMessage` 依赖拒收文案列表匹配。

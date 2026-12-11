@@ -45,10 +45,12 @@
 
 | 路径 | 方法 | 鉴权 | 说明 | 请求参数 / Body | 响应核心字段 |
 |---|---|---|---|---|---|
-| `/api/config` | `GET` | Cookie | 读取脱敏后的运行配置视图（不含明文 Key） | — | `{provider, permission, base_url, model, display_name, max_tokens, max_steps, temperature, retry_max_attempts, retry_mode, retry_interval_sec, api_key_set, api_key_masked, platform, work_dir, tools, model_in_library, thinking}` |
-| `/api/config` | `POST` | Cookie | 热更新 LLM / 重试 / 步数配置并写入运行状态 | `{provider?, base_url?, api_key?, model?, max_tokens?, temperature?, max_steps?, retry_max_attempts?(1~15), retry_mode?("fixed"\|"backoff"), retry_interval_sec?(1~60)}` | `{ok: true, config}` |
-| `/api/perm` | `GET` | Cookie | 查询当前安全权限模式 | — | `{mode}`（`readonly` / `ask` / `auto`） |
-| `/api/perm` | `POST` | Cookie | 热切换权限模式并持久化 | `{mode: "readonly"\|"ask"\|"auto"}` | `{ok: true, mode}` |
+| `/api/config` | `GET` | Cookie | 读取脱敏后的运行配置视图（不含明文 Key） | — | `{provider, permission, base_url, model, display_name, max_tokens, max_steps, temperature, retry_max_attempts, retry_mode, retry_interval_sec, api_key_set, api_key_masked, platform, work_dir, tools, pinned_models, model_in_library, thinking}` |
+| `/api/config` | `POST` | Cookie | 热更新 LLM / 重试 / 步数配置并写入运行状态（LLM 变更同时失效 ModelPool） | `{provider?, base_url?, api_key?, model?, max_tokens?, temperature?, max_steps?, retry_max_attempts?(1~15), retry_mode?("fixed"\|"backoff"), retry_interval_sec?(1~60)}` | `{ok: true, config}` |
+| `/api/perm` | `GET` | Cookie | 查询当前安全权限模式 | — | `{mode}`（`readonly` / `ask` / `accept_edits` / `auto`） |
+| `/api/perm` | `POST` | Cookie | 热切换权限模式并持久化（`accept_edits` 对工作区内写/改自动放行，命令与删除仍审批） | `{mode: "readonly"\|"ask"\|"accept_edits"\|"auto"}` | `{ok: true, mode}` |
+| `/api/doctor` | `GET` | Cookie | 运行态系统自检（模型密钥/热池、策略正则有效性、Diff 契约、工作区、插件与技能状态） | — | `{status("ok"\|"warn"\|"error"), platform, cached_models, checks:[{name, status, detail}]}` |
+| `/api/cost` | `GET` | Cookie | 按模型聚合查询持久化 Token 消耗与提示词缓存命中率 | Query: `session_id?` | `{global:{models, summary}, session_id?, session?:{models, summary}}` |
 | `/api/notify` | `GET` | Cookie | 查询系统完成通知偏好 | — | `{enabled, min_interval_ms}` |
 | `/api/notify` | `POST` | Cookie | 开关任务完成系统通知并持久化 | `{enabled: bool}` | `{ok: true, enabled}` |
 
@@ -56,14 +58,16 @@
 
 | 路径 | 方法 | 鉴权 | 说明 | 请求参数 / Body | 响应核心字段 |
 |---|---|---|---|---|---|
-| `/api/providers/list` | `GET` | Cookie | 列出供应商库与模型库（含 `active` 模型 id） | — | `{models, providers, active}` |
-| `/api/providers/save` | `POST` | Cookie | 新增或按 `id` 更新供应商；若影响当前生效模型则立即热切换 | `{id, name?, base_url, protocol("openai"\|"anthropic"), key_source("env"\|"plain"), key_name?, key_value?, key_touched?, disabled?}` | `{ok: true, hot, providers, models, key_plain?}` |
-| `/api/providers/delete` | `POST` | Cookie | 删除供应商，并将连接信息内联回其下模型避免失联 | `{provider}` | `{ok: true, detached, providers, models}` |
-| `/api/models/list` | `GET` | Cookie | 列出脱敏模型库与供应商库 | — | `{models, providers, active}` |
-| `/api/models/save` | `POST` | Cookie | 新增或按 `id` 更新模型条目；若为当前生效模型则热切换 | `{id, name?, provider_id?, base_url?, protocol?, key_source?, key_name?, key_value?, inherit_key?, ctx_in?, ctx_out?, vision?(三态 *bool), video?(三态 *bool), rpm?}` | `{ok: true, models, providers}` |
-| `/api/models/save_batch` | `POST` | Cookie | 批量添加模型（已存在条目跳过不覆盖） | `{models:[{id,name?}], provider_id?, base_url?, protocol?, key_source?, key_name?, key_value?, ctx_in?, ctx_out?}` | `{ok: true, added, skipped, failed, added_ids, skipped_ids, failed_ids, models, providers}` |
-| `/api/models/delete` | `POST` | Cookie | 从模型库删除条目（不中断当前运行会话） | `{model}` | `{ok: true, models}` |
-| `/api/models/apply` | `POST` | Cookie | 将库中模型应用为当前生效模型并热切换；超窗时先自动压缩再复核（仍超返回 `409`） | `{model, key_value?, session_id?}` | `{ok: true, config}`；超窗返回 `409 {ok:false, error, code:"context_overflow"}` |
+| `/api/providers/list` | `GET` | Cookie | 列出供应商库、模型库、当前全局 `active` 模型与 `pinned` 常用列表 | — | `{models, providers, active, pinned}` |
+| `/api/providers/save` | `POST` | Cookie | 新增或按 `id` 更新供应商；失效 ModelPool 缓存，若影响当前生效模型则立即热切换 | `{id, name?, base_url, protocol("openai"\|"anthropic"), key_source("env"\|"plain"), key_name?, key_value?, key_touched?, disabled?}` | `{ok: true, hot, providers, models, key_plain?}` |
+| `/api/providers/delete` | `POST` | Cookie | 删除供应商，将连接信息内联回其下模型并失效 ModelPool 缓存 | `{provider}` | `{ok: true, detached, providers, models}` |
+| `/api/models/list` | `GET` | Cookie | 列出脱敏模型库、供应商库与常用固定列表 | — | `{models, providers, active, pinned}` |
+| `/api/models/save` | `POST` | Cookie | 新增或按 `id` 更新模型条目并失效对应 ModelPool 句柄；若为当前生效模型则热切换 | `{id, name?, provider_id?, base_url?, protocol?, key_source?, key_name?, key_value?, inherit_key?, ctx_in?, ctx_out?, vision?(三态 *bool), video?(三态 *bool), rpm?}` | `{ok: true, models, providers}` |
+| `/api/models/save_batch` | `POST` | Cookie | 批量添加模型（已存在条目跳过不覆盖，新增条目同步失效 ModelPool） | `{models:[{id,name?}], provider_id?, base_url?, protocol?, key_source?, key_name?, key_value?, ctx_in?, ctx_out?}` | `{ok: true, added, skipped, failed, added_ids, skipped_ids, failed_ids, models, providers}` |
+| `/api/models/delete` | `POST` | Cookie | 从模型库删除条目并失效 ModelPool 对应句柄（不中断当前运行会话） | `{model}` | `{ok: true, models}` |
+| `/api/models/apply` | `POST` | Cookie | 将库中模型应用为全局默认生效模型并热切换；超窗时先自动压缩再复核（仍超返回 `409`） | `{model, key_value?, session_id?}` | `{ok: true, config}`；超窗返回 `409 {ok:false, error, code:"context_overflow"}` |
+| `/api/models/pinned` | `GET` | Cookie | 查询输入栏快速切换区固定的常用模型 ID 列表 | — | `{pinned: [string]}` |
+| `/api/models/pinned` | `POST` | Cookie | 更新并持久化常用固定模型 ID 列表（自动去重清洗） | `{models: [string]}` | `{ok: true, pinned: [string]}` |
 | `/api/models/test` | `POST` | Cookie | 流式连通测试（走客户端 RPM 节流）；可选逐档实测输入上下文窗口（1M 降至 8K） | `{provider_id?, protocol?, base_url?, model, key_source?, key_name?, key_value?, probe_context?}` | `{ok, status?, error?, probe?, ctx_in?}` |
 | `/api/models/discover` | `POST` | Cookie | 拉取上游 `/models`（回退 `/v1/models`）模型清单 | `{provider_id?, protocol?, base_url?, key_source?, key_name?, key_value?}` | `{ok, models:[{id,name?,in_library?}], count?, endpoint?, key_from_active?, error?}` |
 
@@ -92,6 +96,7 @@
 | `/api/sessions` | `DELETE` | Cookie | 删除指定会话并清理关联外置结果目录 | Query: `id` | `{ok: true}` |
 | `/api/sessions/rewind` | `GET` | Cookie | 查询会话的检查点步骤列表与最近 3 条可编辑用户消息 | Query: `id` | `{steps, editables}` |
 | `/api/sessions/rewind` | `POST` | Cookie | 按检查点将工作区文件回滚到 `to_step` 之前（不改对话历史） | `{id, to_step}` | `{ok: true, result}` |
+| `/api/sessions/model` | `POST` | Cookie | 为指定会话独立绑定/切换模型（走 ModelPool 热切换，不动全局默认与其它会话；`model_id` 传空恢复跟随全局默认） | `{session_id, model_id}` | `{ok: true, session_id, model_id, display_name, context}`；超窗返回 `409 {ok:false, error, code:"context_overflow"}` |
 | `/api/context/compress` | `POST` | Cookie | 主动触发会话较早历史的摘要压缩（运行中/无可压缩返回 `409`，上游失败返回 `502`） | `{session_id?}` | `{ok: true, session_id, summarized, added, before, after, budget}` |
 | `/api/undo` | `POST` | Cookie | 撤销最近一次文件写入快照 | — | `{ok, path?, remaining?, message?}` |
 | `/api/diff` | `GET` | Cookie | 基于会话检查点按需计算文件当前内容与改动前的 unified diff | Query: `session_id`, `path`, `step?` | `{path, step?, existed?, diff, added?, removed?, compare?("current"), note?}` |
@@ -104,13 +109,18 @@
 | `/api/memory` | `POST` | Cookie | 新增一条用户记忆 | `{content}` | `{ok: true, items}` |
 | `/api/memory` | `PATCH` | Cookie | 更新指定记忆内容 | `{id, content}` | `{ok: true, items}` |
 | `/api/memory` | `DELETE` | Cookie | 删除指定记忆 | Query: `id` | `{ok: true}` |
-| `/api/skills` | `GET` | Cookie | 列出当前工作区已加载的技能（只读，来源于 `.codeforge/skills/*/SKILL.md`） | — | `{items:[{name, display_name, description, triggers, enabled, path}]}` |
+| `/api/skills` | `GET` | Cookie | 列出四层合并后的全部生效技能（含层级、参数、附属资源、模型/工具提示与正文） | — | `{items:[{name, display_name, description, triggers, trigger_spec, args, model_hint, tool_allow, resources, metadata, enabled, scope, path, body}]}` |
+| `/api/skills` | `POST` | Cookie | 在指定层级（`workspace` / `global`）创建或更新技能及附属资源文件 | `{name, scope?, display_name?, description?, triggers?, trigger_spec?, args?, model_hint?, tool_allow?, metadata?, enabled?, body, files?}` | `{ok: true, name, scope, path}` |
+| `/api/skills` | `PATCH` | Cookie | 切换指定层级技能的 `enabled` 开关并原子写回 `SKILL.md` | `{name, scope?, enabled}` | `{ok: true, name, enabled}` |
+| `/api/skills` | `DELETE` | Cookie | 删除指定层级（`workspace` / `global`）下的技能目录 | Query: `name`, `scope?` | `{ok: true, name}` |
+| `/api/skills/export` | `GET` | Cookie | 将指定技能及其附属资源打包为标准 `.zip` 下载 | Query: `name` | `application/zip` 二进制流（`<name>.zip`） |
+| `/api/skills/import` | `POST` | Cookie | 安全导入技能 `.zip` 包（防 zip bomb、符号链接与路径穿越） | Query: `scope?("workspace"\|"global")`，`multipart/form-data`（`file`）或原始 zip body | `{ok: true, name, scope, resources, path}` |
 | `/api/plugins` | `GET` | Cookie | 列出已配置的外部插件及其当前加载状态 | — | `{items:[{name, display_name, description, type, command, args, endpoint, path, enabled, configured}]}` |
 | `/api/plugins` | `POST` | Cookie | 新增外部 MCP 插件（`mcp` stdio 或 `mcp-http` Streamable HTTP）并增量热加载 | `{name, display_name?, type?("mcp"\|"mcp-http"), command?, args?, endpoint?, description?, env?}` | `{ok: true, warning}` |
 | `/api/plugins` | `PATCH` | Cookie | 启停外部插件并增量热加载/卸载 | `{name, enabled}` | `{ok: true, warning}` |
 | `/api/plugins` | `DELETE` | Cookie | 删除外部插件并立即卸载其进程与工具 | Query: `name` | `{ok: true}` |
-| `/api/builtin-plugins` | `GET` | Cookie | 列出全部内置插件及其启停状态、触发词与可调参数描述符 | — | `{items:[{id, name, purpose, when_to_use, enabled, triggers, setting?}]}` |
-| `/api/builtin-plugins` | `PATCH` | Cookie | 启停内置插件或更新其数值参数（如 `goal_mode` 自循环轮数）并热生效 | `{id, enabled?(*bool), value?(*int)}` | `{ok: true, enabled}` |
+| `/api/builtin-plugins` | `GET` | Cookie | 由插件内核 v2 元数据驱动列出全部内置插件、激活模式、触发/关闭词与动态 `settings_schema` | — | `{items:[{id, name, purpose, when_to_use, enabled, triggers, close_triggers, activation, settings_schema, settings, setting?}]}` |
+| `/api/builtin-plugins` | `PATCH` | Cookie | 启停内置插件或更新动态 `settings`（兼容旧 `value` 数值参数），热生效并落盘 | `{id, enabled?(*bool), settings?(map), value?(*int)}` | `{ok: true, enabled, settings?}` |
 | `/api/subagents` | `GET` | Cookie | 查询子智能体（多智能体协作）运行策略 | — | `{enabled, max_concurrent, max_allowed, max_steps, max_steps_allowed, steps_inherit, steps_effective, allow_write, allow_delete, allow_memory}` |
 | `/api/subagents` | `POST` | Cookie | 热更新子智能体策略并持久化（指针语义，传哪些改哪些） | `{enabled?, max_concurrent?, max_steps?, allow_write?, allow_delete?, allow_memory?}` | `{ok: true, settings}` |
 
@@ -129,15 +139,15 @@
 
 ## 3. WebSocket 实时协议
 
-- **端点**：`GET /ws`（需 `codeforge_token` Cookie；`Origin` 校验目前仅允许空或含 `127.0.0.1` / `localhost` / `[::1]`）。
-- **源码位置**：`pkg/server/ws_handler.go`、`pkg/agent/agent.go`。
-- **并发语义**：同一条 WS 连接支持同工作区内多会话并行运行，每会话独立取消槽；所有运行事件均由 WS 层统一附加 `session_id`。
+- **端点**：`GET /ws`（需 `codeforge_token` Cookie；`Origin` 校验采用严格 URL 解析：允许空 Origin、与 `r.Host` 完全同源（原生支持局域网 IP 访问），或请求与来源主机均为严格本机回环地址）。
+- **源码位置**：`pkg/server/ws_handler.go`、`pkg/server/approval_broker.go`、`pkg/agent/agent.go`。
+- **并发与断连语义**：同一条 WS 连接支持同工作区内多会话并行运行；HITL 审批由服务端 `ApprovalBroker` 托管，页面刷新或存在其它标签页时不会丢失未决审批；运行事件均带 `session_id` 与会话单调递增 `event_seq`（支持断线重连 `replay` 补放）。
 
 ### 3.1 客户端上行消息（`wsMessage`）
 
 | `type` | 必填 / 常用字段 | 语义说明 |
 |---|---|---|
-| `user_message` | `session_id?`, `text`, `attachments?`, `thinking?` | 发起新一轮对话（`session_id` 为空时自动创建会话）；支持暂存附件路径与思考强度 |
+| `user_message` | `session_id?`, `text`, `attachments?`, `thinking?`, `model_id?` | 发起新一轮对话（`session_id` 为空时自动创建会话）；支持暂存附件路径、思考强度与单轮临时 `model_id` 覆盖 |
 | `steer` | `session_id`, `text`, `thinking?` | 运行中转向：在当前循环下一个步骤边界并入新指令；若该会话空闲则退化为 `user_message` |
 | `regenerate` | `session_id`, `thinking?` | 撤回最后一轮助手回复并按原提问重新生成 |
 | `edit_user_message` | `session_id`, `back`, `text`, `rollback_files?(默认 true)`, `thinking?` | 编辑倒数第 `back` 条用户提问并重跑，默认连带回滚其后的文件改动 |
@@ -147,11 +157,12 @@
 | `checkpoints` | `session_id` | 拉取当前会话检查点列表、可编辑白名单与 `resume_back` 锚点 |
 | `new_session` | `title?` | 在当前工作区创建新会话并推送初始化帧 |
 | `list_sessions` | — | 拉取全部未归档会话列表 |
-| `load_session` | `session_id` | 切换到指定会话：尝试同步切换工作区，并下发历史快照、上下文、Todo 与检查点 |
-| `hitl_decision` | `approval_id`, `approved` | 回传人工审批决定（批准 / 拒绝） |
-| `context` | `session_id` | 主动查询指定会话当前上下文占用与统计 |
+| `load_session` | `session_id` | 切换到指定会话：尝试同步切换工作区，下发历史快照、上下文、Todo、检查点及该会话未决审批 |
+| `replay` | `session_id`, `last_seq` | 断线重连后按 `last_seq` 请求补放缓冲窗口内遗漏的事件帧及未决审批 |
+| `hitl_decision` | `approval_id`, `approved` | 回传人工审批决定（批准 / 拒绝；可由刷新或其它标签页提交） |
+| `context` | `session_id` | 主动查询指定会话当前上下文占用与生效模型统计 |
 | `visibility` | `hidden` | 上报页面前后台可见性，用于系统完成通知抑制 |
-| `cancel` | `session_id?` | 打断指定会话当前运行轮次（`session_id` 为空且仅一个会话在跑时停该会话） |
+| `cancel` | `session_id?` | 打断指定会话当前运行轮次（含断连托管中的后台轮次） |
 
 ### 3.2 服务端下行帧
 
@@ -159,26 +170,29 @@
 
 | `type` | 核心字段 | 触发时机与语义 |
 |---|---|---|
-| `ready` | `sessions`, `tools`, `config` | WS 建连成功首帧 |
+| `ready` | `sessions`, `tools`, `config`, `running_sessions` | WS 建连成功首帧（随后自动补推所有未决 `hitl_request`） |
 | `session` | `session_id`, `title?` | 新建会话或运行轮次启动时确认会话 ID |
 | `sessions` | `items` | 会话列表更新（新建、本轮收尾或响应 `list_sessions`） |
-| `busy` | `session_id` | 指定会话进入运行态 |
-| `idle` | `session_id?`, `reason?`, `note?` | 指定会话退出运行态或取消复位 |
+| `busy` | `session_id`, `event_seq` | 指定会话进入运行态 |
+| `idle` | `session_id?`, `event_seq?`, `reason?`, `note?` | 指定会话退出运行态或取消复位 |
 | `history` | `session_id`, `title?`, `messages` | 切换会话或历史被截断后下发完整消息快照 |
-| `context` | `session_id`, `used`, `raw`, `budget`, `messages`, `percent`, `compressed`, `over_budget`, `summarized`, `window`, `reserve`, `model`, `model_id`, `total_tokens`, `cache_hit`, `cache_miss` | 上下文占用与累计用量快照 |
+| `context` | `session_id`, `used`, `raw`, `budget`, `messages`, `percent`, `compressed`, `over_budget`, `summarized`, `window`, `reserve`, `model`, `model_id`, `session_model_id`, `default_model_id`, `total_tokens`, `cache_hit`, `cache_miss` | 会话生效模型上下文占用与累计用量快照 |
 | `todo` | `session_id`, `todos` | 任务清单实时刷新 |
 | `checkpoints` | `session_id`, `steps`, `editables`, `resume_back` | 检查点列表、可编辑用户消息白名单及断点续跑锚点 |
-| `subagent` | `subagent:{id, mode, status, detail, summary?}` | 子智能体与目标模式审查者实时进度推送 |
+| `subagent` | `session_id`, `event_seq`, `subagent:{id, mode, status, detail, summary?}` | 子智能体与目标模式审查者实时进度推送 |
 | `steer_queued` | `session_id` | 中途转向指令已入队确认 |
 | `workspace_blocked` | `text` | 切换跨项目会话但存在后台任务无法切工作区时的独立提示帧 |
-| `hitl_request` | `approval_id`, `session_id`, `tool`, `action`, `reason`, `detail`, `diff`, `subagent_id?`, `subagent_mode?` | 触发人工审批卡片，等待客户端 `hitl_decision` |
+| `hitl_request` | `approval_id`, `session_id`, `tool`, `action`, `reason`, `detail`, `diff`, `subagent_id?`, `subagent_mode?` | 触发人工审批卡片，等待任意在线标签页回传 `hitl_decision` |
+| `hitl_resolved` | `approval_id`, `session_id`, `approved`, `cancelled` | 审批已被决议或取消时广播，供多标签页同步收起卡片 |
+| `replay_done` | `session_id`, `latest_seq` | `replay` 补放完成确认 |
+| `replay_gap` | `session_id`, `latest_seq` | 请求的 `last_seq` 早于环形缓冲窗口，提示前端回退全量 `load_session` |
 
-#### Agent 执行流帧（`pkg/agent.Event`，均带 `session_id`）
+#### Agent 执行流帧（`pkg/agent.Event`，均带 `session_id` 与 `event_seq`）
 
 | `type` | 核心字段 | 语义说明 |
 |---|---|---|
 | `user` | `text` | 本轮用户输入已入历史 |
-| `step` | `step` | 新 ReAct 步骤开始（会话级单调递增） |
+| `step` | `step`, `model_id` | 新 ReAct 步骤开始（会话级单调递增，含本步实际路由模型 ID） |
 | `text` | `text` | 助手正文流式增量 |
 | `reasoning` | `text` | 思考过程流式增量 |
 | `tool_pending` | `tool_name` | 工具调用参数正在流式生成（尚未执行） |
@@ -245,33 +259,36 @@ codeforge restart  [-config DIR] [-workdir DIR] [-no-open] [-continue] [-resume 
 | `search_files` | `none` | 默认启用 | 纯 Go 目录内容子串检索（支持文件名 glob 与大小写选项） |
 | `find_files` | `none` | 默认启用 | 按文件名模式查找工作区文件 |
 | `tool_result_read` | `none` | 默认启用 | 按短 ID（`tr_*`）分页回读被 `ToolOutStore` 外置的超大工具结果 |
+| `skill_read_resource` | `none` | 默认启用 | 按需读取已加载技能目录内的附属参考文档/模板（防 `..` 与软链逃逸，上限 256 KiB） |
 | `write_file` | `write` | 默认启用 | 新建或覆盖写入工作区文件（CAS + 先读后写 + 原子落盘 + 快照撤销 + 预览 diff） |
 | `edit_file` | `write` | 默认启用 | 单次或批量精确旧串替换（CAS + 先读后写 + 原子落盘 + 快照撤销 + 预览 diff） |
-| `delete_file` | `destructive` | 默认启用 | 删除工作区文件（需先读过 + CAS + 快照撤销） |
-| `run_command` | `external`（只读白名单命令可动态收窄为 `none`） | 默认启用 | 跨平台异步执行 Shell 命令（进程组隔离 + 危险命令黑名单） |
+| `delete_file` | `destructive` | 默认启用 | 删除工作区文件（需先读过 + CAS + 快照撤销 + 预览 diff） |
+| `run_command` | `external`（只读白名单命令可动态收窄为 `none`） | 默认启用 | 跨平台异步执行 Shell 命令（进程组隔离 + 加固命令黑名单） |
 | `save_memory` | `write` | 默认启用 | 写入当前工作区长期用户记忆（SQLite） |
 | `todo_write` | `write` | 默认启用 | 整体替换并持久化当前会话任务清单，实时推送前端 |
 | `web_fetch` | `external` | `web.enabled=true` | 抓取公网 HTTP(S) 网页正文（内置 SSRF 私网拦截与代理回落） |
 | `web_search` | `external` | `web.enabled=true` 且配置搜索后端 | 联网搜索（支持 Tavily / SearxNG） |
-| `create_skill` | `write` | 内置插件 `skill_creator` 开启 | 创建或迭代工作区 `.codeforge/skills/<name>/SKILL.md` |
+| `create_skill` | `write` | 内置插件 `skill_creator` 开启 | 创建或迭代工作区 / 全局（`scope=global`）技能及附属资源文件（带 `DiffProvider` 预览） |
 | `delegate_subagents` | 未显式声明（只读模式按最严拒绝） | 内置插件 `multi_agent` 开启 | 并行委派最多 5 个互不重叠的 `explore` / `implement` 子智能体 |
 | `goal_verify` | 未显式声明（只读模式按最严拒绝） | 内置插件 `goal_mode` 开启 | 启动独立只读+命令审查者实际运行验证目标，带证据返回判定结论 |
 
-### 6.2 内置插件触发入口
+### 6.2 内置插件触发入口（Plugin Kernel v2）
 
-源码见 `pkg/agent/builtin_plugins.go`，通过 `/api/builtin-plugins` 启停。
+源码见 `pkg/plugins/`（`kernel.go`、`registry.go`、`builtin.go`），单点注册、元数据驱动，通过 `/api/builtin-plugins` 启停与动态配置；`session_engaged` 会话态持久化于 SQLite `plugin_session_states`。
 
-| 插件 `id` | 展示名 | 触发方式 / 触发词 | 关闭词 | 关联工具 |
+| 插件 `id` | 展示名 | 激活模式与触发词 | 关闭词 | 关联工具 / 硬约束 |
 |---|---|---|---|---|
-| `skill_creator` | Skill Creator | 常驻注入（按调用时机启用） | — | `create_skill` |
-| `multi_agent` | Multi-Agent | 常驻注入（按调用时机启用） | — | `delegate_subagents` |
-| `plan` | Plan（计划模式） | 常驻注入，响应 `@plan` 或规划类请求 | — | 无（复用只读工具） |
-| `goal_mode` | 目标模式 | `@goal_mode`、`@目标模式`（开启后跨步保持直至通过） | — | `goal_verify` |
-| `vulnerability_research` | 漏洞挖掘 | `@vuln_hunt`、`@security_audit`、`@漏洞挖掘`、`@vulnerability_research` | `@结束审计`、`@结束漏洞挖掘` | 无（会话态持续注入） |
-| `reverse_analysis` | 逆向分析 | `@reverse_analysis`、`@逆向分析` | `@结束分析`、`@结束逆向分析` | 无（会话态持续注入） |
+| `skill_creator` | Skill Creator | `always`（常驻静态注入） | — | `create_skill` |
+| `multi_agent` | Multi-Agent | `always`（常驻静态注入） | — | `delegate_subagents` |
+| `plan` | Plan（计划模式） | `always`（命中 `@plan` / `@计划模式` 进入硬只读锁） | `@exit_plan`、`@结束计划` | `BeforeModel` 仅暴露只读工具 + `ToolHook` 双重拦截写操作 |
+| `goal_mode` | 目标模式 | `trigger_once`（`@goal_mode` / `@目标模式` / `@目标`；账本打开期间持续生效） | — | `goal_verify` + `BeforeFinish` 硬门控（未验证拦截收尾）+ `max_rounds` 动态设置 |
+| `vulnerability_research` | 漏洞挖掘 | `session_engaged`（`@vuln_hunt`、`@security_audit`、`@漏洞挖掘`、`@vulnerability_research`） | `@结束审计`、`@结束漏洞挖掘` | SQLite 持久化多轮会话态 |
+| `reverse_analysis` | 逆向分析 | `session_engaged`（`@reverse_analysis`、`@逆向分析`） | `@结束分析`、`@结束逆向分析` | SQLite 持久化多轮会话态 |
 
-### 6.3 技能文件约定
+### 6.3 技能引擎 v2 约定
 
-- **目录位置**：`<workspace>/.codeforge/skills/<slug>/SKILL.md`（`slug` 匹配 `^[a-z0-9][a-z0-9_-]{0,39}$`）。
-- **Frontmatter 字段**：`name`、`display_name`、`description`、`triggers`（逗号分隔）、`enabled`（默认 `true`）。
-- **唤起方式**：用户消息包含 `@<name>` 或命中任一触发词（子串、忽略大小写）时，当轮注入对应技能正文。
+源码见 `pkg/skills/`（`parser.go`、`loader.go`、`package.go`）。
+
+- **四层目录与覆盖优先级（低 -> 高）**：`builtin`（内嵌只读） < `global`（`~/.codeforge/skills/<slug>/`，可用 `CODEFORGE_SKILLS_DIR` 覆盖） < `compat`（`<workspace>/.claude/skills/` 与 `.agents/skills/`） < `workspace`（`<workspace>/.codeforge/skills/<slug>/`）；`slug` 须匹配 `^[a-z0-9][a-z0-9_-]{0,39}$`。
+- **Frontmatter 字段（`yaml.v3` 完整解析）**：`name`、`display_name`、`description`、`triggers`（兼容逗号字符串、字符串数组或 `{keywords, regex, files}` 对象）、`args`（`[{name, description, required, default}]`）、`model_hint`、`tool_allow`、`metadata`、`enabled`（默认 `true`）。
+- **唤起与渐进式披露**：常驻静态区仅注入精简索引；命中 `@<name>` / 关键词 / 正则 / 文件 glob 时在动态区展开 `{{arg}}` 参数模板（支持 `@skill k=v` 传参）并列出附属资源清单，按需经 `skill_read_resource` 读取；支持 `.zip` 安全导入导出。

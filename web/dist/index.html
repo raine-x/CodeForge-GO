@@ -160,9 +160,10 @@
                   <span class="perm-icon">🛡</span><span class="perm-label">请求</span>
                 </button>
                 <div id="perm-pop" class="popup hidden">
-                  <button type="button" class="pop-opt" data-perm="readonly">只读</button>
-                  <button type="button" class="pop-opt" data-perm="ask">请求</button>
-                  <button type="button" class="pop-opt perm-opt-auto" data-perm="auto">自主</button>
+                  <button type="button" class="pop-opt" data-perm="readonly" title="仅允许只读操作，拒绝一切写/删/命令">只读</button>
+                  <button type="button" class="pop-opt" data-perm="ask" title="所有写、删与命令操作均需人工审批">请求</button>
+                  <button type="button" class="pop-opt" data-perm="accept_edits" title="工作区内文件写/改自动放行，执行命令与删除仍需审批">编辑自动</button>
+                  <button type="button" class="pop-opt perm-opt-auto" data-perm="auto" title="全部非黑名单操作自动放行">自主</button>
                 </div>
               </div>
             </div>
@@ -305,8 +306,28 @@
           <div class="settings-card">
             <div class="row">
               <div class="row-main">
+                <div class="row-title">模型用量与缓存统计</div>
+                <div class="row-desc">按模型汇总持久化 Token 消耗与提示词缓存命中率（含当前会话与全局累计）</div>
+              </div>
+              <button type="button" id="cost-refresh" class="btn">刷新统计</button>
+            </div>
+            <div id="cost-summary" class="diag-body"></div>
+          </div>
+          <div class="settings-card">
+            <div class="row">
+              <div class="row-main">
+                <div class="row-title">系统运行自检</div>
+                <div class="row-desc">检查模型密钥与热池、安全策略正则、工具预览契约、插件内核与技能引擎状态</div>
+              </div>
+              <button type="button" id="doctor-run" class="btn">运行自检</button>
+            </div>
+            <div id="doctor-items" class="diag-body"></div>
+          </div>
+          <div class="settings-card">
+            <div class="row">
+              <div class="row-main">
                 <div class="row-title">界面</div>
-                <div class="row-desc">重新加载当前页面，用于界面显示异常时自救。会话、记忆与设置都已落盘，刷新不会丢；<b>正在运行的任务会被打断</b>（连接一断服务端就取消该轮），已经改过的文件不会回退。资源不走浏览器缓存，刷新后一定拿到当前版本</div>
+                <div class="row-desc">重新加载当前页面，用于界面显示异常时自救。会话、记忆、设置与未决审批均由服务端托管，刷新重连后自动恢复。资源不走浏览器缓存，刷新后一定拿到当前版本</div>
               </div>
               <button type="button" id="reload-page" class="btn">刷新页面</button>
             </div>
@@ -334,8 +355,16 @@
           <div class="settings-card">
             <div class="row">
               <div class="row-main">
-                <div class="row-title">项目技能</div>
-                <div class="row-desc">技能目录：<workspace>/.codeforge/skills/&lt;名称&gt;/SKILL.md，编辑文件管理；对话中 @技能名 或命中触发词时自动生效</div>
+                <div class="row-title">技能库</div>
+                <div class="row-desc">支持工作区（&lt;工作区&gt;/.codeforge/skills）、用户级全局（~/.codeforge/skills）与兼容目录（.claude/skills）分层加载；对话中 @技能名 或命中触发词自动生效</div>
+              </div>
+              <div class="skill-toolbar">
+                <select id="skill-import-scope" class="sk-select" title="导入目标层级">
+                  <option value="workspace">导入到工作区</option>
+                  <option value="global">导入到全局</option>
+                </select>
+                <button type="button" id="skill-import-btn" class="btn">导入 .zip</button>
+                <input type="file" id="skill-import-file" accept=".zip" hidden>
               </div>
             </div>
             <div id="skill-items"></div>

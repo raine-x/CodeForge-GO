@@ -56,7 +56,7 @@
   const permPop = $('#perm-pop');
   const permLabel = permBtn.querySelector('.perm-label');
   let perm = 'ask';
-  const permNames = { readonly: '只读', ask: '请求', auto: '自主' };
+  const permNames = { readonly: '只读', ask: '请求', accept_edits: '编辑自动', auto: '自主' };
 
   function renderPerm(animate) {
     if (!animate) {
@@ -153,6 +153,11 @@
   let thinkingVal = '';    // 当前思考参数原值（枚举或 budget 数字）
   let modelsLoaded = false;
   let modelChoices = [];   // 模型库快照（/api/models/list 脱敏列表）：对话框弹层据此列出全部可选模型
+  let pinnedModels = [];   // 固定在快切区的常用模型 ID 列表
+  let sessionModelId = ''; // 当前会话绑定的独立模型 ID（空 = 跟随全局默认）
+  let sessionModelName = '';
+  let modelSwitchScope = 'session'; // session（仅本会话） | global（全局默认）
+  const lastSeqBySession = new Map(); // 每个会话已接收到的最新 event_seq（重连补放用）
 
   const modelBtn = $('#model-btn');
   const modelPop = $('#model-pop');
@@ -191,6 +196,7 @@
       if (res.ok) {
         const d = await res.json();
         modelChoices = d.models || [];
+        pinnedModels = Array.isArray(d.pinned) ? d.pinned : [];
       }
     } catch (_) { /* 服务不可达：保留旧快照 */ }
   }
@@ -241,18 +247,25 @@
   }
 
   function renderModelBtn() {
+    const effId = (sessionID && sessionModelId) ? sessionModelId : model;
+    const effName = (sessionID && sessionModelId) ? (sessionModelName || sessionModelId) : (modelName || model);
+    const hasSessionOverride = !!(sessionID && sessionModelId);
     // 未配置模型、或生效模型已被从模型库删除（库空）：统一显示提示，不展示思考档位
-    if (!model || !modelInLib) {
+    if (!effId || (!hasSessionOverride && !modelInLib)) {
       modelBtn.classList.add('no-model');
+      modelBtn.classList.remove('session-bound');
       $('#model-level').textContent = '';
       $('#model-name').textContent = '请先配置模型';
       $('#model-name').title = '模型库为空，请在 设置 → 模型 中添加';
       return;
     }
     modelBtn.classList.remove('no-model');
+    modelBtn.classList.toggle('session-bound', hasSessionOverride);
     $('#model-level').textContent = thinkingLabel() + ' ›';
-    $('#model-name').textContent = modelName || model; // 优先显示显示名，缺省回退模型 id
-    $('#model-name').title = model;
+    $('#model-name').textContent = effName; // 优先显示显示名，缺省回退模型 id
+    $('#model-name').title = hasSessionOverride
+      ? (effId + '（本会话独立模型，不影响全局默认与其他会话）')
+      : effId;
   }
 // 模型弹层：**两段式** —— 供应商单独拎一段在最上、点击可切换；
   // 下方只列出当前供应商下的模型。选模型时会把 filter 同步到该模型的供应商，
@@ -267,9 +280,61 @@
 
   function renderModelPop() {
     modelList.innerHTML = '';
-    const activeInLib = !!model && modelInLib;
-    const activeEntry = activeInLib ? modelChoices.find(function (m) { return m.id === model; }) : null;
+    const effectiveScope = sessionID ? modelSwitchScope : 'global';
+    const currentTargetId = (effectiveScope === 'session' && sessionModelId) ? sessionModelId : model;
+    const activeInLib = !!currentTargetId && (!!sessionModelId || modelInLib);
+    const activeEntry = activeInLib ? modelChoices.find(function (m) { return m.id === currentTargetId; }) : null;
     const activeProvId = activeEntry ? activeEntry.provider_id : '';
+
+    // ---- 切换范围选择（仅本会话 / 全局默认）----
+    if (sessionID && modelChoices.length) {
+      const scopeBar = document.createElement('div');
+      scopeBar.className = 'pop-scope-bar';
+      [
+        { k: 'session', label: '仅本会话', tip: '只切换当前对话使用的模型，不影响全局默认与后台会话' },
+        { k: 'global', label: '全局默认', tip: '修改新会话与未绑定会话的默认模型' },
+      ].forEach(function (it) {
+        const sb = document.createElement('button');
+        sb.type = 'button';
+        sb.className = 'pop-scope-btn' + (effectiveScope === it.k ? ' active' : '');
+        sb.textContent = it.label;
+        sb.title = it.tip;
+        sb.addEventListener('click', function (e) {
+          e.stopPropagation();
+          modelSwitchScope = it.k;
+          renderModelPop();
+        });
+        scopeBar.appendChild(sb);
+      });
+      modelList.appendChild(scopeBar);
+    }
+
+    // ---- 常用固定模型快捷条 ----
+    const validPinned = pinnedModels
+      .map(function (id) { return modelChoices.find(function (m) { return m.id === id; }); })
+      .filter(Boolean);
+    if (validPinned.length) {
+      const pinBar = document.createElement('div');
+      pinBar.className = 'pop-pinned-bar';
+      const pinLbl = document.createElement('div');
+      pinLbl.className = 'pop-pinned-label';
+      pinLbl.textContent = '常用模型';
+      pinBar.appendChild(pinLbl);
+      validPinned.forEach(function (m) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        const isSel = currentTargetId === m.id;
+        chip.className = 'pop-pin-chip' + (isSel ? ' selected' : '');
+        chip.textContent = m.name || m.id;
+        chip.title = (m.name || m.id) + '（' + m.id + '）';
+        chip.addEventListener('click', function () {
+          if (effectiveScope === 'session' && sessionID) switchSessionModel(m.id);
+          else switchActiveModel(m.id);
+        });
+        pinBar.appendChild(chip);
+      });
+      modelList.appendChild(pinBar);
+    }
 
     // 供应商列表**从 modelChoices 推导**，不依赖 providersCache。
     // ⚠️ providersCache 只在设置页 loadLibrary() 时填充，主界面从没加载过它 ——
@@ -341,13 +406,13 @@
     // 当前列表已经全在同一供应商下，组内不必重复供应商名 —— 只在首条显示
     let lastProvName = '';
     filtered.forEach(function (m) {
+      const row = document.createElement('div');
+      row.className = 'pop-opt-row';
       const b = document.createElement('button');
       b.type = 'button';
-      const active = activeInLib && m.id === model;
+      const active = activeInLib && m.id === currentTargetId;
       b.className = 'pop-opt' + (active ? ' selected' : '');
       b.dataset.model = m.id;
-      // 顶段已经显示供应商了，这里只在首条（也就是列表第一条、紧挨着供应商行）再提示一次，
-      // 视觉上是「一个供应商标题 + 它下面的模型」，列表内的模型不再每行重复供应商名。
       if (m.provider_name && m.provider_name !== lastProvName) {
         const pv = document.createElement('span');
         pv.className = 'pop-opt-prov';
@@ -360,9 +425,35 @@
       nm.textContent = m.name || m.id;
       b.appendChild(nm);
       b.title = (m.provider_name ? m.provider_name + ' ↓ ' : '') + (m.name || m.id) + '（' + m.id + '）';
-      if (!active) b.addEventListener('click', function () { switchActiveModel(m.id); });
-      modelList.appendChild(b);
+      if (!active) {
+        b.addEventListener('click', function () {
+          if (effectiveScope === 'session' && sessionID) switchSessionModel(m.id);
+          else switchActiveModel(m.id);
+        });
+      }
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      const isPinned = pinnedModels.indexOf(m.id) >= 0;
+      pinBtn.className = 'pop-pin-toggle' + (isPinned ? ' pinned' : '');
+      pinBtn.textContent = isPinned ? '已固定' : '固定';
+      pinBtn.title = isPinned ? '从常用快捷区取消固定' : '固定到常用快捷区';
+      pinBtn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        togglePinnedModel(m.id);
+      });
+      row.appendChild(b);
+      row.appendChild(pinBtn);
+      modelList.appendChild(row);
     });
+
+    if (sessionID && sessionModelId) {
+      const resetBtn = document.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'pop-reset-session';
+      resetBtn.textContent = '恢复跟随全局默认（' + (modelName || model || '默认') + '）';
+      resetBtn.addEventListener('click', function () { switchSessionModel(''); });
+      modelList.appendChild(resetBtn);
+    }
 
     // 提示行：优先级 库为空 > 当前供应商下没模型 > 当前生效模型不在库
     if (!modelChoices.length) {
@@ -382,6 +473,48 @@
       modelList.appendChild(tip);
     }
     syncLevelUI(); // 同步思考强度滑条
+  }
+
+  // 会话级快速切模：只修改当前会话的模型绑定，不改全局默认、不影响其他会话。
+  function switchSessionModel(id) {
+    if (switchingModel || !sessionID) return;
+    switchingModel = true;
+    fetch('/api/sessions/model', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionID, model_id: id })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (!d.ok) {
+        showBanner(d.error || '切换会话模型失败', 'error');
+        return;
+      }
+      sessionModelId = (d.model_id || '').trim();
+      sessionModelName = (d.display_name || sessionModelId || '').trim();
+      if (d.context) renderCtxUsage(d.context);
+      renderModelBtn();
+      renderModelPop();
+      hideWithAnim(modelPop);
+      showBanner(sessionModelId
+        ? ('当前会话已切换为 ' + (sessionModelName || sessionModelId))
+        : '当前会话已恢复跟随全局默认模型', 'info');
+    }).catch(function (e) {
+      showBanner('切换会话模型失败：' + e, 'error');
+    }).then(function () { switchingModel = false; });
+  }
+
+  function togglePinnedModel(id) {
+    const next = pinnedModels.slice();
+    const idx = next.indexOf(id);
+    if (idx >= 0) next.splice(idx, 1);
+    else next.push(id);
+    fetch('/api/models/pinned', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ models: next })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d.ok && Array.isArray(d.pinned)) {
+        pinnedModels = d.pinned;
+        renderModelPop();
+      }
+    }).catch(function () {});
   }
 
   // 切换生效模型：服务端热切换后回填配置（含思考分级与显示名），刷新弹层/按钮/设置页。
@@ -1278,6 +1411,7 @@
     create_skill: 'Skill Creator 插件', // 内置插件工具：审批显示「需要审批：Skill Creator 插件」
     delegate_subagents: 'Multi-Agent 插件',
     tool_result_read: '读取外置输出',
+    skill_read_resource: '读取技能参考文档',
   };
   function toolPhrase(name) {
     // 与 toolLabel 同一套规则：插件工具（插件名.工具名）按去前缀的本名查表，
@@ -1350,6 +1484,11 @@
           range = ' 第 ' + t.start_line + (t.end_line ? '–' + t.end_line : '') + ' 行';
         }
         return '读取外置输出' + (id ? ' ' + id : '') + range;
+      }
+      case 'skill_read_resource': {
+        const s = (input && typeof input === 'object') ? input : {};
+        const label = [s.skill, s.path].filter(Boolean).join(' / ');
+        return label ? '读取技能参考文档 ' + label : '读取技能参考文档';
       }
       case 'goal_verify': {
         // 显示判定与轮次：目标模式的价值就在于「判定是可见的」，
@@ -2047,8 +2186,14 @@
   // 审批条只显示工具中文短语（如「写入文件」），不暴露命令 / 路径等参数明文；
   // 判定理由与动作目标放在悬浮提示里，需要时悬停即可查看。
   function addApproval(req) {
+    // 断线重连或切会话补推同一条未决审批时去重，避免界面叠出重复卡片。
+    if (req && req.approval_id) {
+      const existing = messagesEl.querySelector('.msg-approval[data-approval-id="' + req.approval_id + '"]:not(.decided):not(.expired)');
+      if (existing) return;
+    }
     const wrap = document.createElement('div');
     wrap.className = 'msg-approval';
+    if (req && req.approval_id) wrap.dataset.approvalId = req.approval_id;
     const label = document.createElement('div');
     label.className = 'approval-text';
     // 审批可能来自后台运行的另一个会话：显式标注来源，避免被误认为当前会话的操作。
@@ -2270,8 +2415,27 @@
     return String(n);
   }
 
+  function resolveApprovalCard(ev) {
+    if (!ev || !ev.approval_id) return;
+    const wraps = messagesEl.querySelectorAll('.msg-approval[data-approval-id="' + ev.approval_id + '"]:not(.decided):not(.expired)');
+    wraps.forEach(function (wrap) {
+      const label = wrap.querySelector('.approval-text');
+      if (label) {
+        if (ev.cancelled) label.textContent += '（已取消）';
+        else label.textContent += ev.approved ? ' —— 已批准' : ' —— 已拒绝';
+      }
+      wrap.querySelectorAll('.approval-btns button').forEach(function (b) { b.remove(); });
+      wrap.classList.add(ev.cancelled ? 'expired' : 'decided');
+    });
+  }
+
   function renderCtxUsage(d) {
     ctxUsage = d || null;
+    if (ctxUsage && (!ctxUsage.session_id || ctxUsage.session_id === sessionID)) {
+      sessionModelId = (ctxUsage.session_model_id || '').trim();
+      sessionModelName = sessionModelId ? (ctxUsage.model || sessionModelId) : '';
+      renderModelBtn();
+    }
     const pct = ctxUsage ? Math.max(0, Number(ctxUsage.percent) || 0) : 0;
     ctxFill.style.width = Math.min(100, pct) + '%'; // 条宽封顶 100%，数字照实显示
     ctxPct.textContent = ctxUsage ? pct.toFixed(1) + '%' : '—';
@@ -2775,6 +2939,9 @@
     sessionChanging = true;
     clearViewState(); // 新会话：连 lastUserText 一起清
     sessionID = ''; // 等服务端 session 事件回填
+    sessionModelId = '';
+    sessionModelName = '';
+    renderModelBtn();
     syncComposerMode(); // 新会话为空：输入卡片回到居中
   }
 
@@ -2831,6 +2998,7 @@
       '<div class="np-seg" id="np-perm-seg">' +
       '<button type="button" data-perm="readonly">只读</button>' +
       '<button type="button" data-perm="ask">请求</button>' +
+      '<button type="button" data-perm="accept_edits">编辑自动</button>' +
       '<button type="button" data-perm="auto">自主</button>' +
       '</div></div>' +
       '<div class="modal-actions">' +
@@ -3733,21 +3901,33 @@
     ws.addEventListener('message', function (e) {
       let ev;
       try { ev = JSON.parse(e.data); } catch (_) { return; }
+      if (ev.session_id && typeof ev.event_seq === 'number' && ev.event_seq > 0) {
+        const prev = lastSeqBySession.get(ev.session_id) || 0;
+        if (ev.event_seq > prev) lastSeqBySession.set(ev.session_id, ev.event_seq);
+      }
       switch (ev.type) {
         case 'ready':
-          // 断线重连：旧任务已随连接关闭被服务端取消，复位运行态避免按钮卡在 ▶
-          // streams 一并清空：那些片段属于旧连接上的会话，再也不会被补上了。
           runningSessions.clear();
+          (ev.running_sessions || []).forEach(function (rid) { if (rid) runningSessions.add(rid); });
           streams.clear();
           syncSendBtn();
+          syncRunBadges();
           renderSessions(ev.sessions || []);
-          // 旧连接上的待决审批全部作废（服务端 handleWS 的 defer 已 stop 掉那一轮）。
-          // 不作废的话，卡片会带着可点的按钮留在屏幕上，点了只会静默 no-op。
-          // 同理收尾本轮的可视元素：settleActiveTool 是唯一移除 .running +
-          // .tool-spinner 的函数，漏了就永久转圈（实测：一次网络抖动后再也不停）。
           expireApprovals();
           clearRunVisuals();
-          if (!sessionID) restoreStartSession();
+          if (!sessionID) {
+            restoreStartSession();
+          } else if (runningSessions.has(sessionID) && lastSeqBySession.has(sessionID)) {
+            wsSend({ type: 'replay', session_id: sessionID, last_seq: lastSeqBySession.get(sessionID) || 0 });
+          }
+          break;
+        case 'replay_gap':
+          if (ev.session_id && ev.session_id === sessionID) loadSession(sessionID);
+          break;
+        case 'replay_done':
+          break;
+        case 'hitl_resolved':
+          resolveApprovalCard(ev);
           break;
         case 'sessions':
           renderSessions(ev.items || []);
@@ -5221,7 +5401,10 @@
       const skills = ((res[0] || {}).items || []).filter(function (sk) { return sk.enabled; });
       // 内置插件（Plan 等）也在此列出：点击插入 @id（触发词）
       const builtins = ((res[1] || {}).items || []).filter(function (p) { return p.enabled; })
-        .map(function (p) { return { name: p.name, desc: p.purpose || p.when_to_use || '', at: '@' + p.id }; });
+        .map(function (p) {
+          const tok = (Array.isArray(p.triggers) && p.triggers.length) ? p.triggers[0] : ('@' + p.id);
+          return { name: p.name, desc: p.purpose || p.when_to_use || '', at: tok };
+        });
       moreSkillsPop.innerHTML = '';
       if (!skills.length && !builtins.length) {
         const e = document.createElement('div');
@@ -5244,7 +5427,11 @@
         b.addEventListener('click', function (e) {
           e.stopPropagation();
           setMoreOpen(false);
-          insertIntoInput('@' + sk.name); // 插入用 slug，确保后端命中
+          const reqArgs = Array.isArray(sk.args)
+            ? sk.args.filter(function (a) { return a && a.required && a.name; }).map(function (a) { return a.name + '='; })
+            : [];
+          if (reqArgs.length) insertIntoInput('@' + sk.name + ' ' + reqArgs.join(' '));
+          else insertIntoInput('@' + sk.name); // 插入用 slug，确保后端命中
         });
         moreSkillsPop.appendChild(b);
       });
@@ -5488,6 +5675,7 @@
     refreshNotifySwitch();
     refreshRetryForm();
     refreshMaxStepsForm();
+    loadCostPanel();
     settingsOverlay.classList.remove('leaving', 'hidden');
   });
   settingsOverlay.addEventListener('click', function (e) {
@@ -5920,21 +6108,97 @@
     n.addEventListener('click', loadMemories);
   });
 
-  // ---------- 技能管理页（只读列表，SKILL.md 文件为准） ----------
+  // ---------- 技能管理页 v2（分层展示 / 启停 / 导入导出 .zip / 删除） ----------
+  const skillScopeLabels = { workspace: '工作区', global: '全局', compat: '兼容', builtin: '内置' };
   function renderSkills(items) {
     const box = document.getElementById('skill-items');
     box.innerHTML = '';
     if (!items || !items.length) {
-      box.innerHTML = '<div class="mem-empty">当前项目还没有技能。在 <工作区>/.codeforge/skills/<名称>/SKILL.md 创建即可被识别。</div>';
+      box.innerHTML = '<div class="mem-empty">当前还没有可用技能。可通过对话创建技能、点击右上角导入 .zip，或在工作区 .codeforge/skills/&lt;名称&gt;/SKILL.md 新增。</div>';
       return;
     }
     items.forEach(function (sk) {
       const row = document.createElement('div');
       row.className = 'skill-item';
       const head = document.createElement('div');
-      head.className = 'sk-name';
-      head.textContent = (sk.enabled ? '⚡ ' : '⏸ ') + sk.name; // ⏸ = enabled:false
+      head.className = 'sk-head';
+
+      const dot = document.createElement('span');
+      dot.className = 'sk-dot' + (sk.enabled ? ' on' : '');
+      dot.title = sk.enabled ? '已启用' : '已停用';
+      head.appendChild(dot);
+
+      const nm = document.createElement('div');
+      nm.className = 'sk-name';
+      nm.textContent = sk.display_name && sk.display_name !== sk.name
+        ? (sk.display_name + '（' + sk.name + '）')
+        : sk.name;
+      head.appendChild(nm);
+
+      const scope = sk.scope || 'workspace';
+      const badge = document.createElement('span');
+      badge.className = 'sk-scope ' + scope;
+      badge.textContent = skillScopeLabels[scope] || scope;
+      head.appendChild(badge);
+
+      const actions = document.createElement('div');
+      actions.className = 'sk-actions';
+
+      const writable = scope === 'workspace' || scope === 'global';
+      if (writable) {
+        const sw = document.createElement('label');
+        sw.className = 'bp-switch';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = !!sk.enabled;
+        cb.addEventListener('change', function () {
+          fetch('/api/skills', {
+            method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: sk.name, scope: scope, enabled: cb.checked })
+          }).then(function (r) { return r.json(); }).then(function (d) {
+            if (!d.ok) { cb.checked = !cb.checked; showBanner('切换技能状态失败：' + (d.error || '未知错误'), 'error'); }
+            else { dot.classList.toggle('on', cb.checked); }
+          }).catch(function () { cb.checked = !cb.checked; });
+        });
+        const trk = document.createElement('span');
+        trk.className = 'track';
+        sw.appendChild(cb); sw.appendChild(trk);
+        actions.appendChild(sw);
+      }
+
+      const expBtn = document.createElement('a');
+      expBtn.className = 'sk-btn';
+      expBtn.href = '/api/skills/export?name=' + encodeURIComponent(sk.name);
+      expBtn.download = sk.name + '.zip';
+      expBtn.textContent = '导出';
+      actions.appendChild(expBtn);
+
+      if (writable) {
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'sk-btn danger';
+        delBtn.textContent = '删除';
+        let armed = false;
+        delBtn.addEventListener('click', function () {
+          if (!armed) {
+            armed = true;
+            delBtn.textContent = '确认删除?';
+            setTimeout(function () { armed = false; delBtn.textContent = '删除'; }, 3000);
+            return;
+          }
+          fetch('/api/skills?name=' + encodeURIComponent(sk.name) + '&scope=' + encodeURIComponent(scope), {
+            method: 'DELETE'
+          }).then(function (r) { return r.json(); }).then(function (d) {
+            if (d.ok) loadSkillsPage();
+            else showBanner('删除技能失败：' + (d.error || '未知错误'), 'error');
+          });
+        });
+        actions.appendChild(delBtn);
+      }
+
+      head.appendChild(actions);
       row.appendChild(head);
+
       if (sk.description) {
         const d = document.createElement('div');
         d.className = 'sk-desc';
@@ -5946,6 +6210,22 @@
         tg.className = 'sk-triggers';
         tg.textContent = '触发词：' + sk.triggers.join('、');
         row.appendChild(tg);
+      }
+      const metaParts = [];
+      if (sk.args && sk.args.length) {
+        metaParts.push('参数：' + sk.args.map(function (a) { return a.name + (a.required ? '*' : ''); }).join(', '));
+      }
+      if (sk.resources && sk.resources.length) {
+        metaParts.push('附属文档：' + sk.resources.length + ' 份');
+      }
+      if (sk.model_hint) {
+        metaParts.push('建议模型：' + sk.model_hint);
+      }
+      if (metaParts.length) {
+        const mt = document.createElement('div');
+        mt.className = 'sk-meta';
+        mt.textContent = metaParts.join(' · ');
+        row.appendChild(mt);
       }
       if (sk.path) {
         const p = document.createElement('div');
@@ -5960,8 +6240,102 @@
     fetch('/api/skills').then(function (r) { return r.json(); })
       .then(function (d) { renderSkills(d.items || []); });
   }
+  const skillImportBtn = document.getElementById('skill-import-btn');
+  const skillImportFile = document.getElementById('skill-import-file');
+  if (skillImportBtn && skillImportFile) {
+    skillImportBtn.addEventListener('click', function () { skillImportFile.value = ''; skillImportFile.click(); });
+    skillImportFile.addEventListener('change', function () {
+      const f = skillImportFile.files && skillImportFile.files[0];
+      if (!f) return;
+      const scopeEl = document.getElementById('skill-import-scope');
+      const scope = (scopeEl && scopeEl.value) || 'workspace';
+      const fd = new FormData();
+      fd.append('file', f);
+      fd.append('scope', scope);
+      fetch('/api/skills/import?scope=' + encodeURIComponent(scope), { method: 'POST', body: fd })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (d.ok) {
+            showBanner('已导入技能「' + d.name + '」', 'info');
+            loadSkillsPage();
+          } else {
+            showBanner('导入技能失败：' + (d.error || '未知错误'), 'error');
+          }
+        }).catch(function (e) { showBanner('导入技能失败：' + e, 'error'); });
+    });
+  }
   settingsOverlay.querySelectorAll('.nav-item[data-page="skills"]').forEach(function (n) {
     n.addEventListener('click', loadSkillsPage);
+  });
+
+  // ---------- 常规页：模型用量统计（/api/cost）与系统运行自检（/api/doctor） ----------
+  function loadCostPanel() {
+    const box = document.getElementById('cost-summary');
+    if (!box) return;
+    box.innerHTML = '<div class="cost-empty">统计加载中…</div>';
+    const qs = sessionID ? ('?session_id=' + encodeURIComponent(sessionID)) : '';
+    fetch('/api/cost' + qs).then(function (r) { return r.json(); }).then(function (d) {
+      box.innerHTML = '';
+      const models = (d.global && d.global.models) || [];
+      if (!models.length) {
+        box.innerHTML = '<div class="cost-empty">暂无持久化模型用量记录（完成一轮对话后自动记录）</div>';
+        return;
+      }
+      const wrap = document.createElement('div');
+      wrap.className = 'cost-table-wrap';
+      const tbl = document.createElement('table');
+      tbl.className = 'cost-table';
+      tbl.innerHTML = '<thead><tr><th>模型</th><th>请求</th><th>输入</th><th>缓存命中</th><th>输出</th><th>命中率</th></tr></thead><tbody></tbody>';
+      const tbody = tbl.querySelector('tbody');
+      models.forEach(function (m) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = '<td>' + escapeHtml(m.model_id || '-') + '</td>' +
+          '<td>' + Number(m.requests || 0) + '</td>' +
+          '<td>' + fmtTokens(m.input_tokens) + '</td>' +
+          '<td>' + fmtTokens(m.cached_tokens) + '</td>' +
+          '<td>' + fmtTokens(m.output_tokens) + '</td>' +
+          '<td>' + Number(m.cache_hit_percent || 0).toFixed(1) + '%</td>';
+        tbody.appendChild(tr);
+      });
+      wrap.appendChild(tbl);
+      box.appendChild(wrap);
+    }).catch(function () {
+      box.innerHTML = '<div class="cost-empty">用量统计加载失败</div>';
+    });
+  }
+
+  function runDoctorCheck() {
+    const box = document.getElementById('doctor-items');
+    if (!box) return;
+    box.innerHTML = '<div class="cost-empty">正在执行系统自检…</div>';
+    fetch('/api/doctor').then(function (r) { return r.json(); }).then(function (d) {
+      box.innerHTML = '';
+      const checks = d.checks || [];
+      checks.forEach(function (c) {
+        const row = document.createElement('div');
+        row.className = 'diag-item';
+        const dot = document.createElement('span');
+        dot.className = 'diag-dot ' + (c.status || 'ok');
+        const nm = document.createElement('span');
+        nm.className = 'diag-name';
+        nm.textContent = c.name;
+        const det = document.createElement('span');
+        det.className = 'diag-detail';
+        det.textContent = c.detail || '';
+        row.appendChild(dot); row.appendChild(nm); row.appendChild(det);
+        box.appendChild(row);
+      });
+    }).catch(function () {
+      box.innerHTML = '<div class="cost-empty">自检请求失败，请确认服务正在运行</div>';
+    });
+  }
+
+  const costRefreshBtn = document.getElementById('cost-refresh');
+  if (costRefreshBtn) costRefreshBtn.addEventListener('click', loadCostPanel);
+  const doctorRunBtn = document.getElementById('doctor-run');
+  if (doctorRunBtn) doctorRunBtn.addEventListener('click', runDoctorCheck);
+  settingsOverlay.querySelectorAll('.nav-item[data-page="general"]').forEach(function (n) {
+    n.addEventListener('click', loadCostPanel);
   });
   // 进入设置 MCP 页时刷新列表
   settingsOverlay.querySelectorAll('.nav-item[data-page="mcp"]').forEach(function (n) {
@@ -6001,6 +6375,24 @@
           when.textContent = '调用时机：' + p.when_to_use;
           main.appendChild(when);
         }
+        if (p.activation || (p.triggers && p.triggers.length)) {
+          const tags = document.createElement('div');
+          tags.className = 'bp-tags';
+          const actLabels = { always: '常驻', trigger_once: '按次触发', session_engaged: '多轮会话态' };
+          if (p.activation) {
+            const t = document.createElement('span');
+            t.className = 'bp-tag';
+            t.textContent = actLabels[p.activation] || p.activation;
+            tags.appendChild(t);
+          }
+          (p.triggers || []).forEach(function (tr) {
+            const t = document.createElement('span');
+            t.className = 'bp-tag';
+            t.textContent = tr;
+            tags.appendChild(t);
+          });
+          main.appendChild(tags);
+        }
         // 滑块开关
         const sw = document.createElement('label');
         sw.className = 'bp-switch';
@@ -6027,10 +6419,110 @@
         sw.appendChild(track);
         row.appendChild(main);
         row.appendChild(sw);
-        // 插件可选带一个数值项（当前只有目标模式的自循环轮数）。
-        // 这里按服务端给的描述符通用渲染，不按插件 id 硬编码 ——
-        // 以后服务端加一项，前端不用再改。
-        if (p.setting && typeof p.setting.min === 'number') {
+        // 内置插件内核 v2 动态设置表单（按 settings_schema 通用渲染 bool/int/enum/model_picker/string/string_list），
+        // 无 schema 时自动兼容旧 setting 单数值描述符。
+        if (Array.isArray(p.settings_schema) && p.settings_schema.length) {
+          const schemaBox = document.createElement('div');
+          schemaBox.className = 'bp-schema-list';
+          const curSettings = p.settings || {};
+          p.settings_schema.forEach(function (f) {
+            const fld = document.createElement('div');
+            fld.className = 'bp-field';
+            const lab = document.createElement('span');
+            lab.className = 'bp-field-label';
+            lab.textContent = f.label || f.key;
+            fld.appendChild(lab);
+            const curVal = curSettings[f.key] !== undefined ? curSettings[f.key] : f.default;
+            const patchSetting = function (nextVal, onFail) {
+              const patch = {};
+              patch[f.key] = nextVal;
+              fetch('/api/builtin-plugins', {
+                method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: p.id, settings: patch })
+              }).then(function (r) { return r.json(); }).then(function (d2) {
+                if (d2.ok) { curSettings[f.key] = nextVal; }
+                else { if (onFail) onFail(); showBanner('保存插件设置失败：' + (d2.error || '未知原因'), 'error'); }
+              }).catch(function () { if (onFail) onFail(); });
+            };
+            if (f.type === 'bool') {
+              const c = document.createElement('input');
+              c.type = 'checkbox';
+              c.checked = !!curVal;
+              c.addEventListener('change', function () {
+                const prev = !c.checked;
+                patchSetting(c.checked, function () { c.checked = prev; });
+              });
+              fld.appendChild(c);
+            } else if (f.type === 'int') {
+              const num = document.createElement('input');
+              num.type = 'number';
+              if (typeof f.min === 'number') num.min = String(f.min);
+              if (typeof f.max === 'number') num.max = String(f.max);
+              num.step = '1';
+              num.value = String(curVal != null ? curVal : 0);
+              num.addEventListener('change', function () {
+                const prev = curSettings[f.key] !== undefined ? curSettings[f.key] : f.default;
+                let v = parseInt(num.value, 10);
+                if (isNaN(v)) { num.value = String(prev); return; }
+                if (typeof f.min === 'number') v = Math.max(f.min, v);
+                if (typeof f.max === 'number') v = Math.min(f.max, v);
+                num.value = String(v);
+                patchSetting(v, function () { num.value = String(prev); });
+              });
+              fld.appendChild(num);
+              if (f.unit) {
+                const u = document.createElement('span');
+                u.className = 'bp-setting-unit';
+                u.textContent = f.unit;
+                fld.appendChild(u);
+              }
+            } else if (f.type === 'enum' || f.type === 'model_picker') {
+              const sel = document.createElement('select');
+              if (f.type === 'model_picker') {
+                const opt0 = document.createElement('option');
+                opt0.value = ''; opt0.textContent = '跟随默认模型';
+                sel.appendChild(opt0);
+                (modelChoices || []).forEach(function (m) {
+                  const o = document.createElement('option');
+                  o.value = m.id; o.textContent = m.name || m.id;
+                  sel.appendChild(o);
+                });
+              } else {
+                (f.options || []).forEach(function (op) {
+                  const o = document.createElement('option');
+                  o.value = op; o.textContent = op;
+                  sel.appendChild(o);
+                });
+              }
+              sel.value = curVal != null ? String(curVal) : '';
+              sel.addEventListener('change', function () {
+                const prev = curSettings[f.key] !== undefined ? curSettings[f.key] : (f.default || '');
+                patchSetting(sel.value, function () { sel.value = String(prev); });
+              });
+              fld.appendChild(sel);
+            } else {
+              const inp = document.createElement('input');
+              inp.type = 'text';
+              inp.value = Array.isArray(curVal) ? curVal.join(', ') : (curVal != null ? String(curVal) : '');
+              inp.addEventListener('change', function () {
+                const prev = curSettings[f.key] !== undefined ? curSettings[f.key] : f.default;
+                const val = f.type === 'string_list'
+                  ? inp.value.split(',').map(function (x) { return x.trim(); }).filter(Boolean)
+                  : inp.value.trim();
+                patchSetting(val, function () { inp.value = Array.isArray(prev) ? prev.join(', ') : String(prev || ''); });
+              });
+              fld.appendChild(inp);
+            }
+            if (f.description) {
+              const desc = document.createElement('span');
+              desc.className = 'bp-field-desc';
+              desc.textContent = f.description;
+              fld.appendChild(desc);
+            }
+            schemaBox.appendChild(fld);
+          });
+          row.appendChild(schemaBox);
+        } else if (p.setting && typeof p.setting.min === 'number') {
           const st = p.setting;
           const wrap = document.createElement('div');
           wrap.className = 'bp-setting';

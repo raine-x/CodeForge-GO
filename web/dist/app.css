@@ -4123,3 +4123,115 @@ body.bg-dark .fs-tip {
   #page-models .m3-detail { border-left: 0; }
   #page-models .m3-side { border-right: 0; }
 }
+
+/* ── v2 模型快切范围条与常用固定区 ────────────────────────────────── */
+.pop-scope-bar {
+  display: flex; align-items: center; gap: 4px;
+  padding: 4px 6px 6px; border-bottom: 1px solid var(--border-soft); margin-bottom: 4px;
+}
+.pop-scope-btn {
+  flex: 1; border: 1px solid var(--border); background: transparent; color: var(--text-dim);
+  border-radius: 7px; font-size: 11px; padding: 3px 6px; cursor: pointer; font-family: inherit;
+}
+.pop-scope-btn.active {
+  background: var(--bg-elev-2); color: var(--text); border-color: var(--accent-solid); font-weight: 600;
+}
+.pop-pinned-bar {
+  display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 6px 6px;
+  border-bottom: 1px solid var(--border-soft); margin-bottom: 4px;
+}
+.pop-pinned-label {
+  width: 100%; font-size: 10.5px; color: var(--text-faint); margin-bottom: 1px;
+}
+.pop-pin-chip {
+  border: 1px solid var(--border); background: var(--bg-elev-2); color: var(--text);
+  border-radius: 999px; font-size: 11px; padding: 2px 8px; cursor: pointer; font-family: inherit;
+  max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pop-pin-chip.selected { border-color: var(--accent-solid); font-weight: 600; }
+.pop-opt-row { display: flex; align-items: center; gap: 4px; }
+.pop-opt-row .pop-opt { flex: 1; min-width: 0; }
+.pop-pin-toggle {
+  flex: 0 0 auto; border: 1px solid transparent; background: transparent; color: var(--text-faint);
+  border-radius: 6px; font-size: 10.5px; padding: 2px 6px; cursor: pointer; font-family: inherit;
+}
+.pop-pin-toggle:hover { background: var(--bg-elev-2); color: var(--text); }
+.pop-pin-toggle.pinned { color: var(--accent-solid); border-color: var(--border); }
+.pop-reset-session {
+  width: 100%; margin-top: 4px; border: 1px dashed var(--border); background: transparent;
+  color: var(--text-dim); border-radius: 7px; font-size: 11px; padding: 4px 8px; cursor: pointer; font-family: inherit;
+}
+.pop-reset-session:hover { background: var(--bg-elev-2); color: var(--text); }
+#model-btn.session-bound #model-name::after {
+  content: ' · 会话'; color: var(--accent-solid); font-size: 10px;
+}
+
+/* ── v2 技能管理卡片、层级徽标与操作栏 ──────────────────────────────── */
+.skill-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sk-select {
+  border: 1px solid var(--border); background: var(--bg-elev-2); color: var(--text);
+  border-radius: 7px; font-size: 12px; padding: 5px 8px; font-family: inherit;
+}
+.sk-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sk-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); flex: 0 0 auto; }
+.sk-dot.on { background: var(--ok); }
+.sk-scope {
+  font-size: 10.5px; padding: 1px 7px; border-radius: 999px;
+  border: 1px solid var(--border); color: var(--text-dim); background: var(--bg-elev-2);
+}
+.sk-scope.workspace { border-color: var(--accent-solid); color: var(--text); }
+.sk-scope.global { border-color: var(--ok); color: var(--ok); }
+.sk-meta { font-size: 11.5px; color: var(--text-dim); margin-top: 3px; }
+.sk-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+.sk-btn {
+  border: 1px solid var(--border); background: var(--bg-elev-2); color: var(--text-dim);
+  border-radius: 6px; font-size: 11.5px; padding: 3px 8px; cursor: pointer; font-family: inherit;
+  text-decoration: none;
+}
+.sk-btn:hover { color: var(--text); }
+.sk-btn.danger { color: var(--danger); border-color: rgba(239, 68, 68, .35); }
+
+/* ── v2 内置插件动态表单与标签 ─────────────────────────────────────── */
+.bp-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+.bp-tag {
+  font-size: 10.5px; color: var(--text-dim); background: var(--bg-elev-2);
+  border: 1px solid var(--border-soft); border-radius: 999px; padding: 1px 7px;
+}
+.bp-schema-list {
+  width: 100%; display: flex; flex-direction: column; gap: 6px;
+  margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft);
+}
+.bp-field {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--text-dim);
+}
+.bp-field-label { min-width: 88px; color: var(--text); }
+.bp-field input[type="text"],
+.bp-field input[type="number"],
+.bp-field select {
+  border: 1px solid var(--border); background: var(--bg); color: var(--text);
+  border-radius: 6px; font-size: 12px; padding: 4px 8px; font-family: inherit;
+}
+.bp-field input[type="number"] { width: 72px; }
+.bp-field-desc { font-size: 11px; color: var(--text-faint); }
+
+/* ── v2 系统自检与模型用量统计 ─────────────────────────────────────── */
+.diag-body { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.diag-item {
+  display: flex; align-items: flex-start; gap: 8px; padding: 7px 9px;
+  border: 1px solid var(--border-soft); border-radius: 8px; background: var(--bg);
+  font-size: 12px;
+}
+.diag-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 4px; flex: 0 0 auto; }
+.diag-dot.ok { background: var(--ok); }
+.diag-dot.warn { background: #f59e0b; }
+.diag-dot.error { background: var(--danger); }
+.diag-name { font-weight: 600; color: var(--text); min-width: 110px; }
+.diag-detail { color: var(--text-dim); flex: 1; word-break: break-word; }
+.cost-table-wrap { width: 100%; overflow-x: auto; }
+.cost-table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 420px; }
+.cost-table th, .cost-table td {
+  text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border-soft);
+}
+.cost-table th { color: var(--text-dim); font-weight: 500; }
+.cost-table td { color: var(--text); font-family: var(--mono); }
+.cost-empty { font-size: 12px; color: var(--text-faint); padding: 6px 2px; }

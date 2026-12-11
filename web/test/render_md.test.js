@@ -945,9 +945,10 @@ check('身份与围栏是两个 accessor（explore 不必声明 paths）',
     fs.readFileSync(path.join(__dirname, '../..', 'pkg/tools/executor.go'), 'utf8')));
 check('ApprovalRequest 带 subagent_id/mode（omitempty）',
   /SubagentID string `json:"subagent_id,omitempty"`/.test(toolsSrc));
+const brokerSrc = fs.readFileSync(path.join(__dirname, '../..', 'pkg/server/approval_broker.go'), 'utf8');
 check('hitl_request 帧透传子任务身份',
-  /"subagent_id":\s*req\.SubagentID/.test(wsSrc) &&
-  /"subagent_mode":\s*req\.SubagentMode/.test(wsSrc));
+  /"subagent_id":\s*req\.SubagentID/.test(brokerSrc) &&
+  /"subagent_mode":\s*req\.SubagentMode/.test(brokerSrc));
 check('审批卡显示「子任务 X · 探索/实现」',
   /const subLabel = req\.subagent_id/.test(uiSrc) &&
   /子任务 /.test(uiSrc) &&
@@ -1495,9 +1496,11 @@ check('idle 复位运行态并撤销转圈（运行态无条件摘除）',
 // HITL 审批可能来自用户切走的后台会话：服务端必须带上 session_id，前端要标注来源。
 const wsHandlerSrc = fs.readFileSync(
   path.join(__dirname, '..', '..', 'pkg', 'server', 'ws_handler.go'), 'utf8');
+const approvalBrokerSrc = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'pkg', 'server', 'approval_broker.go'), 'utf8');
 check('HITL 审批带会话来源（服务端下发 + 前端标注）',
-  /"session_id":\s*a\.currentSession\(\)/.test(wsHandlerSrc) &&
-  /c\.approver\.setSession\(sessionID\)/.test(wsHandlerSrc) &&
+  /"session_id":\s*sessionID/.test(approvalBrokerSrc) &&
+  /c\.srv\.approvals\.ForSession\(sessionID\)/.test(wsHandlerSrc) &&
   /const fromOther = !!req\.session_id && req\.session_id !== sessionID;/.test(uiSrc) &&
   /\.msg-approval\.from-other\s*\{/.test(css));
 
@@ -2437,9 +2440,9 @@ check('自救过程会告知用户（否则界面只是突然多出一段摘要�
   /上游报告上下文超窗，正在压缩历史后重试/.test(agentGoSrc));
 
 check('⚠️ 估算器用上游真实用量校准（这才是「在合适的时间压缩」）',
-  /func \(s \*Session\) calibrateTokenFactor\(realInput int\)/.test(agentHistSrc) &&
+  /func \(s \*Session\) calibrateTokenFactor(?:For)?\(/.test(agentHistSrc) &&
   /tokenFactor float64/.test(agentHistSrc) &&
-  /s\.calibrateTokenFactor\(u\.InputTokens\)/.test(agentHistSrc));
+  /s\.calibrateTokenFactorFor\(modelID, u\.InputTokens\)/.test(agentHistSrc));
 
 check('校准只放大不缩小（宁可早压，漏压的代价是整轮失败）',
   /if f < 1 \{[\s\S]{0,60}?f = 1/.test(agentHistSrc) &&
@@ -2450,8 +2453,8 @@ check('校准系数有上限（避免异常用量把压缩线压得过低、每�
   /if f > maxTokenFactor \{/.test(agentHistSrc));
 
 check('压缩判定改用校准后的估算，而不是裸估算',
-  /used := sess\.calibratedEstimate\(view\)/.test(agentGoSrc) &&
-  /sess\.calibratedEstimate\(messages\) > budget/.test(agentGoSrc));
+  /used := sess\.calibratedEstimateFor\(modelID, view\)/.test(agentGoSrc) &&
+  /sess\.calibratedEstimateFor\(rm\.ID, messages\) > budget/.test(agentGoSrc));
 
 check('每次请求前记录估算基准（含系统提示与工具定义，口径才对得上）',
   /sess\.setReqEstimate\(EstimateTokens\(messages\) \+ overhead\)/.test(agentGoSrc));
@@ -2470,7 +2473,7 @@ group('上下文占用：轮次进行中也实时刷新');
 
 check('⚠️ 轮次进行中就推送上下文占用（不再等本轮 idle 才跳一下）',
   /func pushesContextOn\(t string\) bool/.test(wsPushSrc) &&
-  /if pushesContextOn\(ev\.Type\) \{\s*\n\s*c\.send\(c\.srv\.contextUsage\(sessionID\)\)/.test(wsPushSrc));
+  /if pushesContextOn\(ev\.Type\) \{\s*\n\s*c\.(?:send|broadcastFrame)\(c\.srv\.contextUsage\(sessionID\)\)/.test(wsPushSrc));
 
 check('刷新时机覆盖占用变化的全过程（发话 / 步骤 / 工具结果 / 压缩回落）',
   /case agent\.EventUser, agent\.EventStep, agent\.EventToolResult, agent\.EventCompress:/.test(wsPushSrc));
@@ -2479,8 +2482,8 @@ check('⚠️ 高频 delta 事件不触发刷新（每秒上百条，会白烧 C
   !/agent\.EventText,/.test(wsPushSrc) &&
   /刻意不选 delta 类事件/.test(wsPushSrc));
 
-check('实时读取会话是安全的（emit 在 agent 自己的 goroutine 里同步调用）',
-  /emit 是 agent 在\*\*自己的 goroutine 里同步调用\*\*的/.test(wsPushSrc));
+check('实时读取会话是安全的（通过广播帧与 Session 读锁保护）',
+  /c\.broadcastFrame\(c\.srv\.contextUsage\(sessionID\)\)/.test(wsPushSrc));
 
 check('前端进度条有过渡动画（频繁更新才不会一跳一跳）',
   /\.ctx-fill\s*\{[^}]*transition:\s*width/.test(css));
@@ -2555,12 +2558,12 @@ check('⚠️ 校准系数落盘（不存则重启归零，第一次请求用最
   /ALTER TABLE sessions ADD COLUMN token_factor REAL NOT NULL DEFAULT 0/.test(storeGoSrc) &&
   /TokenFactor float64/.test(storeSessSrc) &&
   /token_factor/.test(storeSessSrc) &&
-  /TokenFactor: s\.tokenFactor/.test(agentHistSrc) &&
-  /tokenFactor: row\.TokenFactor/.test(agentHistSrc));
+  /TokenFactor:\s*s\.tokenFactor/.test(agentHistSrc) &&
+  /tokenFactor:\s*row\.TokenFactor/.test(agentHistSrc));
 
 check('⚠️ 未校准时用保守系数，而不是 1.0（1.0 正是「第一次炸」的成因）',
   /uncalibratedTokenFactor = 1\.15/.test(agentCtxSrc) &&
-  /f := uncalibratedTokenFactor[\s\S]{0,120}?if s\.tokenFactor > 0 \{\s*\n\s*f = s\.tokenFactor/.test(agentHistSrc));
+  /f := uncalibratedTokenFactor[\s\S]{0,240}?s\.tokenFactor > 0/.test(agentHistSrc));
 
 check('⚠️ 压缩一发生就立刻落盘（中途被打断也不该丢）',
   /compressedBefore := sess\.compressedUpTo/.test(agentGoSrc) &&
@@ -2907,13 +2910,15 @@ check('WS 层把账本装进 ctx（装错会话 → 强约束静默失效）',
 check('工具执行时取不到账本就报错，而不是静默通过',
   /tools\.Err\("取不到当前会话的目标账本/.test(toolsBuiltinSrc));
 
-check('main.go 注册 goal_verify + 目标模式开关',
-  /goalTool = builtin\.RegisterGoalVerify\(registry, goalVerifier\)/.test(mainSrc) &&
-  /ag\.SetGoalModeEnabled\(true\)/.test(mainSrc));
+const pluginRegSrc = fs.readFileSync(path.join(rootDir, 'pkg', 'plugins', 'registry.go'), 'utf8');
+check('main.go 通过内置插件内核注册 goal_mode 与目标验证工具',
+  /goalTool := builtin\.NewGoalVerifyTool\(goalVerifier\)/.test(mainSrc) &&
+  /bplugins\.NewGoalModePlugin\(/.test(mainSrc) &&
+  /srv\.SetBuiltinPluginRegistry\(pluginReg\)/.test(mainSrc));
 
-check('热切换：注销工具时 SetGoalModeEnabled(false) 同步',
-  /registry\.Unregister\("goal_verify"\)/.test(mainSrc) &&
-  /ag\.SetGoalModeEnabled\(on\)/.test(mainSrc));
+check('热切换：内核启停统一注销/注册插件归属工具',
+  /rt\.Tools\.Unregister\(name\)/.test(pluginRegSrc) &&
+  /rt\.Tools\.Register\(t\)/.test(pluginRegSrc));
 
 check('设置项走通用 setting 描述符（前端不按插件 id 硬编码）',
   /func \(s \*Server\) builtinSetting\(id string\) \*builtinSettingDesc/.test(bpHandlerSrc) &&
@@ -3133,6 +3138,32 @@ check('三套布局的类名一律 ml- 前缀，不与设置页既有类名打�
   !/^\s*\.ml-table\s*\{/m.test(uiSrc));
 check('三套布局是页内视图，不再有独立页面残留（避免两处实现分叉）',
   !/models-table\.html/.test(htmlSrc) && !/models-cards\.html/.test(htmlSrc) && !/models-studio\.html/.test(htmlSrc));
+
+group('v2 架构适配：会话切模 / 编辑自动权限 / 重连审批 / 动态插件表单 / 技能与诊断');
+check('权限控制支持 accept_edits（编辑自动）',
+  /data-perm="accept_edits"/.test(htmlSrc) &&
+  /accept_edits:\s*'编辑自动'/.test(uiSrc));
+check('skill_read_resource 卡片文案可读且不泄露工具 ID',
+  toolLabel('skill_read_resource', { skill: 'deploy', path: 'references/runbook.md' }) === '读取技能参考文档 deploy / references/runbook.md' &&
+  !toolLabel('skill_read_resource', {}).includes('skill_read_resource'));
+check('输入栏支持会话级切模与常用固定模型',
+  /\/api\/sessions\/model/.test(uiSrc) &&
+  /\/api\/models\/pinned/.test(uiSrc) &&
+  /pop-scope-bar/.test(uiSrc));
+check('审批卡片按 approval_id 去重并处理 hitl_resolved',
+  /data-approval-id=/.test(uiSrc) &&
+  /case 'hitl_resolved':/.test(uiSrc));
+check('内置插件页支持 settings_schema 动态表单渲染',
+  /Array\.isArray\(p\.settings_schema\)/.test(uiSrc) &&
+  /settings:\s*patch/.test(uiSrc));
+check('技能管理页支持分层徽标、导入导出 .zip 与原位二次确认删除',
+  /\/api\/skills\/import/.test(uiSrc) &&
+  /\/api\/skills\/export/.test(uiSrc) &&
+  /确认删除\?/.test(uiSrc));
+check('常规页提供系统自检（/api/doctor）与用量统计（/api/cost）且表格可横向滚动',
+  /\/api\/doctor/.test(uiSrc) &&
+  /\/api\/cost/.test(uiSrc) &&
+  /\.cost-table-wrap\s*\{[^}]*overflow-x:\s*auto/.test(css));
 
 console.log('\n' + '-'.repeat(52));
 if (failures.length) {
