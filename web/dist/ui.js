@@ -154,6 +154,7 @@
   let modelsLoaded = false;
   let modelChoices = [];   // 模型库快照（/api/models/list 脱敏列表）：对话框弹层据此列出全部可选模型
   let pinnedModels = [];   // 固定在快切区的常用模型 ID 列表
+  let sessionID = '';      // 当前视图会话 ID（由会话切换/创建逻辑维护，提前声明避免初始化 TDZ）
   let sessionModelId = ''; // 当前会话绑定的独立模型 ID（空 = 跟随全局默认）
   let sessionModelName = '';
   let modelSwitchScope = 'session'; // session（仅本会话） | global（全局默认）
@@ -2267,7 +2268,6 @@
   // ---------- WebSocket：接入真实模型 ----------
   let ws = null;
   let wsReady = false;
-  let sessionID = '';
   let composerEpoch = 0;
   let sessionChanging = false;
   let workspaceChanging = false;
