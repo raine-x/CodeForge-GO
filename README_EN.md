@@ -1,175 +1,146 @@
-# CodeForge-Go · English documentation
+# CodeForge-Go Documentation
 
-**Chat with an AI coding agent in your browser. It reads, writes and runs commands inside your project directory.**
+[Overview](README.md) · [简体中文](README_ZH.md) · [API Reference](API.md) · [Releases](https://github.com/raine-x/CodeForge-GO/releases)
 
-Single static binary · Zero runtime dependencies · Windows / Linux / Android Termux
+CodeForge-Go is a self-hosted local coding agent with an embedded browser workbench, running on Windows x64, Linux x64, and Android ARM64 (Termux).
 
-[Project overview](README.md) · [简体中文详细文档](README_ZH.md)
+![CodeForge-Go workbench screenshot](test/codeforge-demo.png)
 
 ## Contents
 
 - [Features](#features)
-- [Quick start](#quick-start)
-- [Configuration and deployment](#configuration-and-deployment)
-- [Architecture and development](#architecture-and-development)
+- [Quick Start](#quick-start)
+- [CLI Options](#cli-options)
+- [Deployment](#deployment)
+- [Configuration and Keys](#configuration-and-keys)
+- [Development and Tests](#development-and-tests)
 - [License](#license)
-
-## Screenshots
-
-![CodeForge-Go listing files in a new demo project](test/codeforge-demo.png)
-
-[Light theme](test/cf-ui-light-theme.png) · [Appearance settings](test/cf-ui-settings-dark.png)
 
 ---
 
 ## Features
 
-### Conversation & execution
+### Workbench and Runtime
+- One executable serves the browser workbench directly, without a desktop environment or frontend build chain. Local desktops, headless servers over SSH, containers, and Android Termux share the same UI.
+- The right-hand inspector consolidates file diffs, checkpoint rollback, terminal output, task plans, and context usage. The header tracks live work duration and persists the last run's elapsed time across reloads and restarts.
+- Consecutive read-only exploration calls group and fold automatically; command runs fold per turn. Static `svg` fences and single-series `chart` JSON (`bar` / `line` / `pie`) render inline as sandboxed images.
 
-- **Browser is the UI** — the same binary runs on a desktop, a headless server, and an Android phone; no graphical environment needed
-- **Built-in tools** — file read/write/edit/delete, directory listing, search, `run_command`, todo list, memory, skill creation, web fetch & search, subagent delegation, goal verification, tool-result read-back
-- **Resume after interruption** — an interrupted turn is preserved; retry, edit-and-resend, or roll back the files along with it
-- **Steer mid-run** — inject an instruction while the agent is working; it merges at the next step boundary
+### Permissions, Approvals, and Rollback
+- Four runtime permission modes: `readonly`, `ask` (default), `accept_edits` (auto-approves workspace edits while keeping delete and shell commands gated), and `auto` (dangerous-command blacklist still enforced).
+- Pending file edits display a diff preview before approval. Approvals live on the server so page reloads or multiple tabs do not drop them, and timeouts are distinguished from rejections.
+- Writes enforce workspace boundaries and read-before-write checks. Each edit records a file checkpoint for step-level or full-session rollback.
 
-### Model access
+### Models, Thinking Levels, and Context
+- Manage providers and models in Settings with OpenAI-compatible and Anthropic protocols, connectivity tests, live context-window probing, per-model RPM limits, and tri-state image/video capability flags.
+- Bind models per session independently of the global default, pin frequently used models for quick switching, and switch mid-session without breaking conversation history.
+- Customize thinking levels across 8 options (`Disable`, `Minimal`, `Low`, `Medium`, `High`, `Xhigh`, `Max`, `Ultra`). Global defaults enable `Disable / Low / Medium / High / Xhigh / Max`, with optional per-model overrides.
+- Context size is calibrated per model and summarized automatically when needed while keeping full history intact. Oversized tool output spills to disk for chunked read-back. Settings include system self-checks and per-model token/cache usage statistics.
 
-- **Multiple providers** — OpenAI-compatible and Anthropic protocols
-- **Model & provider libraries** — manage model entries and connection info from the UI; multiple models coexist
-- **Multimodal** — image and video pass-through with tri-state capability declaration (unknown / supported / unsupported); upstream rejection rolls back the history automatically
-- **Context-window probing** — measures the upstream's real accepted limit (1M down to 8K), not a hand-filled value in the model library
-- **Rate limiting** — client-side RPM sliding window (slots requests before sending, never hits the wall) plus separate backoff for upstream 429s
-- **Thinking level** — reasoning parameters built dynamically per upstream tier
-
-### Concurrent sessions
-
-- **Isolated per session** — separate run slots, undo stacks and read registries; no interference
-- **Stable session switching** — switching a session follows its bound workspace
-- **Project grouping** — the sidebar groups all sessions by workspace
-
-### Subagents
-
-- **Parallel delegation** — `delegate_subagents` splits work across multiple subagents, progress streams back live
-- **Narrowed permissions** — write, delete and memory can be disabled individually; caps enforced in three places (Agent / scheduler / tool schema)
-- **Independent, non-bypassable fence** — subagent scope checks apply on their own; even a human approval cannot punch through
-- **Usage merged** — subagent tokens roll up into the parent session
-
-### Goal mode
-
-- **Mandatory verification** — the run must pass `goal_verify` before it can finish; failing means it keeps working instead of silently passing
-
-### File safety
-
-- **Workspace fence** — paths must stay inside the workspace; a symlink pointing outside is caught by resolving upwards link by link
-- **Read before write** — files you never read cannot be overwritten from memory; if the file changed externally after reading, the fingerprint check refuses the write
-- **CAS writes** — "read current → compare fingerprint → write" happens inside one per-path lock, so concurrent writes never silently overwrite each other
-- **Atomic landing** — temp file in the same directory plus rename; a process killed mid-write leaves no half file
-- **Byte-level undo** — snapshot before write, bucketed per session, restorable byte for byte
-- **Checkpoint rollback** — roll back to any step, keyed by (session, step, path)
-
-### Approval & policy
-
-- **Three tiers** — Allow / Ask / Deny, switchable at runtime
-- **Human-in-the-loop** — an `Ask` decision suspends the operation; approval timeout is separate from tool-execution timeout
-- **Dangerous-command blacklist** — `rm -rf /` and friends are denied outright; highest priority, not overridable by rules
-- **Full audit trail** — every tool call is written to an audit log (JSONL, rotates past 1 MiB, keeps 3 copies)
-- **Capability surface** — hide selected tools from the model; hiding and forbidding are deliberately separate concerns
-
-### Context
-
-- **Online calibration** — no tokenizer dependency; the coefficient is derived from the real usage the upstream reports (only scaled up, never down — better to compress early)
-- **Compression state persisted** — summary cursor and calibration factor survive restarts, so the "first request always overflows" trap doesn't repeat
-- **Compression never loses history** — the full conversation is always retained; compression only changes the view sent to the model
-- **Large results offloaded** — tool output over 8 KiB spills to disk as a reference (2 KiB preview stays in context); the model reads it back in chunks via `tool_result_read`
-- **Usage visualisation** — a progress bar in the bottom bar shows live occupancy, with a manual compress trigger
-
-### Interface
-
-- **Hand-written single-file frontend** — no npm, no build step, embedded into the binary via `go:embed`
-- **Dark/light themes + custom background** — background image, blur and brightness adjustable
-- **Liquid glass toggle** — available in settings
-- **Mobile layout** — sidebar becomes a drawer on narrow screens, settings scroll horizontally, visible height measured with `visualViewport`
-- **Built-in picker** — a browser-style directory picker when no native dialog exists (Android Termux)
+### Execution Control
+- Multiple sessions run concurrently inside the active workspace with isolated read records and undo state; cross-workspace switches are blocked while tasks are running so edits cannot land in the wrong project.
+- Steer mid-run, interrupt, resume unfinished turns without truncating history, or edit an earlier prompt and rerun with optional file rollback.
+- Repeated-failure loop guard detects consecutive identical tool failures within a turn (including non-zero shell exit codes), nudges on failures 2 and 3, and halts on failure 5 (`agent.disable_loop_guard: true` to disable).
+- Completed first turns silently generate a short session title in the background without overwriting manual renames.
 
 ### Extensibility
-
-- **MCP plugins** — stdio / HTTP / SSE transports, adapted into standard tools
-- **WASM plugins** — run WASM plugins through wazero
-- **Skill system** — `<workspace>/.codeforge/skills/<name>/SKILL.md` with frontmatter
-
-### Deployment
-
-- **Single static binary** — `CGO_ENABLED=0`, with the browser UI embedded in the executable
-- **Three-platform cross builds** — Windows x64 / Linux amd64 / Android Termux arm64
-- **Zero runtime dependencies** — 4 direct dependencies: WebSocket · WASM · YAML · system-call wrappers
-- **Pure-Go SQLite** — `modernc.org/sqlite`, no C compiler needed, so static builds are never blocked
-- **Access token** — a random token is generated when listening on a non-loopback address, delivered via HttpOnly cookie, validated by both API and WebSocket
+- **Built-in plugins**: Toggle and configure in Settings — `skill_creator`, `multi_agent` (parallel subagents inheriting the active step model and returning text-only summaries), `plan` (`@plan`, read-only constraint), `goal_mode` (`@goal_mode`, requires `goal_verify` before finishing), `vulnerability_research` (`@vuln_hunt`), and `reverse_analysis` (`@reverse_analysis`).
+- **Skills**: Four-tier loading (`builtin < global < compat < workspace`) with full create/edit/toggle/delete and `.zip` import/export in Settings, plus on-demand resource reads.
+- **External plugins**: Hot-load MCP stdio, MCP Streamable HTTP, HTTP Webhook, and WASM plugins.
 
 ---
 
-## Quick start
+## Quick Start
 
-### Download
-
-Choose the executable for your platform from [GitHub Releases](https://github.com/raine-x/CodeForge-GO/releases). The available download is marked as a preview.
-
-| Platform | Asset |
-|---|---|
-| Windows x64 | `codeforge-windows-amd64.exe` |
-| Linux x64 | `codeforge-linux-amd64` |
-| Android ARM64 (Termux) | `codeforge-android-arm64` |
-
-Run the executable from a terminal. On Linux and Termux, grant execute permission with `chmod +x <asset>` and run `./<asset> -no-open`. Keep the Termux executable under `$HOME`.
-
-### Build from source
-
-Use Go 1.25 or later. Clone the repository and run the following from its root.
-
-```bash
-git clone https://github.com/raine-x/CodeForge-GO.git
-cd CodeForge-GO
-```
-
-**Windows (PowerShell)**
+Download a prebuilt binary from [Releases](https://github.com/raine-x/CodeForge-GO/releases) or build from source with Go 1.25+:
 
 ```powershell
+# Windows (PowerShell)
 $env:CGO_ENABLED = '0'
 go build -trimpath -ldflags '-s -w' -o bin/codeforge.exe ./cmd/agent
-.\bin\codeforge.exe -no-open
 ```
-
-**Linux / Termux**
 
 ```bash
+# Linux / Android Termux
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/codeforge ./cmd/agent
-./bin/codeforge -no-open
 ```
 
-Open <http://127.0.0.1:8420>, choose a workspace, and configure a provider and model in Settings. Keep your API key in an environment variable such as `CODEFORGE_API_KEY`.
+Provide your API key via an environment variable (the server does not read `.env` files) and start:
 
-## Configuration and deployment
+```bash
+export CODEFORGE_API_KEY="sk-..."
+./bin/codeforge -config /path/to/config -workdir /path/to/project
+```
 
-- Run with `-config <directory>` to load settings from another directory and `-workdir <directory>` to set the initial workspace. See [default settings](config/default.yaml) and the [local override template](config/local.yaml.example).
-- Use the model settings page to configure the provider, model, and endpoint. For a provider-specific key, select its environment variable in Settings or reference it as `${VARIABLE_NAME}` in YAML.
-- Use `-no-open` on a headless host. By default the service listens on `127.0.0.1:8420`. You can reach it from another machine using an SSH tunnel with `ssh -L 8420:127.0.0.1:8420 user@server`.
-- To resume the most recent session for a workspace, use `-continue`. Use `-resume <id-or-title>` to select a specific session.
+Open `http://127.0.0.1:8420/`, choose a project directory, and configure a provider/model under Settings.
 
-## Architecture and development
+---
 
-The browser connects to the Go server over HTTP and WebSocket. The server forwards conversation turns to the agent. The agent streams requests to model providers and sends tool calls through an executor that checks policy, handles approvals, and records audit events. SQLite stores session data and file checkpoints.
+## CLI Options
 
-| Area | Implementation |
-|---|---|
-| Entry point | [cmd/agent](cmd/agent) starts the service and handles command-line options. |
-| Browser UI | [web/dist](web/dist) contains the UI sources, which [web/embed.go](web/embed.go) embeds in the binary. |
-| Server and orchestration | [pkg/server](pkg/server) serves HTTP and WebSocket. [pkg/agent](pkg/agent) manages conversation turns, context, and subagents. |
-| Model adapters | [pkg/llm](pkg/llm) handles provider protocols, streaming, and rate limits. |
-| Tool execution | [pkg/tools](pkg/tools) dispatches calls. [pkg/security](pkg/security) evaluates policies, and [pkg/backend](pkg/backend) provides filesystem and process operations. |
-| Persistence and configuration | [pkg/store](pkg/store) implements SQLite persistence. [config](config) defines and loads application settings. |
+```text
+codeforge [start]  [-config DIR] [-workdir DIR] [-no-open] [-continue] [-resume TARGET]
+codeforge stop     [-config DIR]
+codeforge restart  [-config DIR] [-workdir DIR] [-no-open] [-continue] [-resume TARGET]
+```
 
-From the repository root, run `go vet ./...` and `go test ./...`. Run `make test-web` for the three Node.js frontend test suites. See the [release guide](docs/releasing.md) for the platform build matrix and attachment checks, and [AGENTS.md](AGENTS.md) for repository development conventions.
+- `-config DIR`: Configuration directory (default `config`).
+- `-workdir DIR`: Initial workspace absolute path (default current directory).
+- `-no-open`: Do not open a browser automatically (recommended for headless hosts and Termux).
+- `-continue`: Resume the most recent session in the workspace.
+- `-resume TARGET`: Resume a session by ID, prefix, title, or `last`.
+
+---
+
+## Deployment
+
+By default the server binds `127.0.0.1:8420`. On headless hosts, use SSH port forwarding:
+
+```bash
+./codeforge-linux-amd64 -no-open -config /srv/codeforge/config -workdir /srv/myproject
+# Locally:
+ssh -L 8420:127.0.0.1:8420 user@server
+```
+
+To allow LAN access, change `server.host` to `0.0.0.0` in `config/default.yaml` (protected by random access token and HttpOnly cookies; use only on trusted networks).
+
+On Android Termux:
+
+```bash
+chmod +x codeforge-android-arm64
+termux-setup-storage
+./codeforge-android-arm64 -no-open
+```
+
+Open `http://127.0.0.1:8420/` in your mobile browser.
+
+---
+
+## Configuration and Keys
+
+- `config/default.yaml`: Default settings shipped with the repository.
+- `config/local.yaml`: Local manual overrides (gitignored).
+- `config/providers.yaml` & `config/models.yaml`: Provider and model libraries managed from Settings (gitignored).
+- `~/.codeforge/state.yaml` & `~/.codeforge/data.db`: Runtime state projection and SQLite database.
+
+YAML config files expand `${VAR}` references in memory at load time. Fallback key lookup order: `CODEFORGE_API_KEY` → `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` → `LLM_API_KEY`.
+
+---
+
+## Development and Tests
+
+```bash
+gofmt -l .
+go vet ./...
+go test ./...
+make test-web
+```
+
+See [API.md](API.md) for the complete HTTP, WebSocket, CLI, and plugin specification, and [AGENTS.md](AGENTS.md) for repository conventions.
+
+---
 
 ## License
 
 **GPL-3.0 with additional restrictions (no commercial use; commercial use requires written permission).**
 
-Non-standard SPDX license — see section 2 and section 6 of [LICENSE](LICENSE).
+Non-standard SPDX license — see sections 2 and 6 of [LICENSE](LICENSE).

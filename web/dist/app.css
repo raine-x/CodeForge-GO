@@ -1902,22 +1902,60 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
 .msg-assistant.md h4 { font-size: 14px; }
 .msg-assistant.md ul, .msg-assistant.md ol { margin: 6px 0 10px; padding-left: 22px; }
 .msg-assistant.md li { margin: 3px 0; }
-/* 表格：窄屏可横向滚动 */
+/* 图形按固有尺寸居中，宽图等比缩放。与正文共用左右边界。 */
+.msg-assistant.md .md-figure {
+  margin: 16px auto;
+  max-width: 100%;
+  text-align: center;
+  line-height: 0;
+}
+.msg-assistant.md .md-svg {
+  display: block;
+  margin-inline: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 75vh;
+  object-fit: contain;
+  background: #fff;
+  border-radius: var(--r-md);
+}
+.msg-assistant.md .md-drawing {
+  display: block;
+  padding: 16px 0;
+  text-align: center;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.msg-assistant.md .md-table {
+  width: fit-content;
+  max-width: 100%;
+  margin: 14px auto 18px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  overscroll-behavior-x: contain;
+}
 .msg-assistant.md table {
   border-collapse: collapse;
-  margin: 8px 0 14px;
   font-size: 13px;
-  display: block;
-  max-width: 100%;
-  overflow-x: auto;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
 }
 .msg-assistant.md th, .msg-assistant.md td {
-  border: 1px solid var(--border);
-  padding: 6px 10px;
+  padding: 9px 15px;
+  text-align: center;
+  vertical-align: middle;
   white-space: normal;
-  vertical-align: top;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  min-width: 6em;
+  max-width: 32em;
 }
-.msg-assistant.md th { background: var(--bg-elev); font-weight: 600; }
+.msg-assistant.md th { background: var(--bg-elev); font-weight: 600; white-space: nowrap; }
+.msg-assistant.md td { border-top: 1px solid var(--border); }
+.msg-assistant.md tbody tr:hover { background: var(--bg-elev); }
+.msg-assistant.md > :is(.md-figure,.md-table):first-child { margin-top: 0; }
+.msg-assistant.md > :is(.md-figure,.md-table):last-child { margin-bottom: 0; }
 /* LaTeX 数学：零依赖样式化 —— 不排版，仅保留源码并加专用样式，与正文/代码区分 */
 .msg-assistant.md .math-inline,
 .msg-assistant.md .math-block {

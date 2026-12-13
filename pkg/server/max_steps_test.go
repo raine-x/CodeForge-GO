@@ -25,7 +25,7 @@ func (p *configLimitProvider) Stream(context.Context, llm.Request) (<-chan llm.S
 	p.calls++
 	ch := make(chan llm.StreamEvent, 2)
 	ch <- llm.StreamEvent{Type: llm.EventToolUseStart, ToolUseID: "call", ToolName: "missing_test_tool"}
-	ch <- llm.StreamEvent{Type: llm.EventToolUseDelta, ToolUseID: "call", InputDelta: "{}"}
+	ch <- llm.StreamEvent{Type: llm.EventToolUseDelta, ToolUseID: "call", InputDelta: fmt.Sprintf(`{"step":%d}`, p.calls)}
 	close(ch)
 	return ch, nil
 }

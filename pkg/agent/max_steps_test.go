@@ -36,6 +36,8 @@ func TestMaxStepsSnapshotAndHistory(t *testing.T) {
 		calls++
 		return maxStepsToolStream(), nil
 	}))
+	// 本用例刻意重复相同错误来测步数上限，独立关闭提前停止。
+	a.cfg.DisableLoopGuard = true
 	sess, err := a.History().Create("", "limit")
 	if err != nil {
 		t.Fatal(err)
@@ -103,6 +105,7 @@ func TestMaxStepsSubagentInheritsParent(t *testing.T) {
 	a := newEmitTestAgent(t, maxStepsProvider(func(context.Context, llm.Request) (<-chan llm.StreamEvent, error) {
 		return maxStepsToolStream(), nil
 	}))
+	a.cfg.DisableLoopGuard = true // 验证子任务继承开关后仍能跑到配置上限。
 	for _, tc := range []struct{ parent, child int }{{1, 1}, {8, 8}, {12, 12}, {0, 8}} {
 		a.SetMaxSteps(tc.parent)
 		child := a.newSubagent("explore")

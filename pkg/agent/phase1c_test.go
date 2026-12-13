@@ -97,7 +97,7 @@ func TestReadOnlyBatchRunsConcurrentlyAndPreservesOrder(t *testing.T) {
 	}
 
 	start := time.Now()
-	if err := ag.executeToolBatch(context.Background(), sess, 1, "m1", calls, false, func(Event) {}); err != nil {
+	if err := ag.executeToolBatch(context.Background(), sess, 1, "m1", calls, false, func(Event) {}, nil); err != nil {
 		t.Fatalf("executeToolBatch: %v", err)
 	}
 	elapsed := time.Since(start)

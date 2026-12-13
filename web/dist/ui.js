@@ -945,14 +945,34 @@
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
   }
-  function renderMD(src) {
+  function renderMD(src, streaming) {
     if (!src) return '';
     const blocks = [];
-    // 先抽取 fenced 代码块，避免内部被行内规则处理
-    let t = src.replace(/```(\w*)\n?([\s\S]*?)(```|$)/g, function (_, lang, code) {
-      blocks.push('<pre><code>' + escapeHtml(code) + '</code></pre>');
+    function hold(html) {
+      blocks.push(html);
       return '\u0000B' + (blocks.length - 1) + '\u0000';
-    });
+    }
+    function display(html) { return '\n\n' + hold(html) + '\n\n'; }
+    function codeBlock(code) { return display('<pre><code>' + escapeHtml(code) + '</code></pre>'); }
+    function visual(raw, chart, complete) {
+      if (!complete && streaming) return display('<span class="md-drawing" role="status">绘图中…</span>');
+      const html = MDVisuals.picture(raw, chart);
+      return html ? display(html) : codeBlock(raw);
+    }
+    // 先按源码顺序识别代码与图形，避免把 HTML 示例或行内代码中的 SVG 当作图形。
+    let t = src.replace(/\r\n?/g, '\n').replace(/[\0\x01]/g, '\ufffd');
+    t = t.replace(/^(?:[ \t]{0,3})(\x60{3,}|~{3,})([^\n]*)\n([\s\S]*?)(?:^[ \t]*\1[ \t]*(?=\n|$)|(?![\s\S]))|\x60([^\x60\n]+)\x60|(?:<\?xml[^?]*\?>\s*)?<svg(?=[\s/>]|(?![\s\S]))[^>]*?(?:\/>|>[\s\S]*?(?:<\/svg\s*>|(?![\s\S]))|(?![\s\S]))/gim,
+      function (match, fence, info, code, inline) {
+        if (inline !== undefined) return hold('<code>' + escapeHtml(inline) + '</code>');
+        if (!fence) return visual(match, false, /<\/svg\s*>$|^<svg[^>]*\/>$/i.test(match));
+        const lang = info.trim().toLowerCase().split(/\s+/)[0];
+        const closed = match.slice(match.indexOf('\n') + 1 + code.length).trim() === fence;
+        if (lang === 'chart') return visual(code, true, closed);
+        if (lang === 'svg' || ((!lang || lang === 'xml') && /^\s*<svg[\s/>]/i.test(code))) {
+          return visual(code, false, closed || /<\/svg>\s*$/i.test(code));
+        }
+        return codeBlock(code);
+      });
     // 数学公式：必须同样先于行内规则抽取，否则 \ * ` _ 会被当成 Markdown 处理
     // （例如 $a*b*c$ 会被拆成 <em>、$x_1$ 的下标会被吞）。
     // 零依赖处理：不做排版，仅原样保留源码并加专用样式区分。
@@ -966,14 +986,15 @@
     t = t.replace(/\\\[([\s\S]+?)\\\]/g, function (_, tex) { return holdMath(tex, 'math-block'); });
     // 行内 $…$：三重约束避免误吞普通文本 ——
     //   ① $ 后非空白；② 结尾前一位非空白；③ 闭合 $ 后不能紧跟数字（挡「价格 $5 到 $10」）
-    t = t.replace(/\$(?!\s)([^\n$]*[^\s$])\$(?!\d)/g, function (_, tex) { return holdMath(tex, 'math-inline'); });
+    t = t.replace(/\$(?!\s)([^\n$\0]*[^\s$\0])\$(?!\d)/g, function (_, tex) { return holdMath(tex, 'math-inline'); });
     t = t.replace(/\\\(([\s\S]+?)\\\)/g, function (_, tex) { return holdMath(tex, 'math-inline'); });
     t = escapeHtml(t);
     // 行内代码 / 粗斜体 / 链接
-    t = t.replace(/`([^`\n]+)`/g, '<code>$1</code>');
     t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
     t = t.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
-    t = t.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    t = t.replace(/\[([^\]\n]+)\]\((https?:[^)\s\0]+)\)/g, function (_, label, url) {
+      return '<a href="' + url.replace(/\|/g, '%7C') + '" target="_blank" rel="noopener">' + label + '</a>';
+    });
     // 标题（h1-h4）
     t = t.replace(/^#### (.*)$/gm, '<h4>$1</h4>');
     t = t.replace(/^### (.*)$/gm, '<h3>$1</h3>');
@@ -982,35 +1003,38 @@
     // 引用 / 分隔线
     t = t.replace(/^&gt; ?(.*)$/gm, '<blockquote>$1</blockquote>');
     t = t.replace(/^ {0,3}(---+|\*\*\*+)\s*$/gm, '<hr>');
-    // 表格：表头行 + 分隔行（|---|:--:|）+ 数据行；支持 :--- / :--: / ---: 对齐。
-    // 前后补空行，使其成为独立段落块，避免与相邻文本被并进同一个 <p>。
-    t = t.replace(
-      /(?:^|\n)(\|[^\n]*\|[ \t]*\n[ \t]*\|[ \t:|-]*-[ \t:|-]*\|[ \t]*(?:\n[ \t]*\|[^\n]*\|[ \t]*)*)/g,
-      function (m, block) {
-        const rows = block.trim().split('\n').map(function (r) {
-          return r.trim().replace(/^\|/, '').replace(/\|$/, '')
-            .split('|').map(function (c) { return c.trim(); });
-        });
-        if (rows.length < 2) return m;
-        const aligns = rows[1].map(function (c) {
-          const l = c.charAt(0) === ':';
-          const r = c.charAt(c.length - 1) === ':';
-          return l && r ? 'center' : r ? 'right' : l ? 'left' : '';
-        });
-        function cell(tag, txt, i) {
-          return '<' + tag + (aligns[i] ? ' style="text-align:' + aligns[i] + '"' : '') + '>' + txt + '</' + tag + '>';
-        }
-        let html = '<table><thead><tr>' +
-          rows[0].map(function (c, i) { return cell('th', c, i); }).join('') + '</tr></thead>';
-        const body = rows.slice(2);
-        if (body.length) {
-          html += '<tbody>' + body.map(function (r) {
-            return '<tr>' + r.map(function (c, i) { return cell('td', c, i); }).join('') + '</tr>';
-          }).join('') + '</tbody>';
-        }
-        return '\n\n' + html + '</table>\n\n';
+    // 代码与公式已占位，链接地址中的竖线已编码。转义竖线属于单元格，外侧竖线可省略。
+    function cells(line) {
+      return line.trim().replace(/\\\|/g, '\u0001').replace(/^\||\|$/g, '')
+        .split('|').map(c => c.trim().replace(/\u0001/g, '|'));
+    }
+    const lines = t.split('\n');
+    for (let i = 0; i + 1 < lines.length; i++) {
+      if (!lines[i].includes('|') || !lines[i+1].includes('|')) continue;
+      const header = cells(lines[i]), sep = cells(lines[i+1]);
+      if (header.length !== sep.length || !sep.every(c => /^:?-+:?$/.test(c))) continue;
+      const aligns = sep.map(c => c.endsWith(':') ? (c.startsWith(':') ? 'center' : 'right') :
+        c.startsWith(':') ? 'left' : '');
+      function row(tag, values) {
+        return '<tr>' + header.map(function (_, col) {
+          const align = aligns[col] ? ' style="text-align:'+aligns[col]+'"' : '';
+          return '<'+tag+align+'>'+(values[col] || '')+'</'+tag+'>';
+        }).join('') + '</tr>';
       }
-    );
+      let end = i+2, body = '';
+      while (end < lines.length && lines[end].includes('|')) {
+        const values = cells(lines[end]);
+        if (values.length > header.length) break;
+        body += row('td', values);
+        end++;
+      }
+      const html = '<div class="md-table"><table><thead>'+row('th', header)+'</thead>'+
+        (body ? '<tbody>'+body+'</tbody>' : '')+'</table></div>';
+      lines[i] = '\n\n'+html+'\n\n';
+      lines.fill('', i+1, end);
+      i = end-1;
+    }
+    t = lines.join('\n');
     // 无序 / 有序列表（连续行合并）
     t = t.replace(/(?:^|\n)((?:[ \t]*[-*] .+(?:\n|$))+)/g, function (_, list) {
       const items = list.trim().split(/\n/).map(function (l) {
@@ -1028,7 +1052,7 @@
     t = t.split(/\n{2,}/).map(function (p) {
       const s = p.trim();
       if (!s) return '';
-      if (/^<(h\d|ul|ol|pre|blockquote|hr|table|\u0000B)/.test(s) || /^\u0000B\d+\u0000$/.test(s)) return s;
+      if (/^<(h\d|ul|ol|pre|blockquote|hr|table|div|\u0000B)/.test(s) || /^\u0000B\d+\u0000$/.test(s)) return s;
       return '<p>' + s.replace(/\n/g, '<br>') + '</p>';
     }).join('\n');
     // 恢复代码块
@@ -2874,7 +2898,20 @@
     reasonBuffer = '';
     reasonPinned = false;
   }
+  // 解码失败时显示转义后的图形源码，避免只留下破图标。
+  messagesEl.addEventListener('error', function (ev) {
+    const image = ev.target;
+    if (!image.matches?.('img.md-svg') || !image.src.startsWith('data:image/svg+xml;charset=utf-8,')) return;
+    const pre = document.createElement('pre');
+    const code = document.createElement('code');
+    code.textContent = decodeURIComponent(image.src.slice(image.src.indexOf(',') + 1));
+    pre.appendChild(code);
+    image.closest('.md-figure')?.replaceWith(pre);
+  }, true);
   function closeText() {
+    if (currentTextEl && currentTextEl.querySelector('.md-drawing')) {
+      currentTextEl.innerHTML = renderMD(textBuffer);
+    }
     currentTextEl = null;
     textBuffer = '';
   }
@@ -2886,7 +2923,25 @@
       currentTextEl.className = 'msg-assistant md';
       ensureCol().appendChild(currentTextEl);
     }
-    currentTextEl.innerHTML = renderMD(textBuffer); // markdown 实时渲染
+    const html = renderMD(textBuffer, true);
+    // 保留已经完成的图片节点和宽表滚动位置，仅替换发生变化的尾部。
+    if (currentTextEl.querySelector('.md-figure, .md-table, .md-drawing')) {
+      const next = document.createElement('template');
+      next.innerHTML = html;
+      let old = currentTextEl.firstChild;
+      while (old && old.isEqualNode(next.content.firstChild)) {
+        old = old.nextSibling;
+        next.content.firstChild.remove();
+      }
+      while (old) {
+        const after = old.nextSibling;
+        old.remove();
+        old = after;
+      }
+      currentTextEl.appendChild(next.content);
+    } else {
+      currentTextEl.innerHTML = html;
+    }
     scrollBottom();
   }
 
@@ -4547,7 +4602,7 @@
           // ⚠️ 这一帧**不带** session_id（服务端在 load_session 分支直接发的，
           // 见 ws_handler.go），所以无法也不需要按会话过滤：它本来就是
           // 「你刚点的那个会话切不过去」这一次的提示。
-          addInfo(ev.text || '当前工作区与该会话不一致，继续发消息会读到当前项目的文件');
+          addInfo(ev.text || '当前工作区与该会话不一致，请重新打开该项目后再执行');
           break;
         }
         case 'work_done':

@@ -201,12 +201,13 @@ func (r *Registry) DefinitionsFor(pick func(name string) bool) []llm.ToolDef {
 	r.wireNames = map[string]string{}
 	defs := make([]llm.ToolDef, 0, len(names))
 	for _, n := range names {
+
 		if pick != nil && !pick(n) {
 			continue
 		}
 		t := r.tools[n]
 		defs = append(defs, llm.ToolDef{
-			Name:        r.wireNameFor(n, taken),
+			Name: r.wireNameFor(n, taken), LocalName: n,
 			Description: t.Description(),
 			InputSchema: t.InputSchema(),
 		})

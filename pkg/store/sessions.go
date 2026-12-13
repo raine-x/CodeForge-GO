@@ -53,6 +53,8 @@ type SessionMetaRow struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 	MessageCount  int       `json:"message_count"`
 	ArchivedAt    int64     `json:"archived_at"` // 0 = 未归档；>0 = 归档时间戳（unix 秒）
+	// WorkedMS 是该会话最近一轮的工作耗时（毫秒，0 = 还没跑过）。
+	WorkedMS int64 `json:"worked_ms,omitempty"`
 }
 
 // CreateSession 新建会话（无消息）。
@@ -155,7 +157,7 @@ func (s *Store) SessionMessages(id string) ([]llm.Message, error) {
 // 顺带 LEFT JOIN workspace_names 带上项目显示名（没有自定义名时为 ”）。
 func (s *Store) ListSessions(workspace string, archived bool) ([]SessionMetaRow, error) {
 	q := `SELECT s.id, s.workspace, COALESCE(n.name, ''), s.title, s.model_id, s.created_at, s.updated_at,
-	      s.archived_at, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS cnt
+	      s.archived_at, s.worked_ms, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS cnt
 	      FROM sessions s LEFT JOIN workspace_names n ON n.workspace = s.workspace
 	      WHERE s.archived_at ` + opArchived(archived)
 	var args []any
@@ -176,7 +178,7 @@ func (s *Store) ListSessions(workspace string, archived bool) ([]SessionMetaRow,
 		var m SessionMetaRow
 		var created, updated int64
 		if err := rows.Scan(&m.ID, &m.Workspace, &m.WorkspaceName, &m.Title, &m.ModelID,
-			&created, &updated, &m.ArchivedAt, &m.MessageCount); err != nil {
+			&created, &updated, &m.ArchivedAt, &m.WorkedMS, &m.MessageCount); err != nil {
 			return nil, err
 		}
 		m.CreatedAt = time.Unix(created, 0)
@@ -294,6 +296,15 @@ func (s *Store) LatestSession(workspace string) (string, error) {
 		return "", nil
 	}
 	return id, err
+}
+
+// SetSessionWorked 记录该会话最近一轮的工作耗时（毫秒）。
+//
+// 刻意**不改 updated_at**：耗时不是会话内容的变化，动它会把会话在侧栏里
+// 顶到最前面（用户只是让它跑久了一点）。
+func (s *Store) SetSessionWorked(id string, ms int64) error {
+	_, err := s.db.Exec(`UPDATE sessions SET worked_ms = ? WHERE id = ?`, ms, id)
+	return err
 }
 
 // RenameSession 重命名会话。

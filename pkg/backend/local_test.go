@@ -452,10 +452,11 @@ func TestExecCapturesOutputAndExitCode(t *testing.T) {
 // TestExecTimeoutGivesExitCodeMinus2 超时必须是 -2 且标 TimedOut。
 // 对应原：terminal.go 的 `cctx.Err() == context.DeadlineExceeded → exitCode = -2`。
 //
+// Windows 使用本地等待，避免受限环境中 ping 因 IP 驱动不可用而立即退出。
 // 命令必须跨平台：`sleep 30` 在 Windows 的 cmd 下不存在，会立刻返回
 // 「不是内部或外部命令」（退出码 1），测的就不是超时而是「命令不存在」。
 func TestExecTimeoutGivesExitCodeMinus2(t *testing.T) {
-	long := `ping -n 30 127.0.0.1 >nul`
+	long := `powershell.exe -NoProfile -NonInteractive -Command Start-Sleep -Seconds 30`
 	if runtime.GOOS != "windows" {
 		long = `sleep 30`
 	}
@@ -482,7 +483,7 @@ func TestExecTimeoutGivesExitCodeMinus2(t *testing.T) {
 // 两者都是「ctx 结束了」，但用户点「停止」与「工具超时」在界面上
 // 必须能区分 —— 前者是主动取消，后者是超时。
 func TestExecCallerCancelIsNotTimeout(t *testing.T) {
-	long := `ping -n 30 127.0.0.1 >nul`
+	long := `powershell.exe -NoProfile -NonInteractive -Command Start-Sleep -Seconds 30`
 	if runtime.GOOS != "windows" {
 		long = `sleep 30`
 	}

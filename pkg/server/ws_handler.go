@@ -33,6 +33,7 @@ type wsMessage struct {
 	Title       string   `json:"title"`
 	ApprovalID  string   `json:"approval_id"`
 	Approved    bool     `json:"approved"`
+	PhoneTools  []string `json:"phone_tools"`
 	Thinking    string   `json:"thinking"` // 思考强度：low/medium/high
 	ModelID     string   `json:"model_id"` // 可选：单轮模型覆盖（不改会话绑定与全局默认）
 	LastSeq     int64    `json:"last_seq"` // 可选：断线重连后请求补放的起始事件序号
@@ -286,8 +287,8 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		"config":               s.configView(),
 		"running_sessions":     s.agent.RunningSessionIDs(),
 		"pending_approval_ids": pendingIDs,
-		// 各会话最近一轮的耗时：刷新页面后前端是空的，没有它就显示不出「工作了 X 时间」。
-		"worked": s.work.lastAll(),
+		// 各会话最近一轮的耗时：刷新页面后前端是空的，没有它就显示不出「worked了 X 时间」。
+		"worked": s.workedMap(),
 	})
 	// 重连即刻补推所有未决 HITL 审批卡片（刷新页面不丢失审批）。
 	for _, pa := range pending {
@@ -347,6 +348,7 @@ func (c *wsClient) dispatch(msg wsMessage) {
 		// 同一连接上也无法并行跑两个会话。
 		c.stopSession(msg.SessionID)
 		go c.run(msg.SessionID, msg.Thinking, "重新生成", "", func(ctx context.Context, emit func(agent.Event)) error {
+			ctx = agent.WithPhoneTools(ctx, msg.PhoneTools)
 			return c.srv.agent.Regenerate(ctx, msg.SessionID, emit)
 		})
 
@@ -359,6 +361,7 @@ func (c *wsClient) dispatch(msg wsMessage) {
 		}
 		c.stopSession(msg.SessionID) // 只打断**本会话**；别的会话并行跑着的不受影响
 		go c.run(msg.SessionID, msg.Thinking, "编辑重发", msg.Text, func(ctx context.Context, emit func(agent.Event)) error {
+			ctx = agent.WithPhoneTools(ctx, msg.PhoneTools)
 			rollback := msg.RollbackFiles == nil || *msg.RollbackFiles
 			if rollback {
 				// 检查点按「步骤」归属，而消息截断按「消息」归属，两者没有直接映射。
@@ -388,6 +391,7 @@ func (c *wsClient) dispatch(msg wsMessage) {
 		}
 		c.stopSession(msg.SessionID) // 只打断**本会话**；别的会话并行跑着的不受影响
 		go c.run(msg.SessionID, msg.Thinking, "继续上一轮", "", func(ctx context.Context, emit func(agent.Event)) error {
+			ctx = agent.WithPhoneTools(ctx, msg.PhoneTools)
 			return c.srv.agent.ContinueTurn(ctx, msg.SessionID, emit)
 		})
 
@@ -404,6 +408,7 @@ func (c *wsClient) dispatch(msg wsMessage) {
 		}
 		c.stopSession(msg.SessionID) // 只打断**本会话**；别的会话并行跑着的不受影响
 		go c.run(msg.SessionID, msg.Thinking, "断点重试", "", func(ctx context.Context, emit func(agent.Event)) error {
+			ctx = agent.WithPhoneTools(ctx, msg.PhoneTools)
 			rollback := msg.RollbackFiles == nil || *msg.RollbackFiles
 			if rollback {
 				// 检查点按「步骤」归属，而消息截断按「消息」归属，两者没有直接映射。
@@ -426,6 +431,12 @@ func (c *wsClient) dispatch(msg wsMessage) {
 		if msg.SessionID == "" {
 			return
 		}
+		release, err := c.srv.acquireWorkspace(msg.SessionID)
+		if err != nil {
+			c.sendRunErr(msg.SessionID, "回退文件改动", err)
+			return
+		}
+		defer release()
 		res, err := c.srv.agent.RewindFiles(msg.SessionID, msg.ToStep)
 		if err != nil {
 			c.sendErr("回退文件改动", err)
@@ -473,13 +484,12 @@ func (c *wsClient) dispatch(msg wsMessage) {
 		//
 		// 正确做法：用独立的 workspace_blocked 帧，只提示、不碰切换状态。
 		// history / context / todo / checkpoints 四帧照发 —— 读历史不碰工作区，
-		// 让用户能看内容；只是继续发消息会落在当前工作区，界面会明确告知。
+		// 让用户能看内容；执行入口会拒绝工作区不匹配的任务。
 		blocked := ""
-		if !c.srv.switchSessionWorkspace(sess) && sess.Workspace != "" &&
-			c.srv.fs.Root() != sess.Workspace {
+		if !c.srv.switchSessionWorkspace(sess) && sess.WorkspaceSnapshot() != "" {
 			blocked = "该会话属于另一个项目，但当前工作区仍是「" +
 				filepath.Base(c.srv.fs.Root()) + "」。可以查看历史，" +
-				"但继续发消息会读到当前项目的文件；请先停止正在运行的任务。"
+				"执行已受限，请检查目录并在任务结束后重新打开该项目。"
 		}
 		// 内存缓存换成用户想继续的那条（后续 user_message 直接续聊）
 		c.send(c.srv.historyEvent(sess.ID))
@@ -600,6 +610,7 @@ func (c *wsClient) startUserMessage(msg wsMessage) {
 	// 同一连接上也无法并行跑两个会话。
 	modelOverride := strings.TrimSpace(msg.ModelID)
 	go c.run(sessionID, msg.Thinking, "用户消息", msg.Text, func(ctx context.Context, emit func(agent.Event)) error {
+		ctx = agent.WithPhoneTools(ctx, msg.PhoneTools)
 		media, err := readAttachmentMedia(ws, msg.Attachments)
 		if err != nil {
 			return err
@@ -688,6 +699,8 @@ func (c *wsClient) run(sessionID, thinking, trigger, label string, agentFn func(
 		}
 	}
 
+	// 先固定执行目录，再发布 session/busy，避免客户端在两帧之间切换根目录。
+	release, workspaceErr := c.srv.acquireWorkspace(sessionID)
 	c.broadcastFrame(map[string]any{"type": "session", "session_id": sessionID})
 	busySeq := c.srv.events.NextSeq(sessionID)
 	// started_at 是**内核侧**的计时起点：前端据此显示运行中的计时，
@@ -697,13 +710,20 @@ func (c *wsClient) run(sessionID, thinking, trigger, label string, agentFn func(
 	c.srv.events.Record(sessionID, busySeq, busyFrame)
 	c.broadcastFrame(busyFrame)
 
-	runErr := agentFn(ctx, emit)
+	runErr := func() error {
+		if workspaceErr != nil {
+			return workspaceErr
+		}
+		defer release()
+		return agentFn(ctx, emit)
+	}()
 	if !owns() {
 		// 本轮被取代或被打断：计时到此为止，把耗时交回去 ——
 		// 否则「打断了就停表」这件事谁都不知道。
 		// 单独发一帧 work_done（**不带 idle**）：idle 会清掉**新一轮**的运行态，
 		// 那一轮已经 busy 过了，清掉就等于把新任务显示成「已完成」。
 		if worked := c.srv.work.end(sessionID, mySeq); worked > 0 {
+			_ = c.srv.agent.History().SetWorked(sessionID, worked)
 			seq := c.srv.events.NextSeq(sessionID)
 			frame := map[string]any{"type": "work_done", "session_id": sessionID, "event_seq": seq,
 				"started_at": startedAt, "worked_ms": worked, "interrupted": true}
@@ -718,6 +738,10 @@ func (c *wsClient) run(sessionID, thinking, trigger, label string, agentFn func(
 	}
 	idleSeq := c.srv.events.NextSeq(sessionID)
 	workedMS := c.srv.work.end(sessionID, mySeq)
+	// 落盘：服务重启后界面仍显示这一轮的耗时。
+	if workedMS > 0 {
+		_ = c.srv.agent.History().SetWorked(sessionID, workedMS)
+	}
 	idleFrame := map[string]any{"type": "idle", "session_id": sessionID, "event_seq": idleSeq, "worked_ms": workedMS}
 	c.srv.events.Record(sessionID, idleSeq, idleFrame)
 	c.broadcastFrame(idleFrame)

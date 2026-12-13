@@ -109,6 +109,10 @@ func (r *SubagentRunner) runOne(ctx context.Context, task tools.SubagentTask, po
 	child := r.parent.newSubagentIn(task.Mode, workDir)
 	prompt := subagentPrompt(task, policy)
 	sess := &Session{ID: "subagent-" + task.ID, Workspace: workDir, Messages: nil}
+	// 继承委派这一步的生效模型，包含技能提示与单轮切模。
+	if sc, ok := tools.SessionFrom(ctx); ok {
+		sess.ModelID = sc.ModelID
+	}
 	sess.Messages = append(sess.Messages, llm.TextMessage(llm.RoleUser, prompt))
 	sess.SetLastUserInput(prompt)
 
@@ -134,7 +138,7 @@ func (r *SubagentRunner) runOne(ctx context.Context, task tools.SubagentTask, po
 	var summary strings.Builder
 	err := child.runLoopEphemeral(ctx, sess, func(ev Event) {
 		switch ev.Type {
-		case EventText, "reasoning":
+		case EventText:
 			summary.WriteString(ev.Text)
 		case EventToolCall:
 			emitEvent(tools.SubagentEvent{ID: task.ID, Mode: task.Mode, Status: "running",
@@ -242,6 +246,7 @@ func (a *Agent) newSubagentIn(mode string, workDir string) *Agent {
 	// 而设置页随时可能热替换它们（见 Agent.rtMu）。child 此时尚未共享出去，
 	// 写它自己的字段不需要加锁。
 	child := New(cfg, a.llmCfgSnapshot(), a.providerSnapshot(), executor, a.history, workDir)
+	child.SetModelPool(a.ModelPool())
 	child.memoryStore = a.memoryStore
 	// ⚠️ 内置插件开关**不继承**：子智能体的工具白名单里没有 create_skill /
 	// delegate_subagents，继承了就会让 System Prompt 注入「你可以创建技能 /

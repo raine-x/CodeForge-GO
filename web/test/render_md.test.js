@@ -78,7 +78,7 @@ function loadRenderer() {
     extractFunction(src, 'describeLLMError'),
     'module.exports = { renderMD: renderMD, toolLabel: toolLabel, countLines: countLines, fmtTokens: fmtTokens, wsDisplayName: wsDisplayName, retryReasonBrief: retryReasonBrief, describeLLMError: describeLLMError };',
   ].join('\n');
-  return new Function('module', code + '\nreturn module.exports;')({});
+  return new Function('module', 'MDVisuals', code + '\nreturn module.exports;')({}, require('../dist/md-visuals.js'));
 }
 
 // ---------------------------------------------------------------------------
@@ -141,6 +141,27 @@ check('代码块内容不被二次处理', (function () {
   return out.includes('<pre><code>**not bold**') && !out.includes('<strong>');
 })());
 
+// 图形代码只能进入图片上下文，不能作为活动 DOM 插入。
+const svgSample = '<svg viewBox="0 0 80 40"><text x="1" y="20">A ** B</text></svg>';
+const svgFence = '```svg\n' + svgSample + '\n```';
+check('裸 SVG 与围栏直接显示', [svgSample, svgFence].every(x => /<img class="md-svg"/.test(renderMD(x))));
+check('段落前后保留，SVG 独立居中', /<\/p>\s*<figure[^>]*>.*<\/figure>\s*<p>/.test(renderMD('前文\n'+svgSample+'\n后文')));
+check('流式 SVG 无源码闪烁', !renderMD('```svg\n<svg><path', true).includes('&lt;svg'));
+check('未闭合 SVG 在最终回复可读', renderMD('```svg\n<svg><path').includes('&lt;svg'));
+check('SVG 示例仍保留为代码', ['`'+svgSample+'`','```html\n'+svgSample+'\n```'].every(x => !renderMD(x).includes('<img')));
+check('禁止活动 SVG', ['<script>alert(1)</script>','<foreignObject/>','<g onload="x"/>','<image href="https://example.org/a"/>'].every(x => !renderMD('<svg>'+x+'</svg>').includes('<img')));
+check('紧邻的两个 SVG 分别渲染', (renderMD(svgSample+'\n'+svgSample).match(/<img /g)||[]).length===2);
+check('多种 chart 图形', ['bar','line','pie'].every(type=>renderMD('```chart\n'+JSON.stringify({type,labels:['A','B'],values:[1,2]})+'\n```').includes('<img')));
+check('非法图表保留源码',renderMD('```chart\n{"type":"pie","values":[-1]}\n```').includes('<pre>'));
+const compactTable=renderMD('列名 | 数值\r\n:--- | ---:\r\n`a|b` | 2\r\nc\\|d | 3\r\n正文');
+check('省略外侧竖线、CRLF、代码竖线及转义', compactTable.includes('<code>a|b</code>') && compactTable.includes('c|d') && compactTable.includes('</table>') && compactTable.includes('正文'));
+check('非法分隔行保留原文', !renderMD('|a|b|\n|--||').includes('<table>'));
+
+check('SVG 内部渐变可用', renderMD('<svg><rect fill="url(#gradient)"/></svg>').includes('class="md-svg"'));
+check('窄屏表格包裹独立滚动容器', compactTable.includes('<div class="md-table"><table>'));
+check('普通代码块不渲染图表', renderMD('\x60\x60\x60js\nconst s = "<svg></svg>";\n\x60\x60\x60').includes('&lt;svg&gt;'));
+check('静态图形渲染脚本先于界面加载', /md-visuals\.js[\s\S]*ui\.js/.test(fs.readFileSync(path.join(DIST,'index.html'),'utf8')));
+
 // ---------- 2. 表格 ----------
 group('表格');
 const tableSrc = [
@@ -162,8 +183,8 @@ check('左对齐', /<th>名称<\/th>/.test(firstTable));
 check('居中 :--:', /<th style="text-align:center">适用场景<\/th>/.test(firstTable));
 check('右对齐 ---:', /<th style="text-align:right">特点<\/th>/.test(firstTable));
 check('表格未被包进 <p>', !/<p>(?:(?!<\/p>)[\s\S])*<table/.test(tableOut));
-check('标题紧邻表格仍各自成块', /<h2>常见变体<\/h2>\n<table>/.test(tableOut));
-check('表格不吞掉后续块', /<\/table>\n<h2>实际应用<\/h2>/.test(
+check('标题紧邻表格仍各自成块', /<h2>常见变体<\/h2>\n<div class="md-table"><table>/.test(tableOut));
+check('表格不吞掉后续块', /<\/table><\/div>\n<h2>实际应用<\/h2>/.test(
   renderMD('| a | b |\n|---|---|\n| 1 | 2 |\n\n## 实际应用')));
 check('普通竖线文本不被误判', renderMD('a | b 只是文本').includes('a | b 只是文本'));
 check('缺少分隔行时不当作表格', !renderMD('| a | b |').includes('<table>'));
@@ -274,6 +295,7 @@ check('样式契约：子智能体卡片三终态（运行 spinner / 完成绿 /
 // `#session-list li` / `#session-list .dots-btn` 限定，会把项目头部的 ⋯ 一起
 // 绝对定位到整组中点（表现为「项目的三点渲染到会话里去了」）。
 const uiSrc = fs.readFileSync(UI_PATH, 'utf8');
+check('SVG 和 Markdown 表格共用流式与回放入口', /appendText\(b\.text/.test(uiSrc) && /renderMD\(textBuffer, true\)/.test(uiSrc));
 const htmlSrc = fs.readFileSync(path.join(DIST, 'index.html'), 'utf8');
 
 // 后端源码（跨语言契约断言：前端事件名、服务端语义必须同源，改一边就要改另一边）
@@ -1897,10 +1919,10 @@ check('时间线不再挂「执行记录」汇总块',
 check('最近一轮耗时由服务端随会话列表下发（刷新后仍显示「工作了 X」）',
   (function () {
     const src = fs.readFileSync(path.join(__dirname, '../..', 'pkg/server/server.go'), 'utf8');
-    return /func \(s \*Server\) sessionsFrame\(\)/.test(src) && /"worked": s\.work\.lastAll\(\)/.test(src);
+    return /func \(s \*Server\) sessionsFrame\(\)/.test(src) && /"worked": s\.workedMap\(\)/.test(src);
   })() && /workLastBySession = ev\.worked/.test(uiSrc) &&
   // ready 帧也要带：刷新页面时前端先收到的是 ready，不是 sessions。
-  /"worked": s\.work\.lastAll\(\)/.test(fs.readFileSync(path.join(__dirname, '../..', 'pkg/server/ws_handler.go'), 'utf8')));
+  /"worked": s\.workedMap\(\)/.test(fs.readFileSync(path.join(__dirname, '../..', 'pkg/server/ws_handler.go'), 'utf8')));
 check('密钥来源切换居中',
   /#page-models \.key-row \.key-seg \{ justify-self: center; \}/.test(css));
 check('设置页各卡片之间留出间隔',

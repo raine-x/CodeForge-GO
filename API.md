@@ -198,7 +198,7 @@
 | `checkpoints` | `session_id`, `steps`, `editables`, `resume_back` | 检查点列表、可编辑用户消息白名单及断点续跑锚点 |
 | `subagent` | `session_id`, `event_seq`, `subagent:{id, mode, status, detail, summary?}` | 子智能体与目标模式审查者实时进度推送 |
 | `steer_queued` | `session_id` | 中途转向指令已入队确认 |
-| `workspace_blocked` | `text` | 切换跨项目会话但存在后台任务无法切工作区时的独立提示帧 |
+| `workspace_blocked` | `text` | 切换受阻时只回放历史。已绑定目录与当前工作区不符或不可用时，发送、继续、重试、编辑重发、重新生成及回滚会被拒绝（WS 返回会话错误，HTTP 回滚返回 409）。执行中切换全局目录、删除当前项目或迁移运行中的会话返回 409 |
 | `hitl_request` | `approval_id`, `session_id`, `tool`, `action`, `reason`, `detail`, `diff`, `subagent_id?`, `subagent_mode?` | 触发人工审批卡片，等待任意在线标签页回传 `hitl_decision` |
 | `hitl_resolved` | `approval_id`, `session_id`, `approved`, `cancelled` | 审批已被决议或取消时广播，供多标签页同步收起卡片 |
 | `replay_done` | `session_id`, `latest_seq` | `replay` 补放完成确认 |
@@ -226,6 +226,14 @@
 | `error` | `error` | 请求或执行错误 |
 
 ---
+
+### 助手消息中的图形与表格
+
+助手回复的流式展示和历史回放共用以下约定。会话保存、复制和 WebSocket 文本均保留原始 Markdown。
+
+- 裸 SVG 或说明符为 `svg` 的围栏直接显示为居中图片。无语言或 `xml` 围栏以 SVG 开头时也会识别。建议提供 `viewBox` 和 `title`，使用内部渐变与标记。脚本、外部引用、格式错误或超过 512 Ki 个 UTF-16 码元的内容回退为源码。展示源码示例可使用 `html` 围栏或行内代码。
+- `chart` 围栏接受单系列 JSON，如 `{"type":"line","title":"延迟（毫秒）","labels":["周一","周二"],"values":[12,9]}`。支持 `bar`、`line`、`pie`，标签与数值一一对应，共 1 至 12 项。饼图数值须非负且总和大于零。无效数据保留源码。
+- 表格允许省略最外侧竖线。表格与默认列居中，列分隔符 `:---`、`:---:`、`---:` 分别指定左、中、右对齐。窄屏仅在表格内部横向滚动。
 
 ## 4. CLI 命令行入口
 
@@ -286,7 +294,7 @@ codeforge restart  [-config DIR] [-workdir DIR] [-no-open] [-continue] [-resume 
 | `web_fetch` | `external` | `web.enabled=true` | 抓取公网 HTTP(S) 网页正文（内置 SSRF 私网拦截与代理回落） |
 | `web_search` | `external` | `web.enabled=true` 且配置搜索后端 | 联网搜索（支持 Tavily / SearxNG） |
 | `create_skill` | `write` | 内置插件 `skill_creator` 开启 | 创建或迭代工作区 / 全局（`scope=global`）技能及附属资源文件（带 `DiffProvider` 预览） |
-| `delegate_subagents` | 未显式声明（只读模式按最严拒绝） | 内置插件 `multi_agent` 开启 | 并行委派最多 5 个互不重叠的 `explore` / `implement` 子智能体 |
+| `delegate_subagents` | 未显式声明（只读模式按最严拒绝） | 内置插件 `multi_agent` 开启 | 并行委派最多 5 个互不重叠的 `explore` / `implement` 子智能体，继承委派步骤的实际模型，摘要仅收集正文，排除推理草稿 |
 | `goal_verify` | 未显式声明（只读模式按最严拒绝） | 内置插件 `goal_mode` 开启 | 启动独立只读+命令审查者实际运行验证目标，带证据返回判定结论 |
 
 ### 6.2 内置插件触发入口（Plugin Kernel v2）
@@ -309,3 +317,13 @@ codeforge restart  [-config DIR] [-workdir DIR] [-no-open] [-continue] [-resume 
 - **四层目录与覆盖优先级（低 -> 高）**：`builtin`（内嵌只读） < `global`（`~/.codeforge/skills/<slug>/`，可用 `CODEFORGE_SKILLS_DIR` 覆盖） < `compat`（`<workspace>/.claude/skills/` 与 `.agents/skills/`） < `workspace`（`<workspace>/.codeforge/skills/<slug>/`）；`slug` 须匹配 `^[a-z0-9][a-z0-9_-]{0,39}$`。
 - **Frontmatter 字段（`yaml.v3` 完整解析）**：`name`、`display_name`、`description`、`triggers`（兼容逗号字符串、字符串数组或 `{keywords, regex, files}` 对象）、`args`（`[{name, description, required, default}]`）、`model_hint`、`tool_allow`、`metadata`、`enabled`（默认 `true`）。
 - **唤起与渐进式披露**：常驻静态区仅注入精简索引；命中 `@<name>` / 关键词 / 正则 / 文件 glob 时在动态区展开 `{{arg}}` 参数模板（支持 `@skill k=v` 传参）并列出附属资源清单，按需经 `skill_read_resource` 读取；支持 `.zip` 安全导入导出。
+
+### 连续工具失败保护
+
+单轮内连续的单工具步骤若工具名、规范化参数和失败结果相同，第 2、3 次发送 `info` 并临时提示模型，第 5 次保存结果并停止本轮。成功、不同结果或多工具批次中断计数。命令非零退出码也纳入判断，不改变原工具 success 字段。主任务与子任务单独计数。可在 YAML 中设置 `agent.disable_loop_guard: true` 关闭。
+
+## 移动端工具选择与应用经验（2026-12-13）
+
+上行 `user_message`、`edit_user_message`、`continue_turn`、`retry`、`regenerate` 可带 `phone_tools`，元素是 phone 插件内的原始名称，如 `["screen_observe","ui_click"]`。空数组隐藏全部手机工具。省略或 null 时只在用户输入包含 @phone、操控手机或手机操控时提供兼容入口。此字段只限制工具声明，仍与 hidden_tools、只读限制和技能白名单取交集，不改变执行授权。中途 steer 不改变原请求列表。
+
+通过现有 HTTP 鉴权访问 `/api/memory/phone`。GET 返回 `{"items":{"id":"文档正文"}}`。PUT 请求体为 `{"id":"demo","old":"","content":"新正文"}`，old 为空表示新建，更新与删除须提供原正文，content 为空表示删除。成功返回 `{"ok":true}`。ID 使用 1 至 160 个小写英文字母、数字、点、下划线或连字符，正文最多 512 KiB。参数错误返回 400，旧值不一致返回 409。经验存于当前 CFG 实例的 SQLite，跨工作区共享，不自动拼入通用用户记忆。手机工具的 app_manage 新增 open 动作别名，原 launch 和 switch 继续有效。

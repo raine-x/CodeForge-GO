@@ -72,7 +72,10 @@ func killTreeByPID(pid int) {
 // 入组失败不中止命令：退回「只杀直接子进程」的旧行为，好过命令跑不起来。
 func StartGrouped(cmd *exec.Cmd) (*Group, error) {
 	st := &winProc{}
-	cmd.Cancel = func() error { return st.kill(cmd) }
+	// watchCtx 可能在 Start 返回前调用 Cancel，等入组结果确定后再读取 job。
+	ready := make(chan struct{})
+	defer close(ready)
+	cmd.Cancel = func() error { <-ready; return st.kill(cmd) }
 
 	job, jerr := createKillOnCloseJob()
 	if jerr == nil {
@@ -87,7 +90,13 @@ func StartGrouped(cmd *exec.Cmd) (*Group, error) {
 		return nil, err
 	}
 	if st.job != 0 {
-		if aerr := windows.AssignProcessToJobObject(st.job, windows.Handle(cmd.Process.Pid)); aerr != nil {
+		// PID 不能作为内核句柄使用。兼容 Go 1.25，显式打开并释放进程句柄。
+		process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
+		if err == nil {
+			err = windows.AssignProcessToJobObject(st.job, process)
+			_ = windows.CloseHandle(process)
+		}
+		if err != nil {
 			_ = windows.CloseHandle(st.job)
 			st.job = 0
 		}

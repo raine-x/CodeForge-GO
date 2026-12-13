@@ -99,6 +99,7 @@ func ToolResultMessage(toolUseID, content string, isError bool) Message {
 
 // ToolDef 是暴露给模型的工具定义。
 type ToolDef struct {
+	LocalName   string          `json:"-"` // 当前请求的注册名，不受其他会话刷新映射影响。
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"input_schema"`

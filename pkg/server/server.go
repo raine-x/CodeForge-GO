@@ -59,11 +59,10 @@ type Undoer interface {
 type workTimers struct {
 	mu     sync.Mutex
 	starts map[string]time.Time
-	last   map[string]int64 // 会话 → 最近一轮的耗时（毫秒）
 }
 
 func newWorkTimers() *workTimers {
-	return &workTimers{starts: map[string]time.Time{}, last: map[string]int64{}}
+	return &workTimers{starts: map[string]time.Time{}}
 }
 
 // workKey 把「会话 + 轮次」合成一个键。
@@ -90,23 +89,19 @@ func (t *workTimers) end(sid string, seq int) int64 {
 	if !ok {
 		return 0
 	}
-	ms := now.Sub(start).Milliseconds()
-	t.mu.Lock()
-	t.last[sid] = ms
-	t.mu.Unlock()
-	return ms
+	return now.Sub(start).Milliseconds()
 }
 
-// lastAll 返回各会话最近一轮的耗时（毫秒）。
+// workedMap 返回各会话最近一轮的工作耗时（毫秒）。
 //
-// 页面刷新后前端是空的，没有这批数据就显示不出「工作了 X 时间」——
-// 计时既然是内核算的，记忆也该留在内核这一侧。
-func (t *workTimers) lastAll() map[string]int64 {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	out := make(map[string]int64, len(t.last))
-	for k, v := range t.last {
-		out[k] = v
+// 数据来自会话库（落盘），所以**服务重启后仍在** —— 计时是内核算的，
+// 记忆也该留在内核这一侧，不能只活在内存里。
+func (s *Server) workedMap() map[string]int64 {
+	out := map[string]int64{}
+	for _, it := range s.agent.History().List("", false) {
+		if it.WorkedMS > 0 {
+			out[it.ID] = it.WorkedMS
+		}
 	}
 	return out
 }
@@ -116,11 +111,14 @@ func (s *Server) sessionsFrame() map[string]any {
 	return map[string]any{
 		"type":   "sessions",
 		"items":  s.agent.History().List("", false),
-		"worked": s.work.lastAll(),
+		"worked": s.workedMap(),
 	}
 }
 
 type Server struct {
+	workspaceMu    sync.Mutex     // 串行化根目录切换、会话迁移和执行登记
+	workspaceUsers map[string]int // 同一会话的新旧轮次在取消期间可能短暂重叠
+
 	cfgMu    sync.RWMutex
 	cfg      *config.Config
 	agent    *agent.Agent
@@ -425,6 +423,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/sessions/rewind", s.requireAuth(s.handleRewind))
 	mux.HandleFunc("/api/sessions/model", s.requireAuth(s.handleSessionModel))
 	mux.HandleFunc("/api/workspaces", s.requireAuth(s.handleWorkspaces))
+	mux.HandleFunc("/api/memory/phone", s.requireAuth(s.handlePhoneExperience))
 	mux.HandleFunc("/api/memory", s.requireAuth(s.handleMemory))
 	mux.HandleFunc("/api/skills", s.requireAuth(s.handleSkills))
 	mux.HandleFunc("/api/skills/export", s.requireAuth(s.handleSkillExport))

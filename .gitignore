@@ -86,11 +86,7 @@ venv/
 *.bak
 
 # ============================================================== 本地文档
-# 曾用一行裸 `docs` 忽略整个 docs 目录 —— 那会让 docs/ 下的**新文件**被静默忽略
-# （git check-ignore 可验证），而 docs/ 里恰恰放的是要进版本库的设计文档与
-# 架构说明。现在只忽略本地工作区产物：
-#   - prompts-ref/ 第三方提示词参考（Claude Code / Cursor 官方内容，有版权，
-#     只留本地查阅，不进版本库）
-#   - work/          本地草稿与中间产物
+# 仅忽略本地参考资料、草稿与设计原型，正式文档（如 docs/特性.md、docs/releasing.md）纳入版本库。
 docs/prompts-ref/
 docs/work/
+docs/redesign/

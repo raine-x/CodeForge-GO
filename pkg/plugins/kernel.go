@@ -82,10 +82,11 @@ type Runtime struct {
 
 // TurnContext 是单轮/单步执行期间传递给插件钩子的上下文视图。
 type TurnContext struct {
-	SessionID string
-	UserInput string
-	Step      int
-	ModelID   string
+	PhoneTools []string // nil 表示旧客户端，空列表表示本轮关闭。
+	SessionID  string
+	UserInput  string
+	Step       int
+	ModelID    string
 
 	// Goal 是当前会话的目标账本快照（由 Agent 注入，供目标模式插件使用）。
 	Goal tools.GoalState

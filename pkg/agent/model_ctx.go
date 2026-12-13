@@ -98,6 +98,12 @@ func (a *Agent) definitionsForTurn(tc *plugins.TurnContext) []llm.ToolDef {
 
 func (a *Agent) definitionsForTurnWithSkills(tc *plugins.TurnContext, matched []Skill) []llm.ToolDef {
 	base := a.exposureFn()
+	if tc != nil {
+		prev := base
+		base = func(name string) bool {
+			return (prev == nil || prev(name)) && routeTool(name, tc.UserInput, tc.PhoneTools)
+		}
+	}
 	var skillAllow map[string]bool
 	for _, sk := range matched {
 		if len(sk.ToolAllow) > 0 {

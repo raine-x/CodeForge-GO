@@ -1,6 +1,7 @@
 package builtin
 
 import (
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -79,7 +80,8 @@ type FS struct {
 	undo map[string][]Snapshot
 	// readSeen 是「哪个会话读过/改过哪个文件」的登记表，用于先读后写约束。
 	// 键是 sessionID + "\n" + path：不同会话读同一个文件是各自独立的事实。
-	readSeen map[string]seenEntry
+	readSeen   map[readKey]seenEntry
+	readQueues map[string]*list.List // 每个会话按最近登记时间排序，和 readSeen 共用 f.mu
 	// pathLocks 给每个规范路径一把互斥锁，用于 CAS 写入的临界区。
 	//
 	// 用 sync.Map 而非普通 map：casWrite 持路径锁期间还要取 f.mu（读 readSeen），
@@ -209,7 +211,7 @@ func NewGuard(be backend.Backend, root string) *FS {
 		maxUndoSpillBytes: defaultMaxUndoSpillBytes,
 		spillDir:          undoSpillHome(),
 		undo:              map[string][]Snapshot{},
-		readSeen:          map[string]seenEntry{},
+		readSeen:          map[readKey]seenEntry{},
 	}
 }
 
@@ -259,7 +261,8 @@ func (f *FS) SetRoot(root string) {
 	}
 	f.undo = nil
 	f.undoBytes = 0
-	f.readSeen = map[string]seenEntry{}
+	f.readSeen = map[readKey]seenEntry{}
+	f.readQueues = nil
 }
 
 // SetAllowOutside 设置是否允许访问工作区之外的路径。
@@ -851,9 +854,6 @@ func (f *FS) restore(taken takenSnapshot) (string, bool) {
 
 	// 所有见过这个路径的会话，其指纹都指向「改动前」的内容。
 	// 撤销把它们统一对齐到还原后的内容。
-	// seenKey 的结构是 sessionID + "\n" + path，所以匹配后缀时要带前导 \n，
-	// 否则路径 "a.go" 会误匹配到 "xa.go"。
-	suffix := "\n" + snap.Path
 	restored := snap.Existed && restorable
 	var sum string
 	var size int64
@@ -862,17 +862,19 @@ func (f *FS) restore(taken takenSnapshot) (string, bool) {
 	}
 	f.mu.Lock()
 	for k := range f.readSeen {
-		if !strings.HasSuffix(k, suffix) {
+		if k.path != snap.Path {
 			continue
 		}
 		if restored {
-			f.readSeen[k] = seenEntry{sum: sum, size: size}
+			entry := f.readSeen[k]
+			entry.sum, entry.size = sum, size
+			f.readSeen[k] = entry
 		} else {
 			// 文件被撤销成「原本不存在」，**或**内容已不可得（Dropped）——
 			// 两种情况指纹都无从谈起。删掉登记，后续写入会走「新建文件」路径
 			// （casCheckReadGate 对不存在的文件放行）或要求重读。
 			// 绝不能留着一个指向旧基线的指纹。
-			delete(f.readSeen, k)
+			f.removeReadLocked(k)
 		}
 	}
 	f.mu.Unlock()
@@ -961,11 +963,11 @@ func (f *FS) UndoDepthFor(sessionID string) int {
 // 先读后写登记
 // ---------------------------------------------------------------------------
 
-// maxReadSeen 是登记表条目上限，只为封住无界增长，不做精细淘汰：
+// maxReadSeen 限制所有会话的指纹总量。达到上限只淘汰一条。
 // 淘汰的后果仅仅是「模型需要重读一次文件」，不会丢任何数据。
 const maxReadSeen = 20000
 
-func seenKey(sessionID, path string) string { return sessionID + "\n" + path }
+type readKey struct{ sessionID, path string }
 
 // seenEntry 记录「本会话读过这个文件」以及**读到的内容指纹**。
 //
@@ -973,6 +975,7 @@ func seenKey(sessionID, path string) string { return sessionID + "\n" + path }
 // 会被静默放行 —— Agent 覆盖掉外部的改动而没有任何报错，数据丢失且无人察觉。
 // 存指纹后，写前比对即可发现。
 type seenEntry struct {
+	node *list.Element
 	sum  string // 内容 SHA-256（取前 16 字节十六进制，足够判别且省内存）
 	size int64  // 快速预筛：大小变了就不必算哈希
 }
@@ -1016,10 +1019,47 @@ func (f *FS) markReadSeen(ctx context.Context, path string, content []byte) {
 	sum, size := fingerprint(content)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.readSeen) >= maxReadSeen {
-		f.readSeen = map[string]seenEntry{}
+	id := sc.SessionID
+	key := readKey{id, path}
+	q := f.readQueues[id]
+	if prev, ok := f.readSeen[key]; ok {
+		q.MoveToBack(prev.node)
+		prev.sum, prev.size = sum, size
+		f.readSeen[key] = prev
+		return
 	}
-	f.readSeen[seenKey(sc.SessionID, path)] = seenEntry{sum: sum, size: size}
+	if len(f.readSeen) >= maxReadSeen {
+		// 大量读取的会话优先替换自身最旧记录。新会话或低占用会话从最大队列借位。
+		victim := q
+		if q == nil || q.Len() < maxReadSeen/len(f.readQueues) {
+			for _, other := range f.readQueues {
+				if victim == nil || other.Len() > victim.Len() {
+					victim = other
+				}
+			}
+		}
+		f.removeReadLocked(victim.Front().Value.(readKey))
+		q = f.readQueues[id]
+	}
+	if q == nil {
+		if f.readQueues == nil {
+			f.readQueues = make(map[string]*list.List)
+		}
+		q = list.New()
+		f.readQueues[id] = q
+	}
+	f.readSeen[key] = seenEntry{node: q.PushBack(key), sum: sum, size: size}
+}
+
+// removeReadLocked 同步移除指纹和队列节点，调用方持有 f.mu。
+func (f *FS) removeReadLocked(key readKey) {
+	id := key.sessionID
+	q := f.readQueues[id]
+	q.Remove(f.readSeen[key].node)
+	delete(f.readSeen, key)
+	if q.Len() == 0 {
+		delete(f.readQueues, id)
+	}
 }
 
 // requireReadSeen 是写操作的先读后写闸门，两道校验：
@@ -1110,7 +1150,7 @@ func (f *FS) casCheckReadGate(ctx context.Context, path string, cur []byte, exis
 		return nil
 	}
 	f.mu.Lock()
-	entry, seen := f.readSeen[seenKey(sc.SessionID, path)]
+	entry, seen := f.readSeen[readKey{sc.SessionID, path}]
 	f.mu.Unlock()
 
 	if !seen {
@@ -1158,13 +1198,13 @@ func (f *FS) atomicWriteFileAt(path string, data []byte, perm os.FileMode) error
 // 原文一旦被挤出送模视图，「这个会话读过它」就不再是事实了：此时放任模型
 // 覆盖写入，它依据的是摘要里的印象 —— 正是整份重排的来源。
 func (f *FS) ForgetReads(sessionID string) {
-	prefix := sessionID + "\n"
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for k := range f.readSeen {
-		if strings.HasPrefix(k, prefix) {
-			delete(f.readSeen, k)
+	if q := f.readQueues[sessionID]; q != nil {
+		for e := q.Front(); e != nil; e = e.Next() {
+			delete(f.readSeen, e.Value.(readKey))
 		}
+		delete(f.readQueues, sessionID)
 	}
 }
 

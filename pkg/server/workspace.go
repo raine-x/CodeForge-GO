@@ -19,6 +19,47 @@ import (
 	"codeforge/pkg/logx"
 )
 
+// acquireWorkspace 在执行前固定共享根目录。登记覆盖附件读取、编辑回退、
+// 模型调用、子智能体及取消收尾，补上 Agent 标记 running 前后的空窗。
+func (s *Server) acquireWorkspace(id string) (func(), error) {
+	s.workspaceMu.Lock()
+	defer s.workspaceMu.Unlock()
+	sess, ok := s.agent.History().Get(id)
+	if !ok {
+		return nil, fmt.Errorf("会话不存在")
+	}
+	target := strings.TrimSpace(sess.WorkspaceSnapshot())
+	root := s.fs.Root()
+	if target != "" {
+		if root == "" || filepath.Clean(target) != filepath.Clean(root) || s.agent.WorkDir() != root {
+			return nil, fmt.Errorf("会话与当前工作区不一致，请重新打开该项目后再执行")
+		}
+		if info, err := os.Stat(root); err != nil || !info.IsDir() {
+			return nil, fmt.Errorf("会话工作区不可用，请重新选择目录")
+		}
+	}
+	if s.workspaceUsers == nil {
+		s.workspaceUsers = make(map[string]int)
+	}
+	s.workspaceUsers[id]++
+	return func() {
+		s.workspaceMu.Lock()
+		defer s.workspaceMu.Unlock()
+		s.workspaceUsers[id]--
+		if s.workspaceUsers[id] == 0 {
+			delete(s.workspaceUsers, id)
+		}
+	}, nil
+}
+
+func (s *Server) workspaceBusyLocked() bool {
+	return len(s.workspaceUsers) > 0 || s.anySessionRunning()
+}
+
+func workspaceConflict(w http.ResponseWriter) {
+	writeJSON(w, http.StatusConflict, map[string]any{"error": "工作区正在使用，请等待任务结束后重试"})
+}
+
 // handleWorkspace 查看 / 切换工作区。
 // GET  → {root}
 // POST {path} → 校验目录存在后热切换（文件工具 + Agent System Prompt 同步生效），
@@ -65,6 +106,12 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 				})
 				return
 			}
+		}
+		s.workspaceMu.Lock()
+		defer s.workspaceMu.Unlock()
+		if s.workspaceBusyLocked() {
+			workspaceConflict(w)
+			return
 		}
 		setter.SetRoot(path)
 		wd := s.fs.Root()
@@ -132,7 +179,9 @@ func (s *Server) switchSessionWorkspace(sess *agent.Session) bool {
 	if sess == nil {
 		return false
 	}
-	target := strings.TrimSpace(sess.Workspace)
+	s.workspaceMu.Lock()
+	defer s.workspaceMu.Unlock()
+	target := strings.TrimSpace(sess.WorkspaceSnapshot())
 	if target == "" {
 		// 会话没绑定工作区：保持现状（纪律 1）
 		return false
@@ -159,7 +208,7 @@ func (s *Server) switchSessionWorkspace(sess *agent.Session) bool {
 	// ⚠️ 这条限制是「工作区还没归会话」的历史包袱，不是设计意图。
 	// 2.2（Workspace 结构化 + 工作区下沉到会话）落地后就可以删掉，
 	// 届时每个会话有自己的工作区，跨项目并发与同项目并发一样自然。
-	if s.anySessionRunning() {
+	if s.workspaceBusyLocked() {
 		logx.Warnf("有会话正在运行，暂不切工作区到 %s（等 2.2 工作区归会话后可解除）", target)
 		return false
 	}

@@ -1107,13 +1107,14 @@ func (a *Agent) runLoopWithPersistence(ctx context.Context, sess *Session, emit 
 // 注入点是「新步骤开始、上一次工具结果已入账」这个边界：工具结果已经写进历史，
 // 模型收到转向指令时看到的是「做到哪一步、拿到了什么」，而不是半截的推理。
 // 刻意不掐断正在飞行中的那次请求 —— 那只会留下一条不完整的助手回复。
-func (a *Agent) injectSteers(sess *Session, emit Emitter, persist bool) {
+func (a *Agent) injectSteers(sess *Session, emit Emitter, persist bool) bool {
 	texts := a.drainSteer(sess.ID)
 	if len(texts) == 0 {
-		return
+		return false
 	}
 	a.appendSteers(sess, texts, emit)
 	a.save(sess, persist, emit)
+	return true
 }
 
 // appendSteers 把指令作为用户消息并入历史并广播事件（落盘由调用方负责）。
@@ -1147,6 +1148,10 @@ func (a *Agent) runLoopWithLimit(ctx context.Context, sess *Session, emit Emitte
 	goalVerifiedThisTurn := false
 	finishGateBlocks := 0
 	var transientNudges []llm.Message
+	var guard *failureGuard
+	if !a.cfg.DisableLoopGuard {
+		guard = &failureGuard{}
+	}
 	// 步骤号会话级单调：每完成一步恰好追加一条助手消息，因此以「已有助手消息数」
 	// 为基准，本轮第 k 步 = stepBase + k。若每轮都从 1 重新计数，后续轮回的同号
 	// 检查点会被 (会话,步骤,路径) 主键的 INSERT OR IGNORE 静默丢弃，回滚映射
@@ -1158,7 +1163,9 @@ func (a *Agent) runLoopWithLimit(ctx context.Context, sess *Session, emit Emitte
 			a.save(sess, persist, emit)
 			return err
 		}
-		a.injectSteers(sess, emit, persist)
+		if a.injectSteers(sess, emit, persist) && guard != nil {
+			*guard = failureGuard{}
+		}
 		stepCtx := ctx
 		var matchedForStep []Skill
 		if persist {
@@ -1186,6 +1193,7 @@ func (a *Agent) runLoopWithLimit(ctx context.Context, sess *Session, emit Emitte
 		turnCtx := &plugins.TurnContext{
 			SessionID:            sess.ID,
 			UserInput:            sess.LastUserInput(),
+			PhoneTools:           phoneToolsFrom(ctx),
 			Step:                 sessStep,
 			ModelID:              rm.ID,
 			Goal:                 sess.Goal(),
@@ -1283,6 +1291,7 @@ func (a *Agent) runLoopWithLimit(ctx context.Context, sess *Session, emit Emitte
 		}
 
 		turn, err := a.consumeStreamFor(ctx, sess, rm.ID, persist, stream, emit)
+		resolveTurnNames(turn, definitions)
 		if err != nil {
 			a.recordPartialTurn(sess, turn, partialTurnReason(ctx, err))
 			a.save(sess, persist, emit)
@@ -1295,10 +1304,7 @@ func (a *Agent) runLoopWithLimit(ctx context.Context, sess *Session, emit Emitte
 			blocks = append(blocks, llm.ContentBlock{Type: llm.BlockText, Text: turn.Text})
 		}
 		for _, tc0 := range turn.ToolCalls {
-			// 上游只接受合法函数名（无点号），Definitions 下发的是清洗后的
-			// wire 名；这里还原为注册名，后续执行/事件/历史全部用真实名。
 			tc := tc0
-			tc.Name = a.registry.ResolveWire(tc0.Name)
 			blocks = append(blocks, llm.ContentBlock{
 				Type:       llm.BlockToolUse,
 				ID:         tc.ID,
@@ -1312,6 +1318,9 @@ func (a *Agent) runLoopWithLimit(ctx context.Context, sess *Session, emit Emitte
 		}
 
 		if len(turn.ToolCalls) == 0 {
+			if guard != nil {
+				*guard = failureGuard{}
+			}
 			// BeforeFinish 插件门控（仅主循环生效，避免子智能体/审查者递归拦阻）。
 			// 在追加正式助手消息之前拦截：未通过验证时把草稿与纠偏提示仅放进本轮瞬态视图，
 			// 不污染持久化历史，且保证用户/助手消息严格交替。
@@ -1370,16 +1379,27 @@ func (a *Agent) runLoopWithLimit(ctx context.Context, sess *Session, emit Emitte
 		}
 		transientNudges = nil
 		for _, tc0 := range turn.ToolCalls {
-			if a.registry.ResolveWire(tc0.Name) == "goal_verify" {
+			if tc0.Name == "goal_verify" {
 				goalVerifiedThisTurn = true
 			}
 		}
 
-		if err := a.executeToolBatch(ctx, sess, sessStep, rm.ID, turn.ToolCalls, persist, emit); err != nil {
+		if err := a.executeToolBatch(ctx, sess, sessStep, rm.ID, turn.ToolCalls, persist, emit, guard); err != nil {
 			a.save(sess, persist, emit)
 			return err
 		}
 		a.save(sess, persist, emit)
+		// 整批结果已写入历史，继续执行时不会留下未配对的工具调用。
+		if guard != nil && guard.count >= 2 {
+			hint, stop := guard.feedback(turn.ToolCalls[0].Name)
+			if stop != nil {
+				return stop
+			}
+			if hint != "" {
+				emit(Event{Type: EventInfo, ModelID: rm.ID, Text: hint})
+				transientNudges = append(transientNudges, llm.TextMessage(llm.RoleUser, "[系统检查] "+hint))
+			}
+		}
 	}
 
 	a.save(sess, persist, emit)
@@ -1458,9 +1478,7 @@ func (a *Agent) recordPartialTurn(sess *Session, turn *llm.AssistantTurn, reason
 		}
 		// 与正常路径一致：上游看到的是清洗后的 wire 名，历史里存注册名。
 		tc := tc0
-		if a.registry != nil {
-			tc.Name = a.registry.ResolveWire(tc0.Name)
-		}
+
 		blocks = append(blocks, llm.ContentBlock{
 			Type:       llm.BlockToolUse,
 			ID:         tc.ID,

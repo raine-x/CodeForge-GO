@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	"codeforge/pkg/llm"
@@ -25,16 +26,16 @@ func (a *Agent) executeToolBatch(
 	rawCalls []llm.ToolCall,
 	persist bool,
 	emit Emitter,
+	guard *failureGuard,
 ) error {
 	if len(rawCalls) == 0 {
 		return nil
 	}
 
-	resolved := make([]llm.ToolCall, len(rawCalls))
-	for i, tc := range rawCalls {
-		tc.Name = a.registry.ResolveWire(tc.Name)
-		resolved[i] = tc
+	if guard != nil && len(rawCalls) > 1 {
+		*guard = failureGuard{}
 	}
+	resolved := rawCalls
 
 	var emitMu sync.Mutex
 	safeEmit := func(ev Event) {
@@ -92,10 +93,19 @@ func (a *Agent) executeToolBatch(
 			ToolName:   tc.Name,
 			Result:     res,
 		})
+		if guard != nil && len(resolved) == 1 {
+			guard.observe(tc, res)
+		}
 		return res
 	}
 
 	i := 0
+	// 即使用户中止，也要为尚未执行的调用补全结果。
+	defer func() {
+		for _, call := range resolved[i:] {
+			sess.appendMessages(llm.ToolResultMessage(call.ID, "未执行，批次已中止", true))
+		}
+	}()
 	for i < len(resolved) {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -141,6 +151,11 @@ func (a *Agent) executeToolBatch(
 
 		// 副作用调用：严格串行执行。
 		tc := resolved[i]
+		if persist {
+			if err := a.history.savePending(sess.ID, resolved[i:]); err != nil {
+				return fmt.Errorf("保存副作用操作前的恢复点: %w", err)
+			}
+		}
 		res := runOne(tc)
 		sess.appendMessages(llm.ToolResultMessage(tc.ID, renderToolResult(res), !res.Success))
 		i++

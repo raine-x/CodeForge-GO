@@ -25,6 +25,8 @@ type SessionMeta struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 	MessageCount  int       `json:"message_count"`
 	ArchivedAt    int64     `json:"archived_at"` // 0 = 未归档
+	// WorkedMS 是该会话最近一轮的工作耗时（毫秒，0 = 还没跑过）。
+	WorkedMS int64 `json:"worked_ms,omitempty"`
 }
 
 // Session 是一次完整会话。
@@ -115,6 +117,13 @@ type Session struct {
 	tokenFactor float64
 	// modelFactors 按 modelID 独立保存估算校准系数（切换不同分词器的模型不互相污染）。
 	modelFactors map[string]float64
+}
+
+// WorkspaceSnapshot 与 SetWorkspace 在同一把会话锁下读写。
+func (s *Session) WorkspaceSnapshot() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.Workspace
 }
 
 // ModelIDSnapshot 返回该会话绑定的模型 ID（空串 = 跟随全局默认模型）。
@@ -529,7 +538,10 @@ func (h *History) Get(id string) (*Session, bool) {
 }
 
 // Save 持久化一个会话（内存缓存对象 → SQLite）。
-func (h *History) Save(id string) error {
+func (h *History) Save(id string) error { return h.savePending(id, nil) }
+
+// savePending 在副作用发生前保存完整协议对，未知结果仅进入磁盘快照。
+func (h *History) savePending(id string, pending []llm.ToolCall) error {
 	h.mu.RLock()
 	s, ok := h.cache[id]
 	h.mu.RUnlock()
@@ -545,6 +557,13 @@ func (h *History) Save(id string) error {
 			s.Title = truncateRunes(t, 24)
 		}
 	}
+	messages := s.Messages
+	if len(pending) > 0 {
+		messages = append([]llm.Message(nil), messages...)
+		for _, call := range pending {
+			messages = append(messages, llm.ToolResultMessage(call.ID, "执行中断，结果未知。先核对实际状态，禁止直接重复执行。", true))
+		}
+	}
 	err := h.st.SaveSession(store.SessionRow{
 		ID:        s.ID,
 		Workspace: s.Workspace,
@@ -552,7 +571,7 @@ func (h *History) Save(id string) error {
 		ModelID:   s.ModelID,
 		CreatedAt: s.CreatedAt,
 		UpdatedAt: s.UpdatedAt,
-		Messages:  s.Messages,
+		Messages:  messages,
 		// 压缩状态一并落盘，否则重启后被摘要覆盖的历史会原样重发、立刻超窗
 		CompressedUpTo: s.compressedUpTo,
 		SummaryText:    s.summaryText,
@@ -602,6 +621,7 @@ func (h *History) List(workspace string, archived bool) []SessionMeta {
 			UpdatedAt:     r.UpdatedAt,
 			MessageCount:  r.MessageCount,
 			ArchivedAt:    r.ArchivedAt,
+			WorkedMS:      r.WorkedMS,
 		})
 	}
 	return metas
@@ -645,6 +665,14 @@ func (h *History) Latest(workspace string) string {
 		return ""
 	}
 	return id
+}
+
+// SetWorked 记录该会话最近一轮的工作耗时（毫秒）。
+//
+// 落盘而不是只放内存：服务重启后界面仍要能显示「工作了 X 时间」，
+// 否则用户看到的就是「计时功能坏了」。
+func (h *History) SetWorked(id string, ms int64) error {
+	return h.st.SetSessionWorked(id, ms)
 }
 
 // Rename 重命名会话。
@@ -802,3 +830,10 @@ func newID() string {
 	}
 	return hex.EncodeToString(buf)
 }
+
+type ExperienceStore interface {
+	PhoneExperiences() (map[string]string, error)
+	ComparePhoneExperience(id, old, doc string) (bool, error)
+}
+
+func (h *History) ExperienceStore() ExperienceStore { return h.st }

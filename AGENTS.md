@@ -51,7 +51,7 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 - `pkg/tools/plugins/` — 外部插件驱动（MCP stdio、MCP Streamable HTTP、HTTP Webhook、wazero WASM）。
 - `web/dist/` — 无构建前端源码（`index.html`、`app.css`、`ui.js`、`drag.js`、`workbench.js`、`workbench.css`），经 `web/embed.go` 内嵌；`web/test/` 存放零依赖 Node 回归测试。
 - `API.md` — 对外暴露功能的权威接口清单。
-- `docs/` — 发布流程与架构分析结论。
+- `docs/` — 发布流程与系统特性总览。
 
 调用链：`浏览器 ui.js -> pkg/server (HTTP/WS) -> pkg/agent (ReAct) -> pkg/tools Executor -> pkg/security / pkg/tools/builtin -> pkg/backend`，并行连接 `pkg/llm` 与 `pkg/store`。
 
@@ -156,7 +156,7 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 - **已知边界（修复后删除）**：
   - `ScopeChecker` / `DiffProvider` / `ReadGate` / `TimeoutPolicy` 仍为运行时类型断言（写/删工作区工具的 `DiffProvider` 覆盖已由 `Registry.MissingDiffTools` 与 `side_effect_test.go` 强制锁住）。
   - 尚无 OS 级沙箱；命令黑名单仍属基于正则的文本防线。
-  - `History.cache` 与 `FS.pathLocks` 只增不减；`markReadSeen` 达 20000 条时清空全表。
+  - `History.cache` 与 `FS.pathLocks` 缺少自动容量淘汰机制。
   - 撤销还原 `FS.restore` 未再次过 `checkScope`；单次 CAS 读峰值与 `checkpoints.old_content` 无硬大小上限；CAS 仅保证进程内互斥。
   - `checkpoints.go` 路径大小写折叠仅在 Windows 生效；`run.json` 中令牌明文落盘；文件围栏在 `pkg/server` 尚存两处词法副本（`pathWithin`、`attachmentRelative`）。
   - 能力记忆为进程级（重启清空）；视频 token 按 1 token/KiB 估算；`isUnsupportedMediaMessage` 依赖拒收文案列表匹配。

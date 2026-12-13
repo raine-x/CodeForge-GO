@@ -500,6 +500,12 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if body.Workspace != "" {
+			s.workspaceMu.Lock()
+			defer s.workspaceMu.Unlock()
+			if s.workspaceUsers[body.ID] > 0 || s.agent.IsRunning(body.ID) {
+				workspaceConflict(w)
+				return
+			}
 			if err := hist.SetWorkspace(body.ID, strings.TrimSpace(body.Workspace)); err != nil {
 				writeErr(w, http.StatusInternalServerError, "切换会话所属项目", err)
 				return
@@ -598,6 +604,12 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 	case http.MethodDelete:
 		// DELETE /api/workspaces?workspace=xxx → 删除整个项目及其全部会话
 		ws := r.URL.Query().Get("workspace")
+		s.workspaceMu.Lock()
+		defer s.workspaceMu.Unlock()
+		if ws == s.agent.WorkDir() && s.workspaceBusyLocked() {
+			workspaceConflict(w)
+			return
+		}
 		if err := hist.DeleteWorkspace(ws); err != nil {
 			writeErr(w, http.StatusInternalServerError, "删除项目", err)
 			return
@@ -687,6 +699,12 @@ func (s *Server) handleRewind(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少 id"})
 			return
 		}
+		release, err := s.acquireWorkspace(body.ID)
+		if err != nil {
+			writeErr(w, http.StatusConflict, "回退文件改动", err)
+			return
+		}
+		defer release()
 		res, err := s.agent.RewindFiles(body.ID, body.ToStep)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "回退文件改动", err)

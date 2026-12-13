@@ -81,6 +81,7 @@ func (s *Store) migrate() error {
 			PRIMARY KEY (session_id, seq),
 			FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 		)`,
+		`CREATE TABLE IF NOT EXISTS phone_experiences (id TEXT PRIMARY KEY, content TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS memories (
 			id         INTEGER PRIMARY KEY AUTOINCREMENT,
 			workspace  TEXT NOT NULL,
@@ -155,6 +156,11 @@ func (s *Store) migrate() error {
 		`ALTER TABLE messages ADD COLUMN origin TEXT NOT NULL DEFAULT ''`,
 		// 会话独立绑定的模型 ID（空串 = 跟随全局默认模型）。
 		`ALTER TABLE sessions ADD COLUMN model_id TEXT NOT NULL DEFAULT ''`,
+		// 会话上一轮的工作耗时（毫秒，0 = 还没跑过）。
+		//
+		// 计时由内核算（服务端量），但**要落盘**才跨重启：只放内存的话，
+		// 服务一重启，界面上的「工作了 X 时间」就没了 —— 看着像功能坏了。
+		`ALTER TABLE sessions ADD COLUMN worked_ms INTEGER NOT NULL DEFAULT 0`,
 		// 分模型 Token 估算校准系数：不同模型分词器差异大，按 (会话, 模型) 独立记录。
 		`CREATE TABLE IF NOT EXISTS session_model_factors (
 			session_id TEXT NOT NULL,

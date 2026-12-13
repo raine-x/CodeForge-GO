@@ -79,8 +79,9 @@ const DefaultToolOutSpillBytes = 8 * 1024
 
 // AgentConfig 描述 Agent 引擎行为。
 type AgentConfig struct {
-	MaxSteps           int `yaml:"max_steps"`
-	ContextTokenBudget int `yaml:"context_token_budget"`
+	DisableLoopGuard   bool `yaml:"disable_loop_guard"`
+	MaxSteps           int  `yaml:"max_steps"`
+	ContextTokenBudget int  `yaml:"context_token_budget"`
 	// ContextCompressRatio 是自动压缩的触发比例，缺省 0.80（80%）。
 	// 压缩线 = (模型窗口 − 输出预留) × 该比例；
 	// 仅在模型窗口已知（模型库条目 ctx_in > 0）时按窗口计算，

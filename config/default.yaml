@@ -22,6 +22,7 @@ llm:
   retry_backoff_ms: 1000   # 基础间隔（毫秒）：fixed 即每次等待时长；backoff 为序列基准（→ 1s/2s/3s/6s）
 
 agent:
+  disable_loop_guard: false  # 连续相同工具失败保护，true 关闭提醒和停止机制
   max_steps: 500           # ReAct 最大迭代步数
   # 自动上下文压缩：可用输入空间占用达到该比例时，调用当前模型把较早的历史
   # 压成详细摘要（会话里的历史原文仍完整保留，只影响送模内容）。
