@@ -79,28 +79,42 @@ func TestUndoTakeSnapshotTakesPathLock(t *testing.T) {
 	}
 }
 
-// TestUndoDoesNotBypassFence 是行为断言：撤销的落盘目标必须过围栏。
-//
-// 现状：restore 直接用 snap.Path 写盘，不经 checkScope。
-// 若写入后发生过 SetRoot 切换工作区，撤销会写到**新工作区之外**的路径 —
-// 而 snap.Path 是旧工作区里的一条绝对路径。
-//
-// 这条现在**应该失败**，它标出的是下一个要修的洞。
-// 本项只修「无锁」与「非原子」，围栏留给 2.7（那时写入会统一走 Backend，
-// 围栏只有 Guard 一份，加检查有唯一落点）。这里显式记为已知缺口，
-// 不在本 commit 里顺手改 —— 顺手改会让「无锁」与「围栏」两个变更混在一起，
-// 出问题时无法二分定位。
-func TestUndoRestoreFenceGapIsKnown(t *testing.T) {
+// TestUndoRestoreFenceEnforced 钉住撤销还原必须经过围栏校验（checkScopeAt）。
+func TestUndoRestoreFenceEnforced(t *testing.T) {
 	code := funcCode(t, "restore")
 	hasFence := strings.Contains(code, "checkScope") ||
 		strings.Contains(code, "ResolveChecked")
-	if hasFence {
-		return
+	if !hasFence {
+		t.Fatalf("restore 的落盘必须过 checkScope 围栏校验；实际代码：\n%s", code)
 	}
-	// 当前状态：已知缺口。修复后本测试应改为断言 hasFence == true。
-	t.Log("已知缺口：restore 的落盘未过 checkScope。" +
-		"写入后若 SetRoot 切了工作区，撤销会写到新工作区之外。" +
-		"留待 2.7（写入统一走 Backend，围栏只有 Guard 一份）。")
+
+	// 行为断言：未获越界审批的快照指向工作区外目标时，restore 必须拒绝写盘。
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	outside := filepath.Join(dirB, "outside.txt")
+	if err := os.WriteFile(outside, []byte("keep-me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fs := NewFS(dirA)
+	_, ok := fs.restore(takenSnapshot{
+		snap: Snapshot{
+			Path:         outside,
+			Existed:      true,
+			Content:      []byte("corrupted"),
+			Workspace:    dirA,
+			SessionBound: true,
+		},
+	})
+	if ok {
+		t.Fatal("restore 不应允许越出工作区围栏写入")
+	}
+	got, err := os.ReadFile(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "keep-me" {
+		t.Fatalf("越界文件被误改：期望 keep-me，实际 %q", string(got))
+	}
 }
 
 // TestUndoRestoresFileByteForByte 撤销必须逐字节还原。

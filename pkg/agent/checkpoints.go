@@ -115,7 +115,7 @@ func (a *Agent) CheckpointFor(sessionID, path string, step int) (store.Checkpoin
 		return store.CheckpointRow{}, false
 	}
 	// 逐级放宽：精确 → 绝对化 → 边界后缀。命中即止（后一级更宽松，容易选错文件）。
-	for _, match := range pathMatchers(path, a.WorkDir()) {
+	for _, match := range pathMatchers(path, a.workDirForSessionID(sessionID)) {
 		if row, ok := pickCheckpoint(rows, match, step); ok {
 			return row, true
 		}

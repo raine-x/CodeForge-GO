@@ -93,20 +93,10 @@ func TestSwitchWorkspaceAllowedAfterRunFinishes(t *testing.T) {
 	}
 }
 
-// TestSwitchWorkspaceRefusesWhileAnotherSessionRunning 运行中的会话不得被切走。
-//
-// 回归：切会话会调 switchSessionWorkspace → FS.SetRoot。
-// 而 FS.root 是**进程全局**的，那次切换会连带改掉正在跑的那个会话
-// 所看到的工作区。后果比「读到别的项目」更糟：
-//
-//	会话 A 正在分析项目 A，用户顺手点开会话 B（项目 B）
-//	  → FS.root 被改成项目 B
-//	  → A 的下一轮工具调用（read_file / search_files…）落到项目 B 里
-//	  → A 的分析结果混进 B 的文件，且 A 自己毫无察觉
-//
-// 「A 正在跑、用户顺手点了别的会话」在界面上是很自然的操作，不是边缘用法。
-// 所以运行中必须拒绝切换，而不是硬切。
-func TestSwitchWorkspaceRefusesWhileAnotherSessionRunning(t *testing.T) {
+// TestSwitchWorkspaceAllowedWhileAnotherSessionRunningWithSessionIsolation 验证工作区会话化后：
+// 会话 A 正在项目 A 运行时，界面切到项目 B 的会话 B 应放行（不再因全局锁报 409/阻塞），
+// 且两个会话各自仍绑定独立的工作区互不污染。
+func TestSwitchWorkspaceAllowedWhileAnotherSessionRunningWithSessionIsolation(t *testing.T) {
 	d := newTestDeps(t)
 	srv := New(d.cfg, d.agent, d.executor, d.registry, d.fsys)
 
@@ -124,14 +114,19 @@ func TestSwitchWorkspaceRefusesWhileAnotherSessionRunning(t *testing.T) {
 	sessB, _ := d.agent.History().Create(projectB, "另一个项目")
 	bs, _ := d.agent.History().Get(sessB.ID)
 
-	if srv.switchSessionWorkspace(bs) {
-		t.Errorf("会话 A 正在运行时，不应允许把工作区切到会话 B 的项目")
+	if !srv.switchSessionWorkspace(bs) {
+		t.Fatalf("工作区会话化后，A 在项目 A 运行时应允许切默认视图到项目 B")
 	}
-	if got := d.fsys.Root(); got != projectA {
-		t.Errorf("工作区应保持在运行中会话 A 的项目 %q，实际 %q", projectA, got)
+	if got := d.fsys.Root(); got != projectB {
+		t.Errorf("默认视图应切到 %q，实际 %q", projectB, got)
 	}
-	if got := d.agent.WorkDir(); got != projectA {
-		t.Errorf("Agent.workDir 应保持在 %q，实际 %q", projectA, got)
+	if got := d.agent.WorkDir(); got != projectB {
+		t.Errorf("Agent 默认 workDir 应切到 %q，实际 %q", projectB, got)
+	}
+	// 运行中的会话 A 自身记录的 Workspace 必须保持 projectA 不变。
+	as, _ := d.agent.History().Get(sessA.ID)
+	if got := as.WorkspaceSnapshot(); got != projectA {
+		t.Errorf("运行中会话 A 的绑定工作区应保持 %q，实际 %q", projectA, got)
 	}
 }
 

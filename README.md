@@ -13,8 +13,8 @@ Self-hosted local coding agent — single executable, browser workbench.
 </p>
 
 <p>
-  <a href="README_ZH.md">中文文档</a> ·
-  <a href="README_EN.md">English</a> ·
+  <a href="docs/README_ZH.md">中文文档</a> ·
+  <a href="docs/README_EN.md">English</a> ·
   <a href="docs/%E7%89%B9%E6%80%A7.md">特性总览</a> ·
   <a href="API.md">API 文档</a> ·
   <a href="https://github.com/raine-x/CodeForge-GO/releases">下载发行版</a>
@@ -25,8 +25,8 @@ Self-hosted local coding agent — single executable, browser workbench.
 ---
 
 <div align="center">
-  <img src="test/codeforge-demo.gif" alt="CodeForge-Go 工作台演示" width="920">
-  <p><sub>从复现测试失败、右侧 Diff 预览与人工审批、修改代码并重跑通过，到自动命名和检查点回滚（<a href="test/codeforge-demo.png">查看高清静态图</a>）</sub></p>
+  <img src="docs/media/codeforge-demo.gif" alt="CodeForge-Go 工作台演示" width="920">
+  <p><sub>从复现测试失败、右侧 Diff 预览与人工审批、修改代码并重跑通过，到自动命名和检查点回滚（<a href="docs/media/codeforge-demo.png">查看高清静态图</a>）</sub></p>
 </div>
 
 ---
@@ -96,7 +96,7 @@ chmod +x codeforge-linux-amd64
 ./codeforge-linux-amd64 -no-open -workdir /path/to/project
 ```
 
-浏览器打开 `http://127.0.0.1:8420/`，在「设置 → 模型」中配置模型后即可开始使用。源码构建、SSH 远程部署、systemd 常驻与 Termux 详细步骤见 [中文文档](README_ZH.md) 或 [English Documentation](README_EN.md)。
+浏览器打开 `http://127.0.0.1:8420/`，在「设置 → 模型」中配置模型后即可开始使用。源码构建、SSH 远程部署、systemd 常驻与 Termux 详细步骤见 [中文文档](docs/README_ZH.md) 或 [English Documentation](docs/README_EN.md)。
 
 ---
 
@@ -104,8 +104,8 @@ chmod +x codeforge-linux-amd64
 
 | 文档 | 内容 |
 |---|---|
-| [README_ZH.md](README_ZH.md) | 中文完整使用、配置、部署与测试指南 |
-| [README_EN.md](README_EN.md) | English documentation and setup guide |
+| [docs/README_ZH.md](docs/README_ZH.md) | 中文完整使用、配置、部署与测试指南 |
+| [docs/README_EN.md](docs/README_EN.md) | English documentation and setup guide |
 | [docs/特性.md](docs/%E7%89%B9%E6%80%A7.md) | 当前内核与界面的完整特性说明及已知边界 |
 | [API.md](API.md) | HTTP 路由、WebSocket 协议、CLI 参数与插件接口清单 |
 | [AGENTS.md](AGENTS.md) | 仓库目录约定、约束规则与开发验证流程 |

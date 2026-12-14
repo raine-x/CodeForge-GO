@@ -93,24 +93,24 @@
 | 路径 | 方法 | 鉴权 | 说明 | 请求参数 / Body | 响应核心字段 |
 |---|---|---|---|---|---|
 | `/api/workspace` | `GET` | Cookie | 获取当前生效工作区根路径 | — | `{root}` |
-| `/api/workspace` | `POST` | Cookie | 切换当前工作区（须为存在的绝对路径；空串仅清空运行态不落盘） | `{path}` | `{ok: true, root}` |
+| `/api/workspace` | `POST` | Cookie | 切换默认工作区视图（须为存在的绝对路径；空串仅清空默认运行态不落盘；同目录幂等返回 200，且不阻断后台运行中的其它会话） | `{path}` | `{ok: true, root}` |
 | `/api/workspaces` | `GET` | Cookie | 列出全部项目（工作区）分组及其显示名 | — | `{items}` |
 | `/api/workspaces` | `PATCH` | Cookie | 修改项目显示名，或归档/恢复该项目下全部会话 | `{workspace, new_name?(*string), archive?(*bool)}` | `{ok: true}` |
-| `/api/workspaces` | `DELETE` | Cookie | 删除整个项目及其全部会话（如为当前工作区则清空运行态） | Query: `workspace` | `{ok: true}` |
+| `/api/workspaces` | `DELETE` | Cookie | 删除整个项目及其全部会话（仅当该目标工作区有运行中会话时返回 409；如为当前默认工作区则清空运行态） | Query: `workspace` | `{ok: true}` |
 | `/api/tree` | `GET` | Cookie | 懒加载目录树（默认限制在工作区内；`picker=1` 允许浏览区外目录以选工作区） | Query: `path?`, `depth?(1~5)`, `picker?(1)` | `{root, path, items:[{name,path,is_dir,size,children?}], parent, read_error?}` |
 | `/api/pick_folder` | `POST` | Cookie | 弹出平台目录选择器（Windows 调系统对话框；其他平台返回 `builtin:true` 走内置选择器） | — | `{ok, path, builtin?, start_path?, platform?}` |
 | `/api/pick_file` | `POST` | Cookie | 弹出平台文件选择器（同上分流） | — | `{ok, path, builtin?, start_path?, platform?}` |
-| `/api/stage_file` | `POST` | Cookie | 将工作区外的文件或目录复制到工作区 `attachments/`（目录上限 2000 文件 / 512 MiB） | `{path}` | `{ok: true, inside, staged_path, name, is_dir?, count?, reused?}` |
-| `/api/upload_file` | `POST` | Cookie | 浏览器流式上传单个附件到工作区 `attachments/`（上限 20 MiB） | `multipart/form-data`，唯一字段 `file` | `{ok: true, staged_path, name}` |
+| `/api/stage_file` | `POST` | Cookie | 将工作区外的文件或目录复制到目标工作区 `attachments/`（可选指定 `session_id` 或 `workspace`，默认当前工作区；目录上限 2000 文件 / 512 MiB） | `{path, session_id?, workspace?}` | `{ok: true, inside, staged_path, name, is_dir?, count?, reused?}` |
+| `/api/upload_file` | `POST` | Cookie | 浏览器流式上传单个附件到目标工作区 `attachments/`（可选 Query `session_id` 或 `workspace` 覆盖默认工作区；上限 20 MiB） | Query: `session_id?` / `workspace?`；Body: `multipart/form-data`，唯一字段 `file` | `{ok: true, staged_path, name}` |
 
 ### 2.5 会话、上下文、撤销、检查点与 Diff
 
 | 路径 | 方法 | 鉴权 | 说明 | 请求参数 / Body | 响应核心字段 |
 |---|---|---|---|---|---|
 | `/api/sessions` | `GET` | Cookie | 按 `id` 查单个会话详情，或列举全部未归档 / 已归档会话 | Query: `id?` 或 `archived?(1)` | `{session}` 或 `{items}` |
-| `/api/sessions` | `POST` | Cookie | 在当前工作区新建会话 | `{title?}` | `{session}` |
-| `/api/sessions` | `PATCH` | Cookie | 重命名、归档/恢复，或迁移会话所属工作区 | `{id, title?, archived?(*bool), workspace?}` | `{ok: true}` |
-| `/api/sessions` | `DELETE` | Cookie | 删除指定会话并清理关联外置结果目录 | Query: `id` | `{ok: true}` |
+| `/api/sessions` | `POST` | Cookie | 新建会话（默认归属当前工作区，可选 `workspace` 指定绝对目录） | `{title?, workspace?}` | `{session}` |
+| `/api/sessions` | `PATCH` | Cookie | 重命名、归档/恢复，或迁移会话所属工作区（目标会话运行中禁止迁移，返回 409） | `{id, title?, archived?(*bool), workspace?}` | `{ok: true}` |
+| `/api/sessions` | `DELETE` | Cookie | 删除指定会话并清理关联文件撤销栈/阅读指纹与外置结果目录 | Query: `id` | `{ok: true}` |
 | `/api/sessions/rewind` | `GET` | Cookie | 查询会话的检查点步骤列表与最近 3 条可编辑用户消息 | Query: `id` | `{steps, editables}` |
 | `/api/sessions/rewind` | `POST` | Cookie | 按检查点将工作区文件回滚到 `to_step` 之前（不改对话历史） | `{id, to_step}` | `{ok: true, result}` |
 | `/api/sessions/model` | `POST` | Cookie | 为指定会话独立绑定/切换模型（走 ModelPool 热切换，不动全局默认与其它会话；`model_id` 传空恢复跟随全局默认） | `{session_id, model_id}` | `{ok: true, session_id, model_id, display_name, context}`；超窗返回 `409 {ok:false, error, code:"context_overflow"}` |
@@ -171,7 +171,7 @@
 | `retry` | `session_id`, `back?(默认 0)`, `rollback_files?(默认 true)`, `thinking?` | 断点重试：保留用户原话，截断其后未完成部分并可选回滚文件后重跑 |
 | `rewind` | `session_id`, `to_step` | 手动按检查点将工作区文件回滚到 `to_step` 之前（不动历史） |
 | `checkpoints` | `session_id` | 拉取当前会话检查点列表、可编辑白名单与 `resume_back` 锚点 |
-| `new_session` | `title?` | 在当前工作区创建新会话并推送初始化帧 |
+| `new_session` | `title?`, `workspace?` | 在当前工作区（或指定 `workspace`）创建新会话并推送初始化帧 |
 | `list_sessions` | — | 拉取全部未归档会话列表 |
 | `load_session` | `session_id` | 切换到指定会话：尝试同步切换工作区，下发历史快照、上下文、Todo、检查点及该会话未决审批 |
 | `replay` | `session_id`, `last_seq` | 断线重连后按 `last_seq` 请求补放缓冲窗口内遗漏的事件帧及未决审批 |
@@ -198,7 +198,7 @@
 | `checkpoints` | `session_id`, `steps`, `editables`, `resume_back` | 检查点列表、可编辑用户消息白名单及断点续跑锚点 |
 | `subagent` | `session_id`, `event_seq`, `subagent:{id, mode, status, detail, summary?}` | 子智能体与目标模式审查者实时进度推送 |
 | `steer_queued` | `session_id` | 中途转向指令已入队确认 |
-| `workspace_blocked` | `text` | 切换受阻时只回放历史。已绑定目录与当前工作区不符或不可用时，发送、继续、重试、编辑重发、重新生成及回滚会被拒绝（WS 返回会话错误，HTTP 回滚返回 409）。执行中切换全局目录、删除当前项目或迁移运行中的会话返回 409 |
+| `workspace_blocked` | `text` | 会话绑定的工作区目录不可用或已删除时只回放历史并提示。各会话在独立 `SessionScope.Workspace` 内并发执行（支持跨项目并发），仅当绑定目录不可用时执行与回滚会被拒绝（WS 返回会话错误，HTTP 回滚返回 409）；删除仍有运行中会话的项目或迁移运行中的会话返回 409 |
 | `hitl_request` | `approval_id`, `session_id`, `tool`, `action`, `reason`, `detail`, `diff`, `subagent_id?`, `subagent_mode?` | 触发人工审批卡片，等待任意在线标签页回传 `hitl_decision` |
 | `hitl_resolved` | `approval_id`, `session_id`, `approved`, `cancelled` | 审批已被决议或取消时广播，供多标签页同步收起卡片 |
 | `replay_done` | `session_id`, `latest_seq` | `replay` 补放完成确认 |

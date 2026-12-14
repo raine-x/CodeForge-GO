@@ -278,6 +278,12 @@ type DiffProvider interface {
 	PreviewDiff(args json.RawMessage) (string, error)
 }
 
+// DiffProviderCtx 是 DiffProvider 的 context 感知扩展：
+// 多会话跨工作区并发时按 ctx 中的 SessionScope.Workspace 计算 Unified Diff。
+type DiffProviderCtx interface {
+	PreviewDiffCtx(ctx context.Context, args json.RawMessage) (string, error)
+}
+
 // ReadGate 由「要求先读后写」的写工具实现：作废某会话已登记的文件阅读记录。
 //
 // 上下文压缩把文件原文挤出送模视图之后，模型手里只剩摘要 —— 此刻它对那份文件

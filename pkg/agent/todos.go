@@ -62,12 +62,13 @@ func (a *Agent) systemPromptPartsFor(sess *Session) PromptBundle {
 		return PromptBundle{Static: p}
 	}
 
-	staticBase := LoadSystemPrompt(a.cfg.SystemPromptFile, a.WorkDir())
+	workDir := a.workDirFor(sess)
+	staticBase := LoadSystemPrompt(a.cfg.SystemPromptFile, workDir)
 	var staticExtras []string
-	if sec := MemorySection(a.loadMemories()); sec != "" {
+	if sec := MemorySection(a.loadMemoriesIn(workDir)); sec != "" {
 		staticExtras = append(staticExtras, sec)
 	}
-	if sec := a.projectMemorySection(); sec != "" {
+	if sec := a.projectMemorySectionIn(workDir); sec != "" {
 		staticExtras = append(staticExtras, sec)
 	}
 	pReg := a.pluginRegistrySnapshot()
@@ -84,7 +85,7 @@ func (a *Agent) systemPromptPartsFor(sess *Session) PromptBundle {
 	} else if sec := a.builtinPluginSection(); sec != "" {
 		staticExtras = append(staticExtras, sec)
 	}
-	if idx := a.skillIndexOnly(); idx != "" {
+	if idx := a.skillIndexOnlyIn(workDir); idx != "" {
 		staticExtras = append(staticExtras, idx)
 	}
 	staticPrompt := staticBase
@@ -93,7 +94,7 @@ func (a *Agent) systemPromptPartsFor(sess *Session) PromptBundle {
 	}
 
 	var dynamicExtras []string
-	if matched := a.skillMatchedSections(lastInput); len(matched) > 0 {
+	if matched := a.skillMatchedSectionsIn(workDir, lastInput); len(matched) > 0 {
 		dynamicExtras = append(dynamicExtras, matched...)
 	}
 	if len(pluginDynamic) > 0 {

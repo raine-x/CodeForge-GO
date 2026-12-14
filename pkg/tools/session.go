@@ -14,6 +14,7 @@ type SessionScope struct {
 	SessionID string // 会话 ID
 	Step      int    // 主循环第几步（从 1 起）
 	ModelID   string // 当前步实际执行的模型 ID（供审计与账本归因）
+	Workspace string // 会话绑定的工作区根目录（为空时回退到 FS 默认根）
 }
 
 // WithSession 将会话运行域注入 context。

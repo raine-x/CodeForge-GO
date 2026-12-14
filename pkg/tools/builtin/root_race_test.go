@@ -271,13 +271,9 @@ func TestToolsGuardEmptyWorkspaceBeforeResolveChecked(t *testing.T) {
 		"SearchTool",
 		"FindFilesTool",
 		"TerminalTool",
+		"SkillCreatorTool",
 	}
-	// 这些工具完全不碰 ResolveChecked，不需要 noWorkspace。
-	// 把它们列出来是为了让「新增工具忘了守卫」这件事在测试里显式可见 ——
-	// 新增工具的人要在这里表态，而不是默默不写。
-	noResolveNeeded := []string{
-		"SkillCreatorTool", // 已知缺口：只读 Root()，不写工作区路径
-	}
+	noResolveNeeded := []string{}
 
 	fset := token.NewFileSet()
 	dir, err := filepath.Abs(".")
@@ -308,8 +304,8 @@ func TestToolsGuardEmptyWorkspaceBeforeResolveChecked(t *testing.T) {
 				if !usesResolve {
 					continue
 				}
-				if !strings.Contains(body, "noWorkspace()") {
-					t.Errorf("%s.%s 用了 ResolveChecked 却没先调 noWorkspace()；\n"+
+				if !strings.Contains(body, "noWorkspace(") && !strings.Contains(body, "noWorkspaceCtx(") {
+					t.Errorf("%s.%s 用了 ResolveChecked 却没先调 noWorkspace()/noWorkspaceCtx()；\n"+
 						"root 为空时 Resolve 会返回进程 CWD 下的相对路径，等于放开写入。\n%s",
 						recv, fn.Name.Name, body)
 				}

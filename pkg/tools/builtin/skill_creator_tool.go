@@ -97,6 +97,11 @@ func renderSkillMarkdown(p skillCreateParams) string {
 
 // OutsideScope 实现 tools.ScopeChecker：工作区技能校验围栏，全局技能由显式 scope=global 单独处理。
 func (t *SkillCreatorTool) OutsideScope(args json.RawMessage) bool {
+	return t.OutsideScopeCtx(context.Background(), args)
+}
+
+// OutsideScopeCtx 实现 tools.ScopeCheckerCtx。
+func (t *SkillCreatorTool) OutsideScopeCtx(ctx context.Context, args json.RawMessage) bool {
 	var p skillCreateParams
 	if err := json.Unmarshal(args, &p); err != nil {
 		return true
@@ -108,11 +113,16 @@ func (t *SkillCreatorTool) OutsideScope(args json.RawMessage) bool {
 	if !skillNameRe.MatchString(name) {
 		return false // 非法名会在 Execute 参数校验期被拒绝
 	}
-	return t.fs.outsidePath(filepath.Join(".codeforge", "skills", name, "SKILL.md"))
+	return t.fs.outsidePathCtx(ctx, filepath.Join(".codeforge", "skills", name, "SKILL.md"))
 }
 
 // PreviewDiff 实现 tools.DiffProvider，审批时展示将写入的 SKILL.md 差异。
 func (t *SkillCreatorTool) PreviewDiff(args json.RawMessage) (string, error) {
+	return t.PreviewDiffCtx(context.Background(), args)
+}
+
+// PreviewDiffCtx 实现 tools.DiffProviderCtx。
+func (t *SkillCreatorTool) PreviewDiffCtx(ctx context.Context, args json.RawMessage) (string, error) {
 	var p skillCreateParams
 	if err := json.Unmarshal(args, &p); err != nil {
 		return "", err
@@ -129,10 +139,10 @@ func (t *SkillCreatorTool) PreviewDiff(args json.RawMessage) (string, error) {
 		target := filepath.ToSlash(filepath.Join("~/.codeforge/skills", p.Name, "SKILL.md"))
 		return UnifiedDiff(target, target, old, renderSkillMarkdown(p)), nil
 	}
-	if t.fs.noWorkspace() != nil {
+	if t.fs.noWorkspaceCtx(ctx) != nil {
 		return "", errors.New("未选择工作区，无法预览 diff")
 	}
-	file, err := t.fs.ResolveChecked(filepath.Join(".codeforge", "skills", p.Name, "SKILL.md"))
+	file, err := t.fs.ResolveCheckedCtx(ctx, filepath.Join(".codeforge", "skills", p.Name, "SKILL.md"))
 	if err != nil {
 		return "", err
 	}
@@ -172,7 +182,7 @@ func (t *SkillCreatorTool) Execute(ctx context.Context, args json.RawMessage) (*
 	}
 
 	// 工作区写入守卫顺序与其它文件工具一致：先确认选了工作区，再解析路径。
-	if t.fs.noWorkspace() != nil {
+	if t.fs.noWorkspaceCtx(ctx) != nil {
 		return tools.Err("未选择工作区：请先在界面点击「选择工作区」后再创建技能"), nil
 	}
 	if !skillNameRe.MatchString(p.Name) {
@@ -184,7 +194,7 @@ func (t *SkillCreatorTool) Execute(ctx context.Context, args json.RawMessage) (*
 
 	rendered := renderSkillMarkdown(p)
 
-	dir, err := t.fs.ResolveChecked(filepath.Join(".codeforge", "skills", p.Name))
+	dir, err := t.fs.ResolveCheckedCtx(ctx, filepath.Join(".codeforge", "skills", p.Name))
 	if err != nil {
 		return tools.Err("技能目录超出工作区: %v", err), nil
 	}
@@ -216,7 +226,7 @@ func (t *SkillCreatorTool) Execute(ctx context.Context, args json.RawMessage) (*
 		if rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "..") || strings.EqualFold(rel, "SKILL.md") {
 			return tools.Err("非法附属资源路径: %s", rawRel), nil
 		}
-		dest, rerr := t.fs.ResolveChecked(filepath.Join(".codeforge", "skills", p.Name, filepath.FromSlash(rel)))
+		dest, rerr := t.fs.ResolveCheckedCtx(ctx, filepath.Join(".codeforge", "skills", p.Name, filepath.FromSlash(rel)))
 		if rerr != nil {
 			return tools.Err("附属资源路径超出工作区: %v", rerr), nil
 		}
@@ -273,3 +283,8 @@ func (t *SkillCreatorTool) skillWrite(ctx context.Context, path string, data []b
 func RegisterSkillCreator(reg *tools.Registry, fs *FS) {
 	reg.Register(NewSkillCreatorTool(fs))
 }
+
+var (
+	_ tools.ScopeCheckerCtx = (*SkillCreatorTool)(nil)
+	_ tools.DiffProviderCtx = (*SkillCreatorTool)(nil)
+)

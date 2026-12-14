@@ -1,10 +1,10 @@
 # CodeForge-Go 中文文档
 
-[项目首页](README.md) · [English](README_EN.md) · [接口清单](API.md) · [Releases](https://github.com/raine-x/CodeForge-GO/releases)
+[项目首页](../README.md) · [English](README_EN.md) · [接口清单](../API.md) · [Releases](https://github.com/raine-x/CodeForge-GO/releases)
 
 CodeForge-Go 是自托管的本地编码智能体，启动后在浏览器中提供完整的项目工作台，支持 Windows x64、Linux x64 与 Android ARM64（Termux）。
 
-![CodeForge-Go 工作台截图](test/codeforge-demo.png)
+![CodeForge-Go 工作台截图](media/codeforge-demo.png)
 
 ## 目录
 
@@ -176,7 +176,7 @@ go test ./...
 make test-web
 ```
 
-对外 HTTP 路由、WebSocket 协议、CLI 参数与插件接口的完整定义见 [API.md](API.md)，仓库协作约定与分层边界见 [AGENTS.md](AGENTS.md)。
+对外 HTTP 路由、WebSocket 协议、CLI 参数与插件接口的完整定义见 [API.md](../API.md)，仓库协作约定与分层边界见 [AGENTS.md](../AGENTS.md)。
 
 ---
 
@@ -184,4 +184,4 @@ make test-web
 
 **GPL-3.0 附加限制（禁止商业使用；商业使用须获得书面授权）。**
 
-非标准 SPDX 许可，详见 [LICENSE](LICENSE) 第 2 条与第 6 条。
+非标准 SPDX 许可，详见 [LICENSE](../LICENSE) 第 2 条与第 6 条。

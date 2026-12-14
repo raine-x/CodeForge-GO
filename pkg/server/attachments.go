@@ -81,12 +81,40 @@ func attachmentRelative(root *os.Root, workspace, name string) (string, error) {
 	return rel, nil
 }
 
+func (s *Server) resolveUploadWorkspace(r *http.Request) (string, int, error) {
+	q := r.URL.Query()
+	if sid := strings.TrimSpace(q.Get("session_id")); sid != "" {
+		sess, ok := s.agent.History().Get(sid)
+		if !ok {
+			return "", http.StatusNotFound, fmt.Errorf("会话不存在: %s", sid)
+		}
+		if sw := strings.TrimSpace(sess.WorkspaceSnapshot()); sw != "" {
+			return filepath.Clean(sw), http.StatusOK, nil
+		}
+		return s.fs.Root(), http.StatusOK, nil
+	}
+	if ws := strings.TrimSpace(q.Get("workspace")); ws != "" {
+		if !filepath.IsAbs(ws) {
+			return "", http.StatusBadRequest, fmt.Errorf("工作区必须是绝对路径: %s", ws)
+		}
+		if info, err := os.Stat(ws); err != nil || !info.IsDir() {
+			return "", http.StatusBadRequest, fmt.Errorf("工作区目录不存在或不是目录: %s", ws)
+		}
+		return filepath.Clean(ws), http.StatusOK, nil
+	}
+	return s.fs.Root(), http.StatusOK, nil
+}
+
 func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	workspace := s.fs.Root()
+	workspace, status, err := s.resolveUploadWorkspace(r)
+	if err != nil {
+		writeErr(w, status, "上传文件", err)
+		return
+	}
 	root, err := openAttachmentWorkspace(workspace)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "上传文件", err)

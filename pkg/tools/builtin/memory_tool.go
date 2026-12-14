@@ -14,6 +14,11 @@ type MemoryStore interface {
 	AddMemory(content string) (int64, error)
 }
 
+// MemoryStoreCtx 是 MemoryStore 的 context 感知扩展：跨工作区并发时按会话工作区归档记忆。
+type MemoryStoreCtx interface {
+	AddMemoryCtx(ctx context.Context, content string) (int64, error)
+}
+
 // MemoryTool 是用户记忆保存工具。
 type MemoryTool struct{ store MemoryStore }
 
@@ -44,7 +49,7 @@ func (t *MemoryTool) InputSchema() json.RawMessage {
 }
 
 // Execute 实现 tools.Tool。
-func (t *MemoryTool) Execute(_ context.Context, args json.RawMessage) (*tools.ToolResult, error) {
+func (t *MemoryTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
 	var p struct {
 		Content string `json:"content"`
 	}
@@ -54,7 +59,15 @@ func (t *MemoryTool) Execute(_ context.Context, args json.RawMessage) (*tools.To
 	if p.Content == "" {
 		return tools.Err("content 不能为空"), nil
 	}
-	id, err := t.store.AddMemory(p.Content)
+	var (
+		id  int64
+		err error
+	)
+	if cs, ok := t.store.(MemoryStoreCtx); ok {
+		id, err = cs.AddMemoryCtx(ctx, p.Content)
+	} else {
+		id, err = t.store.AddMemory(p.Content)
+	}
 	if err != nil {
 		return tools.Err("保存记忆失败: %v", err), nil
 	}

@@ -96,7 +96,7 @@ func (v *GoalVerifier) Verify(ctx context.Context, goal string, priorFindings st
 		return tools.GoalVerifyOutcome{Verdict: tools.VerdictBlocked,
 			Report: "审查者未就绪（GoalVerifier 为空）", Err: fmt.Errorf("审查者未就绪")}
 	}
-	workDir := v.parent.WorkDir()
+	workDir := v.parent.workDirFromCtx(ctx)
 	child := v.parent.newGoalVerifier(workDir)
 
 	sess := &Session{ID: "goal-verify", Workspace: workDir}

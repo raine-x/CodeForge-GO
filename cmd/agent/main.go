@@ -391,15 +391,15 @@ func startCmd(configDir, workDir string, noOpen bool, resumeArg string) int {
 		logx.Infof("已迁移 %d 条旧版 JSON 会话到 SQLite", n)
 	}
 	history := agent.NewHistory(st)
-	// 会话删掉时顺手清掉它的外置目录。不接这个钩子的话，一次 APK 逆向
-	// 留下的几百 MB 会一直躺在盘上，直到下次启动才被 GC 掉。
-	if toolOut.Enabled() {
-		history.SetOnDelete(func(sessionID string) {
+	// 会话删掉时顺手回收它的文件撤销栈/指纹与外置输出目录，避免长跑进程或并发删除后留孤儿。
+	history.SetOnDelete(func(sessionID string) {
+		fsys.ForgetSession(sessionID)
+		if toolOut.Enabled() {
 			if err := toolOut.RemoveSession(sessionID); err != nil {
 				logx.Debugf("清理会话 %s 的外置输出失败: %v", sessionID, err)
 			}
-		})
-	}
+		}
+	})
 	ag := agent.New(cfg.Agent, cfg.LLM, provider, executor, history, wd)
 	ag.SetAutoTitle(true)                 // 首次请求完成后静默请求模型生成简短会话标题
 	ag.SetMemoryStore(st)                 // 用户记忆与 History 共用同一 SQLite 库

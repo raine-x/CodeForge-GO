@@ -116,8 +116,9 @@ func (s *Server) sessionsFrame() map[string]any {
 }
 
 type Server struct {
-	workspaceMu    sync.Mutex     // 串行化根目录切换、会话迁移和执行登记
-	workspaceUsers map[string]int // 同一会话的新旧轮次在取消期间可能短暂重叠
+	workspaceMu       sync.Mutex     // 串行化默认根目录切换、会话迁移和执行登记
+	workspaceUsers    map[string]int // 按 sessionID 计数的活跃执行登记（用于保护会话迁移）
+	workspaceDirUsers map[string]int // 按规范工作区路径计数的活跃执行登记（用于保护 DELETE /api/workspaces）
 
 	cfgMu    sync.RWMutex
 	cfg      *config.Config

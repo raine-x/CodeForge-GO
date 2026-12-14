@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -24,24 +25,39 @@ func MemorySection(memories []store.MemoryRow) string {
 	return sb.String()
 }
 
-// loadMemories 读取工作区全部记忆（新→旧），供注入。
+// loadMemories 读取默认工作区全部记忆（新→旧），供注入。
 func (a *Agent) loadMemories() []store.MemoryRow {
+	return a.loadMemoriesIn(a.WorkDir())
+}
+
+// loadMemoriesIn 读取指定工作区全部记忆（新→旧），供会话级注入。
+func (a *Agent) loadMemoriesIn(workDir string) []store.MemoryRow {
 	if a.memoryStore == nil {
 		return nil
 	}
-	list, err := a.memoryStore.ListMemories(a.WorkDir())
+	list, err := a.memoryStore.ListMemories(workDir)
 	if err != nil {
 		return nil
 	}
 	return list
 }
 
-// AddMemory 由工具调用链路新增一条用户记忆。
+// AddMemory 由默认入口新增一条用户记忆。
 func (a *Agent) AddMemory(content string) (int64, error) {
+	return a.AddMemoryIn(a.WorkDir(), content)
+}
+
+// AddMemoryCtx 实现 builtin.MemoryStoreCtx：按会话上下文工作区归档记忆。
+func (a *Agent) AddMemoryCtx(ctx context.Context, content string) (int64, error) {
+	return a.AddMemoryIn(a.workDirFromCtx(ctx), content)
+}
+
+// AddMemoryIn 向指定工作区新增一条用户记忆。
+func (a *Agent) AddMemoryIn(workDir, content string) (int64, error) {
 	if a.memoryStore == nil {
 		return 0, fmt.Errorf("记忆存储未初始化")
 	}
-	return a.memoryStore.AddMemory(a.WorkDir(), strings.TrimSpace(content))
+	return a.memoryStore.AddMemory(workDir, strings.TrimSpace(content))
 }
 
 // ListMemories 返回当前工作区全部记忆（REST 用）。

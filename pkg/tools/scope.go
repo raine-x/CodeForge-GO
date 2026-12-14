@@ -18,6 +18,23 @@ type ScopeChecker interface {
 	OutsideScope(args json.RawMessage) bool
 }
 
+// ScopeCheckerCtx 是 ScopeChecker 的 context 感知扩展：
+// 多会话跨工作区并发时优先按 ctx 中的 SessionScope.Workspace 判定越界，避免读取进程全局根。
+type ScopeCheckerCtx interface {
+	OutsideScopeCtx(ctx context.Context, args json.RawMessage) bool
+}
+
+// IsOutsideScope 统一查询工具调用是否越出工作区：优先走 ScopeCheckerCtx，再回退 ScopeChecker。
+func IsOutsideScope(ctx context.Context, tool Tool, args json.RawMessage) bool {
+	if sc, ok := tool.(ScopeCheckerCtx); ok {
+		return sc.OutsideScopeCtx(ctx, args)
+	}
+	if sc, ok := tool.(ScopeChecker); ok {
+		return sc.OutsideScope(args)
+	}
+	return false
+}
+
 // subagentScopeKey 是 context 中「子智能体路径围栏」的键类型。
 type subagentScopeKey struct{}
 

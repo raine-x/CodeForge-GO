@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ type wsMessage struct {
 	Attachments []string `json:"attachments"`
 	Type        string   `json:"type"`
 	SessionID   string   `json:"session_id"`
+	Workspace   string   `json:"workspace"`
 	Text        string   `json:"text"`
 	Title       string   `json:"title"`
 	ApprovalID  string   `json:"approval_id"`
@@ -450,7 +452,15 @@ func (c *wsClient) dispatch(msg wsMessage) {
 		c.send(c.srv.checkpointEvent(msg.SessionID))
 
 	case "new_session":
-		sess, err := c.srv.agent.History().Create(ws, msg.Title)
+		targetWS := ws
+		if custom := strings.TrimSpace(msg.Workspace); custom != "" {
+			if filepath.IsAbs(custom) {
+				if info, statErr := os.Stat(custom); statErr == nil && info.IsDir() {
+					targetWS = filepath.Clean(custom)
+				}
+			}
+		}
+		sess, err := c.srv.agent.History().Create(targetWS, msg.Title)
 		if err != nil {
 			c.sendErr("创建会话", err)
 			return
@@ -487,9 +497,9 @@ func (c *wsClient) dispatch(msg wsMessage) {
 		// 让用户能看内容；执行入口会拒绝工作区不匹配的任务。
 		blocked := ""
 		if !c.srv.switchSessionWorkspace(sess) && sess.WorkspaceSnapshot() != "" {
-			blocked = "该会话属于另一个项目，但当前工作区仍是「" +
-				filepath.Base(c.srv.fs.Root()) + "」。可以查看历史，" +
-				"执行已受限，请检查目录并在任务结束后重新打开该项目。"
+			blocked = "该会话绑定的工作区目录不可用或已被删除（" +
+				sess.WorkspaceSnapshot() + "）。可以查看历史，" +
+				"请检查目录或重新指定项目后再执行。"
 		}
 		// 内存缓存换成用户想继续的那条（后续 user_message 直接续聊）
 		c.send(c.srv.historyEvent(sess.ID))
@@ -611,7 +621,13 @@ func (c *wsClient) startUserMessage(msg wsMessage) {
 	modelOverride := strings.TrimSpace(msg.ModelID)
 	go c.run(sessionID, msg.Thinking, "用户消息", msg.Text, func(ctx context.Context, emit func(agent.Event)) error {
 		ctx = agent.WithPhoneTools(ctx, msg.PhoneTools)
-		media, err := readAttachmentMedia(ws, msg.Attachments)
+		attachWS := ws
+		if sess, ok := c.srv.agent.History().Get(sessionID); ok {
+			if sw := strings.TrimSpace(sess.WorkspaceSnapshot()); sw != "" {
+				attachWS = sw
+			}
+		}
+		media, err := readAttachmentMedia(attachWS, msg.Attachments)
 		if err != nil {
 			return err
 		}

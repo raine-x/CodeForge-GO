@@ -14,6 +14,11 @@ type SkillResourceReader interface {
 	ReadSkillResource(skillName, relPath string) (string, error)
 }
 
+// SkillResourceReaderCtx 是 SkillResourceReader 的 context 感知扩展：跨工作区并发时按会话工作区查找技能。
+type SkillResourceReaderCtx interface {
+	ReadSkillResourceCtx(ctx context.Context, skillName, relPath string) (string, error)
+}
+
 // SkillResourceTool 允许模型按需读取技能目录下的附属参考文档与模板（渐进式披露）。
 type SkillResourceTool struct {
 	reader SkillResourceReader
@@ -42,7 +47,7 @@ func (t *SkillResourceTool) InputSchema() json.RawMessage {
 		Build()
 }
 
-func (t *SkillResourceTool) Execute(_ context.Context, args json.RawMessage) (*tools.ToolResult, error) {
+func (t *SkillResourceTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
 	if t.reader == nil {
 		return tools.Err("技能引擎未初始化"), nil
 	}
@@ -58,7 +63,15 @@ func (t *SkillResourceTool) Execute(_ context.Context, args json.RawMessage) (*t
 	if skill == "" || rel == "" {
 		return tools.Err("skill 与 path 均不能为空"), nil
 	}
-	content, err := t.reader.ReadSkillResource(skill, rel)
+	var (
+		content string
+		err     error
+	)
+	if cr, ok := t.reader.(SkillResourceReaderCtx); ok {
+		content, err = cr.ReadSkillResourceCtx(ctx, skill, rel)
+	} else {
+		content, err = t.reader.ReadSkillResource(skill, rel)
+	}
 	if err != nil {
 		return tools.Err("%v", err), nil
 	}

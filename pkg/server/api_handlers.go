@@ -476,10 +476,23 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPost:
 		var body struct {
-			Title string `json:"title"`
+			Title     string `json:"title"`
+			Workspace string `json:"workspace"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		sess, err := hist.Create(ws, body.Title)
+		targetWS := ws
+		if custom := strings.TrimSpace(body.Workspace); custom != "" {
+			if !filepath.IsAbs(custom) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "工作区必须是绝对路径：" + custom})
+				return
+			}
+			if info, err := os.Stat(custom); err != nil || !info.IsDir() {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "目录不存在或不是目录：" + custom})
+				return
+			}
+			targetWS = filepath.Clean(custom)
+		}
+		sess, err := hist.Create(targetWS, body.Title)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "创建会话", err)
 			return
@@ -606,7 +619,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		ws := r.URL.Query().Get("workspace")
 		s.workspaceMu.Lock()
 		defer s.workspaceMu.Unlock()
-		if ws == s.agent.WorkDir() && s.workspaceBusyLocked() {
+		if s.isWorkspaceDirBusyLocked(ws) {
 			workspaceConflict(w)
 			return
 		}
@@ -614,7 +627,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "删除项目", err)
 			return
 		}
-		// 删除的是当前运行中的项目 → 清空运行态（回到未选择项目）
+		// 删除的是当前默认工作区 → 清空运行态（回到未选择项目）
 		if ws == s.agent.WorkDir() {
 			if setter, ok := s.fs.(interface{ SetRoot(string) }); ok {
 				setter.SetRoot("")

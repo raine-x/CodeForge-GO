@@ -19,8 +19,9 @@ import (
 	"codeforge/pkg/logx"
 )
 
-// acquireWorkspace 在执行前固定共享根目录。登记覆盖附件读取、编辑回退、
-// 模型调用、子智能体及取消收尾，补上 Agent 标记 running 前后的空窗。
+// acquireWorkspace 在执行前校验会话工作区可用性并登记会话与目录占用。
+// 登记覆盖附件读取、编辑回退、模型调用、子智能体及取消收尾，补上 Agent 标记 running 前后的空窗。
+// 工作区会话化后，不同项目的会话各自在 SessionScope.Workspace 内执行，不再要求与全局默认根一致。
 func (s *Server) acquireWorkspace(id string) (func(), error) {
 	s.workspaceMu.Lock()
 	defer s.workspaceMu.Unlock()
@@ -29,12 +30,10 @@ func (s *Server) acquireWorkspace(id string) (func(), error) {
 		return nil, fmt.Errorf("会话不存在")
 	}
 	target := strings.TrimSpace(sess.WorkspaceSnapshot())
-	root := s.fs.Root()
+	cleanTarget := ""
 	if target != "" {
-		if root == "" || filepath.Clean(target) != filepath.Clean(root) || s.agent.WorkDir() != root {
-			return nil, fmt.Errorf("会话与当前工作区不一致，请重新打开该项目后再执行")
-		}
-		if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		cleanTarget = filepath.Clean(target)
+		if info, err := os.Stat(cleanTarget); err != nil || !info.IsDir() {
 			return nil, fmt.Errorf("会话工作区不可用，请重新选择目录")
 		}
 	}
@@ -42,18 +41,60 @@ func (s *Server) acquireWorkspace(id string) (func(), error) {
 		s.workspaceUsers = make(map[string]int)
 	}
 	s.workspaceUsers[id]++
+	if cleanTarget != "" {
+		if s.workspaceDirUsers == nil {
+			s.workspaceDirUsers = make(map[string]int)
+		}
+		s.workspaceDirUsers[cleanTarget]++
+	}
 	return func() {
 		s.workspaceMu.Lock()
 		defer s.workspaceMu.Unlock()
 		s.workspaceUsers[id]--
-		if s.workspaceUsers[id] == 0 {
+		if s.workspaceUsers[id] <= 0 {
 			delete(s.workspaceUsers, id)
+		}
+		if cleanTarget != "" {
+			s.workspaceDirUsers[cleanTarget]--
+			if s.workspaceDirUsers[cleanTarget] <= 0 {
+				delete(s.workspaceDirUsers, cleanTarget)
+			}
 		}
 	}, nil
 }
 
-func (s *Server) workspaceBusyLocked() bool {
-	return len(s.workspaceUsers) > 0 || s.anySessionRunning()
+// isWorkspaceDirBusyLocked 报告指定工作区目录当前是否有会话正在执行（须持 workspaceMu）。
+func (s *Server) isWorkspaceDirBusyLocked(ws string) bool {
+	target := strings.TrimSpace(ws)
+	if target != "" {
+		target = filepath.Clean(target)
+		if s.workspaceDirUsers[target] > 0 {
+			return true
+		}
+	} else {
+		for sid, cnt := range s.workspaceUsers {
+			if cnt <= 0 {
+				continue
+			}
+			if sess, ok := s.agent.History().Get(sid); ok && strings.TrimSpace(sess.WorkspaceSnapshot()) == "" {
+				return true
+			}
+		}
+	}
+	for _, sid := range s.agent.RunningSessionIDs() {
+		sess, ok := s.agent.History().Get(sid)
+		if !ok {
+			continue
+		}
+		sw := strings.TrimSpace(sess.WorkspaceSnapshot())
+		if sw != "" {
+			sw = filepath.Clean(sw)
+		}
+		if sw == target {
+			return true
+		}
+	}
+	return false
 }
 
 func workspaceConflict(w http.ResponseWriter) {
@@ -109,8 +150,19 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 		}
 		s.workspaceMu.Lock()
 		defer s.workspaceMu.Unlock()
-		if s.workspaceBusyLocked() {
-			workspaceConflict(w)
+		target := path
+		if target != "" {
+			if abs, err := filepath.Abs(target); err == nil {
+				target = abs
+			}
+			target = filepath.Clean(target)
+		}
+		// 幂等短路：目标目录与当前默认工作区一致时直接放行，避免重复切换与无谓写盘。
+		if cur := s.fs.Root(); cur == target && s.agent.WorkDir() == target {
+			if target != "" && s.cfgSnapshot().Agent.WorkDir != target {
+				s.persistWorkDir(target)
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "root": cur})
 			return
 		}
 		setter.SetRoot(path)
@@ -191,28 +243,12 @@ func (s *Server) switchSessionWorkspace(sess *agent.Session) bool {
 		return false // 纪律 2
 	}
 	target = filepath.Clean(target)
-	if cur := s.fs.Root(); cur == target {
-		// 同一个工作区 —— 什么都不用做。
-		//
-		// 这条同时也是「同一项目里两个会话并发」的关键：它们工作区相同，
-		// 切会话时压根不碰 FS.root，因此「有别的会话在跑」与这里无关。
-		// 曾在下面加一条「任何会话在跑就拒绝切换」，结果同一项目里
-		// 第二个会话根本点不开 —— 并发被自己堵死了。
+	if cur := s.fs.Root(); cur == target && s.agent.WorkDir() == target {
 		return true
 	}
 
-	// 跨项目：工作区是**进程全局**的，切它会连带改掉正在跑的那些会话
-	// 所看到的工作区（A 的下一轮工具调用会落到 B 的项目里，混进分析结果
-	// 且毫无察觉）。所以这里必须挡住。
-	//
-	// ⚠️ 这条限制是「工作区还没归会话」的历史包袱，不是设计意图。
-	// 2.2（Workspace 结构化 + 工作区下沉到会话）落地后就可以删掉，
-	// 届时每个会话有自己的工作区，跨项目并发与同项目并发一样自然。
-	if s.workspaceBusyLocked() {
-		logx.Warnf("有会话正在运行，暂不切工作区到 %s（等 2.2 工作区归会话后可解除）", target)
-		return false
-	}
-
+	// 工作区会话化后，运行中的会话各自持有独立的 SessionScope.Workspace（工具、提示词、
+	// 记忆、技能、撤销栈与阅读指纹均按会话隔离），切换默认视图不再干扰后台正在运行的其它项目会话。
 	setter, ok := s.fs.(interface{ SetRoot(string) })
 	if !ok {
 		return false
@@ -223,14 +259,6 @@ func (s *Server) switchSessionWorkspace(sess *agent.Session) bool {
 	// 刻意不调 persistWorkDir —— 纪律 3
 	logx.Infof("切到会话 %s 的工作区：%s", sess.ID, target)
 	return true
-}
-
-// anySessionRunning 报告当前是否有任何会话在跑。
-//
-// 只用于「跨项目切工作区」这一个决策点。同项目切换在
-// switchSessionWorkspace 的开头就 return 了，不受这里影响。
-func (s *Server) anySessionRunning() bool {
-	return len(s.agent.RunningSessionIDs()) > 0
 }
 
 // handleNotifyPrefs 查看 / 设置「任务完成系统通知」偏好。
@@ -309,7 +337,9 @@ func (s *Server) handleStageFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Path string `json:"path"`
+		Path      string `json:"path"`
+		SessionID string `json:"session_id"`
+		Workspace string `json:"workspace"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体解析失败"})
@@ -321,6 +351,23 @@ func (s *Server) handleStageFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root := s.fs.Root()
+	if sid := strings.TrimSpace(body.SessionID); sid != "" {
+		if sess, ok := s.agent.History().Get(sid); ok {
+			if sw := strings.TrimSpace(sess.WorkspaceSnapshot()); sw != "" {
+				root = sw
+			}
+		}
+	} else if ws := strings.TrimSpace(body.Workspace); ws != "" {
+		if !filepath.IsAbs(ws) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "工作区必须是绝对路径：" + ws})
+			return
+		}
+		if info, err := os.Stat(ws); err != nil || !info.IsDir() {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "工作区目录不存在：" + ws})
+			return
+		}
+		root = filepath.Clean(ws)
+	}
 	if root == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "还没有选择工作区"})
 		return

@@ -102,10 +102,8 @@ func (r *SubagentRunner) RunSubagents(ctx context.Context, tasks []tools.Subagen
 
 func (r *SubagentRunner) runOne(ctx context.Context, task tools.SubagentTask, policy SubagentPolicy) tools.SubagentResult {
 	result := tools.SubagentResult{ID: task.ID, Mode: task.Mode, Status: "completed"}
-	// 工作目录取一次快照，子智能体与子会话共用同一个版本（见 newSubagentIn）：
-	// 本函数跑在 per-task goroutine 上，直接读 r.parent.workDir 会与设置页的
-	// 热切换并发（string 是两字头，撕裂读会拿到野指针）。
-	workDir := r.parent.WorkDir()
+	// 工作目录优先从父会话运行域继承（支持跨项目多会话并发），空时回退父默认 WorkDir。
+	workDir := r.parent.workDirFromCtx(ctx)
 	child := r.parent.newSubagentIn(task.Mode, workDir)
 	prompt := subagentPrompt(task, policy)
 	sess := &Session{ID: "subagent-" + task.ID, Workspace: workDir, Messages: nil}

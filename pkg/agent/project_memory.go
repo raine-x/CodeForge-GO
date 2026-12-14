@@ -25,9 +25,12 @@ const projectDocMaxRunes = 8000
 // 两个文件都存在时全部注入（AGENTS.md 在前）、内容相同的只注一份；
 // 都没有返回空串。workDir 为空（未选工作区）时不扫描。
 func (a *Agent) projectMemorySection() string {
-	// 取一次快照：判空与拼接路径必须用同一个值（切工作区会改它）。
-	workDir := a.WorkDir()
-	if workDir == "" {
+	return a.projectMemorySectionIn(a.WorkDir())
+}
+
+// projectMemorySectionIn 扫描指定工作区根的项目说明文件，生成「项目说明」注入段。
+func (a *Agent) projectMemorySectionIn(workDir string) string {
+	if strings.TrimSpace(workDir) == "" {
 		return ""
 	}
 	var parts []string

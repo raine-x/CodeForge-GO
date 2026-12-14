@@ -1,10 +1,10 @@
 # CodeForge-Go Documentation
 
-[Overview](README.md) · [简体中文](README_ZH.md) · [API Reference](API.md) · [Releases](https://github.com/raine-x/CodeForge-GO/releases)
+[Overview](../README.md) · [简体中文](README_ZH.md) · [API Reference](../API.md) · [Releases](https://github.com/raine-x/CodeForge-GO/releases)
 
 CodeForge-Go is a self-hosted local coding agent with an embedded browser workbench, running on Windows x64, Linux x64, and Android ARM64 (Termux).
 
-![CodeForge-Go workbench screenshot](test/codeforge-demo.png)
+![CodeForge-Go workbench screenshot](media/codeforge-demo.png)
 
 ## Contents
 
@@ -135,7 +135,7 @@ go test ./...
 make test-web
 ```
 
-See [API.md](API.md) for the complete HTTP, WebSocket, CLI, and plugin specification, and [AGENTS.md](AGENTS.md) for repository conventions.
+See [API.md](../API.md) for the complete HTTP, WebSocket, CLI, and plugin specification, and [AGENTS.md](../AGENTS.md) for repository conventions.
 
 ---
 
@@ -143,4 +143,4 @@ See [API.md](API.md) for the complete HTTP, WebSocket, CLI, and plugin specifica
 
 **GPL-3.0 with additional restrictions (no commercial use; commercial use requires written permission).**
 
-Non-standard SPDX license — see sections 2 and 6 of [LICENSE](LICENSE).
+Non-standard SPDX license — see sections 2 and 6 of [LICENSE](../LICENSE).

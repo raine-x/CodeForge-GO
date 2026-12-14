@@ -8,6 +8,7 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 
 改动后就编译，编译产物放在 `bin/`。
 目标平台：`windows-exe`、`windows-msi`、`linux-amd64`、`android-arm64`，只允许产出 `codeforge` 产物，不允许其他产物。
+编译新版本后，必须立即删除旧版本的安装包、残留备份与构建垃圾（如旧版 `.exe`/`.msi`/`.apk`/`.zip`、`*.exe~`、`*.tmp`、`*.bak`、`dist/` 临时产物）。
 
 ## GIT
 
@@ -51,7 +52,8 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 - `pkg/tools/plugins/` — 外部插件驱动（MCP stdio、MCP Streamable HTTP、HTTP Webhook、wazero WASM）。
 - `web/dist/` — 无构建前端源码（`index.html`、`app.css`、`ui.js`、`drag.js`、`workbench.js`、`workbench.css`），经 `web/embed.go` 内嵌；`web/test/` 存放零依赖 Node 回归测试。
 - `API.md` — 对外暴露功能的权威接口清单。
-- `docs/` — 发布流程与系统特性总览。
+- `docs/` — 正式对外文档（`README_ZH.md`、`README_EN.md`、`releasing.md`、`特性.md`）与统一媒体资源目录（`docs/media/` 存放所有被引用的 GIF/PNG）。
+- `person/` — 个人文档、本地草稿与设计原型目录（已加入 `.gitignore`，不进版本库）。
 
 调用链：`浏览器 ui.js -> pkg/server (HTTP/WS) -> pkg/agent (ReAct) -> pkg/tools Executor -> pkg/security / pkg/tools/builtin -> pkg/backend`，并行连接 `pkg/llm` 与 `pkg/store`。
 
@@ -110,9 +112,9 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 - **新增、修改或删除对外暴露功能**：必须在同一个 commit 中同步更新 `API.md`（覆盖 HTTP 路由、请求/响应字段、WS 帧、CLI 参数、外部插件协议、内置工具、内置插件触发词或技能约定）。
 - **新增或修改内置工具**：
   - 必须实现 `Metadata() Metadata` 声明 `SideEffect`（`none` / `write` / `external` / `destructive`），不得依赖已废弃的 `ReadOnlyTool` 或名字表。
-  - 逐个核对可选能力接口（`ScopeChecker` / `DiffProvider` / `ReadGate` / `TimeoutPolicy`），漏实现会导致静默降级（如写工具漏 `DiffProvider` 会导致盲批）。
+  - 逐个核对可选能力接口（`ScopeChecker` / `ScopeCheckerCtx` / `DiffProvider` / `DiffProviderCtx` / `ReadGate` / `TimeoutPolicy`），漏实现会导致静默降级（如写工具漏 `DiffProvider` 会导致盲批）。
   - 严禁直接调用 `os.*` / `exec.*` / `filepath.Walk` / `filepath.EvalSymlinks`，一律通过 `backend.Backend`（受 `layering_test.go` AST 断言约束；仅撤销 scratch、命令扫描宿主 `~`、宿主浏览器渲染三类例外须登记在 `allowed` 表）。
-  - 所有写工作区工具必须完整执行五件套：`noWorkspace()` + `ResolveChecked*` + `casWrite`/`casEdit`/`casRemove` + `snapshot` + `markReadSeen`。
+  - 所有写工作区工具必须完整执行五件套：`noWorkspaceCtx(ctx)` + `ResolveCheckedCtx` + `casWrite`/`casEdit`/`casRemove` + `snapshot` + `markReadSeen`。
 - **新增 YAML 配置加载点**：必须接入 `expandEnvYAML`；未设置的环境变量按空处理并在启动日志点名，不中断启动。界面可改项统一走 `config/state.go` 的 `SaveState`，禁止调用 `SaveWholeConfig()`。
 - **新增内置插件**：在 `pkg/plugins/` 实现 `Plugin` 接口（可选实现 `PromptContributor` / `ToolContributor` / `TurnHook` / `ToolHookProvider`）并在 `cmd/agent/main.go` 注册一次，严禁在 `config`、`pkg/server` 或 `pkg/agent` 添加按插件 ID 硬编码的 switch 分支。
 - **修改子智能体策略或目标模式**：子智能体上限必须在 Agent、调度器、工具 schema 三处同步；目标模式审查者必须与 `goal_verify` 一并注册并传入真实 `audit`。
@@ -140,6 +142,8 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 ### 密钥、依赖与数据安全
 
 - 密钥只从系统环境变量读取，严禁引入 `.env` 或密钥文件读取逻辑。
+- 严禁将密钥、外部依赖源（如 `vendor/`、`node_modules/`、`source/` 或第三方源码克隆）以及个人本地配置引入本仓库。
+- 文档与媒体目录规范：仅主 `README.md` 留在仓库根目录，其余对外文档放 `docs/`，所有被引用的 GIF / PNG 等媒体资源统一放 `docs/media/`；个人文档与本地草稿统一放 `person/` 并保持在 `.gitignore` 中忽略。
 - 严禁提交明文密钥、`local.yaml`、`models.yaml`、`providers.yaml`、会话数据库、审计日志或真实用户数据。
 - 尽量不新增第三方依赖，坚持 `CGO_ENABLED=0` 静态编译目标；确需新增时须在提交说明写清理由。
 
@@ -152,11 +156,11 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 
 ## Active migrations and known limits
 
-- **进行中目标**：工作区会话化（解除进程级单工作区限制，允许跨项目并发会话）。
+- **已完成里程碑**：工作区会话化（通过 `SessionScope.Workspace` + `ScopeCheckerCtx` / `DiffProviderCtx` 实现会话级工具、围栏、Diff、记忆、技能、提示词、子智能体、附件与撤销隔离，支持同项目及跨项目多会话并发）；撤销还原 `FS.restore` 已补齐 `checkScopeAt` 围栏校验。
 - **已知边界（修复后删除）**：
-  - `ScopeChecker` / `DiffProvider` / `ReadGate` / `TimeoutPolicy` 仍为运行时类型断言（写/删工作区工具的 `DiffProvider` 覆盖已由 `Registry.MissingDiffTools` 与 `side_effect_test.go` 强制锁住）。
+  - `ScopeChecker` / `ScopeCheckerCtx` / `DiffProvider` / `DiffProviderCtx` / `ReadGate` / `TimeoutPolicy` 仍为运行时类型断言（写/删工作区工具的 `DiffProvider` 覆盖已由 `Registry.MissingDiffTools` 与 `side_effect_test.go` 强制锁住）。
   - 尚无 OS 级沙箱；命令黑名单仍属基于正则的文本防线。
   - `History.cache` 与 `FS.pathLocks` 缺少自动容量淘汰机制。
-  - 撤销还原 `FS.restore` 未再次过 `checkScope`；单次 CAS 读峰值与 `checkpoints.old_content` 无硬大小上限；CAS 仅保证进程内互斥。
+  - 单次 CAS 读峰值与 `checkpoints.old_content` 无硬大小上限；CAS 仅保证进程内互斥。
   - `checkpoints.go` 路径大小写折叠仅在 Windows 生效；`run.json` 中令牌明文落盘；文件围栏在 `pkg/server` 尚存两处词法副本（`pathWithin`、`attachmentRelative`）。
   - 能力记忆为进程级（重启清空）；视频 token 按 1 token/KiB 估算；`isUnsupportedMediaMessage` 依赖拒收文案列表匹配。

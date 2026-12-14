@@ -149,6 +149,11 @@ func (t *TerminalTool) InputSchema() json.RawMessage {
 // OutsideScope 实现 tools.ScopeChecker：cwd 越界，或命令文本引用了工作区之外的
 // 路径（绝对路径、.. 穿越、~ 主目录、cd 换目录逃逸、无法静态解析的 $ 变量路径等）。
 func (t *TerminalTool) OutsideScope(args json.RawMessage) bool {
+	return t.OutsideScopeCtx(context.Background(), args)
+}
+
+// OutsideScopeCtx 实现 tools.ScopeCheckerCtx：优先按 SessionScope.Workspace 判越界。
+func (t *TerminalTool) OutsideScopeCtx(ctx context.Context, args json.RawMessage) bool {
 	var p struct {
 		Command string `json:"command"`
 		Cwd     string `json:"cwd"`
@@ -156,15 +161,15 @@ func (t *TerminalTool) OutsideScope(args json.RawMessage) bool {
 	if err := json.Unmarshal(args, &p); err != nil {
 		return true // 参数不可解析时保守判定为需要审批
 	}
-	if t.fs.outsidePath(p.Cwd) {
+	if t.fs.outsidePathCtx(ctx, p.Cwd) {
 		return true
 	}
-	return t.fs.commandTouchesOutside(p.Command)
+	return t.fs.commandTouchesOutsideCtx(ctx, p.Command)
 }
 
 // Execute 实现 tools.Tool。
 func (t *TerminalTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
-	if r := t.fs.noWorkspace(); r != nil {
+	if r := t.fs.noWorkspaceCtx(ctx); r != nil {
 		return r, nil
 	}
 	var p struct {
@@ -255,13 +260,18 @@ var cmdDrivePath = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
 // 启发式宁可误报（多弹一次审批），不可漏报（静默越界）；
 // shell 引用/拼接等形式的手法不在此列，最终防线是审批环节的人工确认。
 func (f *FS) commandTouchesOutside(cmd string) bool {
+	return f.commandTouchesOutsideCtx(context.Background(), cmd)
+}
+
+func (f *FS) commandTouchesOutsideCtx(ctx context.Context, cmd string) bool {
 	if strings.TrimSpace(cmd) == "" {
 		return false
 	}
-	f.mu.Lock()
-	root, allow := f.root, f.allowOutside
-	f.mu.Unlock()
-	if allow || strings.TrimSpace(root) == "" {
+	if f.AllowOutside() {
+		return false
+	}
+	root, _ := f.rootFor(ctx)
+	if strings.TrimSpace(root) == "" {
 		return false
 	}
 	home, _ := os.UserHomeDir()
@@ -319,18 +329,12 @@ func (f *FS) tokenOutside(root, home, tok string) bool {
 	} else {
 		abs = filepath.Join(root, tok)
 	}
-	return f.absOutside(abs)
+	return f.checkScopeAt(root, abs) != nil
 }
 
-// absOutside 判断绝对路径是否落在 root 之外。
-//
-// 2.7 起**不再自带一份围栏逻辑**：原实现是 checkScope 的复制品
-// （同样两层、同样对 root 与 realRoot 各判一次），只少了「未选工作区 /
-// 显式放行」的提前返回 —— 于是两份逻辑迟早会分叉。
-//
-// 现在直接委托 checkScope。差别只有一处：checkScope 在 root == "" 或
-// allowOutside 时**放行**，而调用方 commandTouchesOutside 在那之前就已经
-// 返回 false 了（它自己判了 allow 与空 root），所以行为等价。
+// absOutside 判断绝对路径是否落在默认 root 之外。
 func (f *FS) absOutside(abs string) bool {
 	return f.checkScope(abs) != nil
 }
+
+var _ tools.ScopeCheckerCtx = (*TerminalTool)(nil)

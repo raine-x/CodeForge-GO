@@ -51,6 +51,11 @@ func (t *SearchTool) Metadata() tools.Metadata {
 // OutsideScope 实现 tools.ScopeChecker。
 func (t *SearchTool) OutsideScope(args json.RawMessage) bool { return t.fs.OutsideScopePath(args) }
 
+// OutsideScopeCtx 实现 tools.ScopeCheckerCtx。
+func (t *SearchTool) OutsideScopeCtx(ctx context.Context, args json.RawMessage) bool {
+	return t.fs.OutsideScopePathCtx(ctx, args)
+}
+
 type matchItem struct {
 	File string `json:"file"`
 	Line int    `json:"line"`
@@ -59,7 +64,7 @@ type matchItem struct {
 
 // Execute 实现 tools.Tool。
 func (t *SearchTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
-	if r := t.fs.noWorkspace(); r != nil {
+	if r := t.fs.noWorkspaceCtx(ctx); r != nil {
 		return r, nil
 	}
 	var p struct {
@@ -147,12 +152,17 @@ func (t *FindFilesTool) Metadata() tools.Metadata {
 
 func (t *FindFilesTool) OutsideScope(args json.RawMessage) bool { return t.fs.OutsideScopePath(args) }
 
+// OutsideScopeCtx 实现 tools.ScopeCheckerCtx。
+func (t *FindFilesTool) OutsideScopeCtx(ctx context.Context, args json.RawMessage) bool {
+	return t.fs.OutsideScopePathCtx(ctx, args)
+}
+
 type findItem struct {
 	Path string `json:"path"`
 }
 
 func (t *FindFilesTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
-	if r := t.fs.noWorkspace(); r != nil {
+	if r := t.fs.noWorkspaceCtx(ctx); r != nil {
 		return r, nil
 	}
 	var p struct {
@@ -204,3 +214,8 @@ func RegisterSearch(reg *tools.Registry, fs *FS) {
 	reg.Register(NewSearchTool(fs))
 	reg.Register(NewFindFilesTool(fs))
 }
+
+var (
+	_ tools.ScopeCheckerCtx = (*SearchTool)(nil)
+	_ tools.ScopeCheckerCtx = (*FindFilesTool)(nil)
+)

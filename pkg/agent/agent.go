@@ -315,12 +315,49 @@ func (a *Agent) SubagentPolicy() SubagentPolicy {
 	return *a.subagentPolicy
 }
 
-// WorkDir 返回当前工作目录（会话/记忆的 workspace 隔离键）。
+// WorkDir 返回当前默认工作目录（未绑定工作区的会话与界面默认视图回退项）。
 // 切工作区会在运行期间改写它，因此取值要持锁（读者一律走这里）。
 func (a *Agent) WorkDir() string {
 	a.rtMu.RLock()
 	defer a.rtMu.RUnlock()
 	return a.workDir
+}
+
+// workDirFor 返回该会话的有效工作目录：优先取会话自身绑定的 Workspace，空时回退默认 WorkDir。
+func (a *Agent) workDirFor(sess *Session) string {
+	if sess != nil {
+		if ws := strings.TrimSpace(sess.WorkspaceSnapshot()); ws != "" {
+			return ws
+		}
+	}
+	return a.WorkDir()
+}
+
+// workDirForSessionID 按会话 ID 解析有效工作目录。
+func (a *Agent) workDirForSessionID(sessionID string) string {
+	if sessionID != "" && a.history != nil {
+		if sess, ok := a.history.Get(sessionID); ok {
+			if ws := strings.TrimSpace(sess.WorkspaceSnapshot()); ws != "" {
+				return ws
+			}
+		}
+	}
+	return a.WorkDir()
+}
+
+// workDirFromCtx 从工具执行上下文解析有效工作目录（SessionScope.Workspace → 会话绑定 → 默认 WorkDir）。
+func (a *Agent) workDirFromCtx(ctx context.Context) string {
+	if ctx != nil {
+		if sc, ok := tools.SessionFrom(ctx); ok {
+			if ws := strings.TrimSpace(sc.Workspace); ws != "" {
+				return ws
+			}
+			if sc.SessionID != "" {
+				return a.workDirForSessionID(sc.SessionID)
+			}
+		}
+	}
+	return a.WorkDir()
 }
 
 // SetExposure 设定工具可见面过滤：pick 返回 true 的工具会被下发给 LLM，
@@ -1169,7 +1206,7 @@ func (a *Agent) runLoopWithLimit(ctx context.Context, sess *Session, emit Emitte
 		stepCtx := ctx
 		var matchedForStep []Skill
 		if persist {
-			matchedForStep = a.matchedSkills(sess.LastUserInput())
+			matchedForStep = a.matchedSkillsIn(a.workDirFor(sess), sess.LastUserInput())
 			// 技能声明了 model_hint 且未显式覆盖单轮模型时，若模型池存在该模型则软切换（不存在则安全回退）。
 			if ModelOverrideFromCtx(ctx) == "" && a.ModelPool() != nil {
 				for _, sk := range matchedForStep {

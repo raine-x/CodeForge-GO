@@ -170,6 +170,11 @@ func (e *Executor) EffectiveSideEffect(name string, args json.RawMessage) SideEf
 
 // Evaluate 仅做安全判定，不执行工具。
 func (e *Executor) Evaluate(name string, args json.RawMessage) Decision {
+	return e.EvaluateCtx(context.Background(), name, args)
+}
+
+// EvaluateCtx 带上下文做安全判定（优先使用 SessionScope.Workspace 判越界），不执行工具。
+func (e *Executor) EvaluateCtx(ctx context.Context, name string, args json.RawMessage) Decision {
 	action := extractAction(name, args)
 	tool, hasTool := e.registry.Get(name)
 	effect := SideEffectDestructive.String()
@@ -181,7 +186,7 @@ func (e *Executor) Evaluate(name string, args json.RawMessage) Decision {
 	}
 	d, reason := e.policy.EvaluateWithEffect(name, action, string(args), effect)
 	if hasTool {
-		d, reason, _ = e.escalate(tool, name, args, d, reason)
+		d, reason, _ = e.escalate(ctx, tool, name, args, d, reason)
 	}
 	return Decision{Tool: name, Action: action, Decision: d, Reason: reason}
 }
@@ -189,14 +194,14 @@ func (e *Executor) Evaluate(name string, args json.RawMessage) Decision {
 // decide 是 Execute 用的完整判定：策略引擎 + 按模式的越界处理，二者结论一致。
 // 第三个返回值是「本次调用是否指向工作区之外」，Execute 用它决定要不要给这一次
 // 执行注入围栏豁免（见 Execute 里 ScopeApproved 的两处注入）。
-func (e *Executor) decide(tool Tool, name, action string, args json.RawMessage) (security.Decision, string, bool) {
+func (e *Executor) decide(ctx context.Context, tool Tool, name, action string, args json.RawMessage) (security.Decision, string, bool) {
 	eff, declared := SideEffectFor(tool, args)
 	effect := SideEffectDestructive.String()
 	if declared {
 		effect = eff.String()
 	}
 	d, reason := e.policy.EvaluateWithEffect(name, action, string(args), effect)
-	return e.escalate(tool, name, args, d, reason)
+	return e.escalate(ctx, tool, name, args, d, reason)
 }
 
 // scopeNote 是越界时对用户披露的说明。
@@ -222,9 +227,8 @@ const scopeNote = "目标越出工作区范围，需人工审批（任何权限�
 // ⚠️ 越界检查**必须对任何 incoming decision 都跑**。早先写成
 // `if d != Allow { return }`，而默认配置下危险的那批工具本来就是 Ask ——
 // 于是 ScopeChecker 从未被问，越界披露与围栏收紧双双失效。
-func (e *Executor) escalate(tool Tool, name string, args json.RawMessage, d security.Decision, reason string) (security.Decision, string, bool) {
-	sc, ok := tool.(ScopeChecker)
-	outOfScope := ok && sc.OutsideScope(args)
+func (e *Executor) escalate(ctx context.Context, tool Tool, name string, args json.RawMessage, d security.Decision, reason string) (security.Decision, string, bool) {
+	outOfScope := IsOutsideScope(ctx, tool, args)
 	if !outOfScope {
 		return d, reason, false
 	}
@@ -301,7 +305,7 @@ func (e *Executor) ExecuteRecord(ctx context.Context, callID, name string, args 
 		rec.SideEffect = eff
 	}
 	rec.Action = extractAction(name, args)
-	rec.Decision, rec.Reason, rec.OutOfScope = e.decide(tool, name, rec.Action, args)
+	rec.Decision, rec.Reason, rec.OutOfScope = e.decide(ctx, tool, name, rec.Action, args)
 
 	// 前置工具钩子：允许在判定后进一步收紧（Deny / ForceAsk）或原地调整参数；
 	// 已是 Deny 的调用不可被钩子降级放行。
@@ -328,10 +332,15 @@ func (e *Executor) ExecuteRecord(ctx context.Context, callID, name string, args 
 	args = rec.Args
 
 	// 一次性计算 unified diff 与统计：同时服务于前端工具卡片和审批弹窗。
-	if dp, ok := tool.(DiffProvider); ok {
-		if rawDiff, err := dp.PreviewDiff(args); err == nil && rawDiff != "" {
-			rec.Diff, rec.DiffStats = computeDiffStats(rawDiff)
-		}
+	var rawDiff string
+	var diffErr error
+	if dpc, ok := tool.(DiffProviderCtx); ok {
+		rawDiff, diffErr = dpc.PreviewDiffCtx(ctx, args)
+	} else if dp, ok := tool.(DiffProvider); ok {
+		rawDiff, diffErr = dp.PreviewDiff(args)
+	}
+	if diffErr == nil && rawDiff != "" {
+		rec.Diff, rec.DiffStats = computeDiffStats(rawDiff)
 	}
 
 	if onBeforeRun != nil {

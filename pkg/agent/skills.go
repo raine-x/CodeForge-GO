@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -86,11 +87,20 @@ func (a *Agent) SkillEngine() *skills.Engine {
 
 // ReadSkillResource 实现 builtin.SkillResourceReader：安全读取目标技能目录下的附属资源。
 func (a *Agent) ReadSkillResource(skillName, relPath string) (string, error) {
+	return a.readSkillResourceIn(a.WorkDir(), skillName, relPath)
+}
+
+// ReadSkillResourceCtx 实现 builtin.SkillResourceReaderCtx：按会话上下文工作区读取技能附属资源。
+func (a *Agent) ReadSkillResourceCtx(ctx context.Context, skillName, relPath string) (string, error) {
+	return a.readSkillResourceIn(a.workDirFromCtx(ctx), skillName, relPath)
+}
+
+func (a *Agent) readSkillResourceIn(workDir, skillName, relPath string) (string, error) {
 	eng := a.SkillEngine()
 	if eng == nil {
 		eng = &skills.Engine{GlobalDir: "", EnableCompat: false}
 	}
-	return eng.ReadResource(a.WorkDir(), skillName, relPath)
+	return eng.ReadResource(workDir, skillName, relPath)
 }
 
 // ReadGlobalSkillMarkdown 实现 builtin.GlobalSkillWriter 的只读预览部分。
@@ -130,13 +140,18 @@ func (a *Agent) WriteGlobalSkill(name, displayName, description, triggers, body 
 	return eng.SaveSkill(a.WorkDir(), skills.ScopeGlobal, sk, extraFiles)
 }
 
-// loadSkills 按四层引擎加载技能；若未装配引擎（如隔离单测），退回纯工作区扫描。
+// loadSkills 按四层引擎加载默认工作区技能；若未装配引擎（如隔离单测），退回纯工作区扫描。
 func (a *Agent) loadSkills() []Skill {
+	return a.loadSkillsIn(a.WorkDir())
+}
+
+// loadSkillsIn 按四层引擎加载指定工作区技能。
+func (a *Agent) loadSkillsIn(workDir string) []Skill {
 	var raw []skills.Skill
 	if eng := a.SkillEngine(); eng != nil {
-		raw = eng.Load(a.WorkDir())
+		raw = eng.Load(workDir)
 	} else {
-		raw = skills.LoadWorkspaceOnly(a.WorkDir())
+		raw = skills.LoadWorkspaceOnly(workDir)
 	}
 	if len(raw) == 0 {
 		return nil
@@ -201,7 +216,11 @@ func (a *Agent) skillSections(userInput string) []string {
 
 // skillIndexOnly 仅返回常驻技能索引段（适合放入静态可缓存系统提示）。
 func (a *Agent) skillIndexOnly() string {
-	list := a.loadSkills()
+	return a.skillIndexOnlyIn(a.WorkDir())
+}
+
+func (a *Agent) skillIndexOnlyIn(workDir string) string {
+	list := a.loadSkillsIn(workDir)
 	if len(list) == 0 {
 		return ""
 	}
@@ -210,7 +229,11 @@ func (a *Agent) skillIndexOnly() string {
 
 // matchedSkills 返回本轮用户输入命中的所有已启用技能。
 func (a *Agent) matchedSkills(userInput string) []Skill {
-	list := a.loadSkills()
+	return a.matchedSkillsIn(a.WorkDir(), userInput)
+}
+
+func (a *Agent) matchedSkillsIn(workDir, userInput string) []Skill {
+	list := a.loadSkillsIn(workDir)
 	if len(list) == 0 || strings.TrimSpace(userInput) == "" {
 		return nil
 	}
@@ -225,7 +248,11 @@ func (a *Agent) matchedSkills(userInput string) []Skill {
 
 // skillMatchedSections 仅返回本轮命中的技能正文（含 {{arg}} 展开与附属资源清单，属动态段）。
 func (a *Agent) skillMatchedSections(userInput string) []string {
-	matched := a.matchedSkills(userInput)
+	return a.skillMatchedSectionsIn(a.WorkDir(), userInput)
+}
+
+func (a *Agent) skillMatchedSectionsIn(workDir, userInput string) []string {
+	matched := a.matchedSkillsIn(workDir, userInput)
 	if len(matched) == 0 {
 		return nil
 	}

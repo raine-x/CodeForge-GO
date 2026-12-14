@@ -42,6 +42,13 @@ type Snapshot struct {
 	// Dropped 表示内容大到连副本都不值得落（超 maxUndoSpillBytes），
 	// 本次改动**不可撤销**。撤销会明确失败而不是拿空内容覆盖文件。
 	Dropped bool `json:"-"`
+	// Workspace 记录本次写入时的工作区根目录（restore 围栏校验用）。
+	Workspace string `json:"workspace,omitempty"`
+	// SessionBound 标记该快照绑定了显式会话工作区（SessionScope.Workspace）；
+	// 切换全局默认视图 SetRoot 时只清非会话绑定的快照，避免冲掉跨项目并发会话的撤销栈。
+	SessionBound bool `json:"-"`
+	// ScopeApproved 标记本次写入经人工越界审批（或自主模式）放行，撤销时允许按原目标还原。
+	ScopeApproved bool `json:"-"`
 }
 
 // 撤销栈的三个预算。缺一不可：
@@ -229,40 +236,104 @@ func (f *FS) Root() string {
 	return f.root
 }
 
+// rootFor 返回本次调用的有效工作区根。
+// 若 ctx 中注入了显式 SessionScope.Workspace，则优先使用该会话工作区（支持跨项目并发），
+// 否则回退到进程默认根 f.root。
+func (f *FS) rootFor(ctx context.Context) (string, bool) {
+	if ctx != nil {
+		if sc, ok := tools.SessionFrom(ctx); ok {
+			if ws := strings.TrimSpace(sc.Workspace); ws != "" {
+				if abs, err := filepath.Abs(ws); err == nil {
+					ws = abs
+				}
+				return filepath.Clean(ws), true
+			}
+		}
+	}
+	return f.Root(), false
+}
+
 // noWorkspace 未选择工作区时返回统一的错误结果，否则返回 nil。
 func (f *FS) noWorkspace() *tools.ToolResult {
-	f.mu.Lock()
-	root := f.root
-	f.mu.Unlock()
+	return f.noWorkspaceCtx(context.Background())
+}
+
+// noWorkspaceCtx 是 noWorkspace 的 context 感知版本：优先检查 SessionScope.Workspace。
+func (f *FS) noWorkspaceCtx(ctx context.Context) *tools.ToolResult {
+	root, _ := f.rootFor(ctx)
 	if strings.TrimSpace(root) != "" {
 		return nil
 	}
 	return tools.Err("未选择工作区：请先在界面点击「选择工作区」后再执行文件操作")
 }
 
-// SetRoot 热切换工作区根目录（清空撤销栈，避免跨工作区误撤销）。
-// root 为空表示清除工作区（回到「未选择」状态，不解析为当前目录）。
+// SetRoot 热切换进程默认工作区根目录。
+// 仅清理绑定于进程默认根（非显式会话工作区）的撤销栈与阅读登记，
+// 避免在跨项目多会话并发时误清后台会话的状态；
+// root 为空表示清除默认工作区（回到「未选择」状态，不解析为当前目录）。
 func (f *FS) SetRoot(root string) {
 	root = strings.TrimSpace(root)
 	if root != "" {
 		if abs, err := filepath.Abs(root); err == nil {
 			root = abs
 		}
+		root = filepath.Clean(root)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.root == root {
+		return
+	}
 	f.root = root
-	// 副本也要清 —— 否则切工作区就在用户目录里留一堆孤儿。
-	// 2.7 分桶后要遍历**所有**桶（改造前只有一条栈）。
-	for _, bucket := range f.undo {
+	for sid, bucket := range f.undo {
+		kept := bucket[:0]
 		for _, s := range bucket {
+			if s.SessionBound {
+				kept = append(kept, s)
+				continue
+			}
+			f.undoBytes -= int64(len(s.Content))
 			f.removeSpillLocked(s)
 		}
+		if len(kept) == 0 {
+			delete(f.undo, sid)
+		} else {
+			f.undo[sid] = kept
+		}
 	}
-	f.undo = nil
-	f.undoBytes = 0
-	f.readSeen = map[readKey]seenEntry{}
-	f.readQueues = nil
+	if f.undoBytes < 0 {
+		f.undoBytes = 0
+	}
+	for k, entry := range f.readSeen {
+		if !entry.sessionBound {
+			f.removeReadLocked(k)
+		}
+	}
+}
+
+// ForgetSession 回收指定会话的全部撤销快照、落盘副本与阅读指纹（会话删除时调用）。
+func (f *FS) ForgetSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if bucket, ok := f.undo[sessionID]; ok {
+		for _, s := range bucket {
+			f.undoBytes -= int64(len(s.Content))
+			f.removeSpillLocked(s)
+		}
+		delete(f.undo, sessionID)
+		if f.undoBytes < 0 {
+			f.undoBytes = 0
+		}
+	}
+	if q := f.readQueues[sessionID]; q != nil {
+		for e := q.Front(); e != nil; e = e.Next() {
+			delete(f.readSeen, e.Value.(readKey))
+		}
+		delete(f.readQueues, sessionID)
+	}
 }
 
 // SetAllowOutside 设置是否允许访问工作区之外的路径。
@@ -280,13 +351,15 @@ func (f *FS) AllowOutside() bool {
 	return f.allowOutside
 }
 
-// Resolve 将入参路径解析为绝对路径（相对路径基于工作区根）。
-// 注意：本方法只做路径拼接，不做越界校验 —— 工具请改用 ResolveChecked。
+// Resolve 将入参路径解析为绝对路径（相对路径基于默认工作区根）。
+// 注意：本方法只做路径拼接，不做越界校验 —— 工具请改用 ResolveCheckedCtx。
 func (f *FS) Resolve(p string) string {
-	f.mu.Lock()
-	root := f.root
-	f.mu.Unlock()
+	return f.ResolveCtx(context.Background(), p)
+}
 
+// ResolveCtx 将入参路径解析为绝对路径（优先基于 SessionScope.Workspace，空时回退默认根）。
+func (f *FS) ResolveCtx(ctx context.Context, p string) string {
+	root, _ := f.rootFor(ctx)
 	if strings.TrimSpace(p) == "" {
 		return root
 	}
@@ -339,9 +412,13 @@ func (f *FS) resolveReal(path string) string {
 // 那等于要求每个远程后端重写一遍围栏，安全代码必然分叉。
 // Backend 只提供 Realpath（解析真实位置），判断在这里。
 func (f *FS) checkScope(abs string) error {
-	f.mu.Lock()
-	root, allow := f.root, f.allowOutside
-	f.mu.Unlock()
+	return f.checkScopeAt(f.Root(), abs)
+}
+
+// checkScopeAt 针对指定基准目录 root 执行两层围栏校验（词法层 + 软链接层）。
+func (f *FS) checkScopeAt(root, abs string) error {
+	allow := f.AllowOutside()
+	root = strings.TrimSpace(root)
 
 	// 未选择工作区由 noWorkspace() 拦截；显式放行则不做约束。
 	if root == "" || allow {
@@ -388,14 +465,15 @@ func (f *FS) ResolveChecked(p string) (string, error) {
 // 围栏守护的是子任务之间的互斥范围，与单次调用是否获批语义不同，
 // 必须绝对、不可被审批穿透。
 func (f *FS) ResolveCheckedCtx(ctx context.Context, p string) (string, error) {
-	abs := f.Resolve(p)
+	root, _ := f.rootFor(ctx)
+	abs := f.ResolveCtx(ctx, p)
 	if err := f.checkSubagentScope(ctx, abs); err != nil {
 		return abs, err
 	}
 	if tools.ScopeApprovedFrom(ctx) {
 		return abs, nil
 	}
-	if err := f.checkScope(abs); err != nil {
+	if err := f.checkScopeAt(root, abs); err != nil {
 		return abs, err
 	}
 	return abs, nil
@@ -409,9 +487,7 @@ func (f *FS) checkSubagentScope(ctx context.Context, abs string) error {
 	if !ok {
 		return nil
 	}
-	f.mu.Lock()
-	root := f.root
-	f.mu.Unlock()
+	root, _ := f.rootFor(ctx)
 	for _, p := range sc.Allowed {
 		allowed := filepath.Clean(strings.TrimSpace(p))
 		if allowed == "" {
@@ -427,27 +503,38 @@ func (f *FS) checkSubagentScope(ctx context.Context, abs string) error {
 	return fmt.Errorf("子智能体越权：目标 %s 不在其允许范围 %v 内（围栏 %s）", abs, sc.Allowed, sc.Mode)
 }
 
-// outsidePath 判断路径参数是否越出工作区（供 ScopeChecker 使用）。
+// outsidePath 判断路径参数是否越出默认工作区（供 ScopeChecker 使用）。
 // allowOutside 开启或未选择工作区时不视为越界（后者由 noWorkspace 拦截）。
 func (f *FS) outsidePath(p string) bool {
-	f.mu.Lock()
-	root, allow := f.root, f.allowOutside
-	f.mu.Unlock()
-	if allow || strings.TrimSpace(root) == "" {
-		return false
-	}
-	return f.checkScope(f.Resolve(p)) != nil
+	return f.outsidePathCtx(context.Background(), p)
 }
 
-// OutsideScopePath 从工具参数中取 path 字段并判断是否越出工作区。
+// outsidePathCtx 判断路径参数是否越出本次会话的工作区。
+func (f *FS) outsidePathCtx(ctx context.Context, p string) bool {
+	if f.AllowOutside() {
+		return false
+	}
+	root, _ := f.rootFor(ctx)
+	if strings.TrimSpace(root) == "" {
+		return false
+	}
+	return f.checkScopeAt(root, f.ResolveCtx(ctx, p)) != nil
+}
+
+// OutsideScopePath 从工具参数中取 path 字段并判断是否越出默认工作区。
 func (f *FS) OutsideScopePath(args json.RawMessage) bool {
+	return f.OutsideScopePathCtx(context.Background(), args)
+}
+
+// OutsideScopePathCtx 从工具参数中取 path 字段并判断是否越出本次会话的工作区。
+func (f *FS) OutsideScopePathCtx(ctx context.Context, args json.RawMessage) bool {
 	var p struct {
 		Path string `json:"path"`
 	}
 	if err := json.Unmarshal(args, &p); err != nil {
 		return true // 参数不可解析时保守判定为需要审批
 	}
-	return f.outsidePath(p.Path)
+	return f.outsidePathCtx(ctx, p.Path)
 }
 
 // snapshot 在写入前记录文件快照，并（可选）上报给会话级检查点槽。
@@ -474,10 +561,19 @@ func (f *FS) OutsideScopePath(args json.RawMessage) bool {
 //
 // 返回值是给调用方塞进工具返回值的**人话提示**（见 undoNote）。空串 = 无需提示。
 func (f *FS) snapshot(ctx context.Context, path string, before []byte, existed bool) string {
-	snap := Snapshot{Path: path, Time: time.Now()}
+	root, bound := f.rootFor(ctx)
+	snap := Snapshot{
+		Path:          path,
+		Time:          time.Now(),
+		Workspace:     root,
+		SessionBound:  bound,
+		ScopeApproved: ctx != nil && tools.ScopeApprovedFrom(ctx),
+	}
 	// 记下是谁写的，会话级撤销（UndoSession）全靠它。
-	if sc, ok := tools.SessionFrom(ctx); ok {
-		snap.SessionID = sc.SessionID
+	if ctx != nil {
+		if sc, ok := tools.SessionFrom(ctx); ok {
+			snap.SessionID = sc.SessionID
+		}
 	}
 
 	f.mu.Lock()
@@ -835,6 +931,17 @@ func (f *FS) restore(taken takenSnapshot) (string, bool) {
 	pathMu.Lock()
 	defer pathMu.Unlock()
 
+	// 围栏校验：撤销落盘目标必须仍位于对应工作区内（显式审批越界写入的除外）。
+	if !snap.ScopeApproved {
+		scopeRoot := f.Root()
+		if snap.SessionBound && snap.Workspace != "" {
+			scopeRoot = snap.Workspace
+		}
+		if err := f.checkScopeAt(scopeRoot, snap.Path); err != nil {
+			return snap.Path, false
+		}
+	}
+
 	// 完全被丢弃（Dropped）的条目**没有内容可用**：明确失败，
 	// 绝不拿空内容去覆盖文件 —— 那是最灾难性的数据损坏。
 	content := snap.Content
@@ -975,9 +1082,10 @@ type readKey struct{ sessionID, path string }
 // 会被静默放行 —— Agent 覆盖掉外部的改动而没有任何报错，数据丢失且无人察觉。
 // 存指纹后，写前比对即可发现。
 type seenEntry struct {
-	node *list.Element
-	sum  string // 内容 SHA-256（取前 16 字节十六进制，足够判别且省内存）
-	size int64  // 快速预筛：大小变了就不必算哈希
+	node         *list.Element
+	sum          string // 内容 SHA-256（取前 16 字节十六进制，足够判别且省内存）
+	size         int64  // 快速预筛：大小变了就不必算哈希
+	sessionBound bool   // 是否由显式 SessionScope.Workspace 登记（true 时 SetRoot 不误清）
 }
 
 func (e seenEntry) matches(sum string, size int64) bool {
@@ -1017,6 +1125,7 @@ func (f *FS) markReadSeen(ctx context.Context, path string, content []byte) {
 		return
 	}
 	sum, size := fingerprint(content)
+	_, bound := f.rootFor(ctx)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	id := sc.SessionID
@@ -1025,6 +1134,9 @@ func (f *FS) markReadSeen(ctx context.Context, path string, content []byte) {
 	if prev, ok := f.readSeen[key]; ok {
 		q.MoveToBack(prev.node)
 		prev.sum, prev.size = sum, size
+		if bound {
+			prev.sessionBound = true
+		}
 		f.readSeen[key] = prev
 		return
 	}
@@ -1048,7 +1160,7 @@ func (f *FS) markReadSeen(ctx context.Context, path string, content []byte) {
 		q = list.New()
 		f.readQueues[id] = q
 	}
-	f.readSeen[key] = seenEntry{node: q.PushBack(key), sum: sum, size: size}
+	f.readSeen[key] = seenEntry{node: q.PushBack(key), sum: sum, size: size, sessionBound: bound}
 }
 
 // removeReadLocked 同步移除指纹和队列节点，调用方持有 f.mu。
@@ -1320,9 +1432,14 @@ func (t *ReadFileTool) Metadata() tools.Metadata {
 // OutsideScope 实现 tools.ScopeChecker。
 func (t *ReadFileTool) OutsideScope(args json.RawMessage) bool { return t.fs.OutsideScopePath(args) }
 
+// OutsideScopeCtx 实现 tools.ScopeCheckerCtx。
+func (t *ReadFileTool) OutsideScopeCtx(ctx context.Context, args json.RawMessage) bool {
+	return t.fs.OutsideScopePathCtx(ctx, args)
+}
+
 // Execute 实现 tools.Tool。
 func (t *ReadFileTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
-	if r := t.fs.noWorkspace(); r != nil {
+	if r := t.fs.noWorkspaceCtx(ctx); r != nil {
 		return r, nil
 	}
 	var p struct {
@@ -1422,6 +1539,11 @@ func (t *ListDirTool) Metadata() tools.Metadata {
 // OutsideScope 实现 tools.ScopeChecker。
 func (t *ListDirTool) OutsideScope(args json.RawMessage) bool { return t.fs.OutsideScopePath(args) }
 
+// OutsideScopeCtx 实现 tools.ScopeCheckerCtx。
+func (t *ListDirTool) OutsideScopeCtx(ctx context.Context, args json.RawMessage) bool {
+	return t.fs.OutsideScopePathCtx(ctx, args)
+}
+
 type dirEntry struct {
 	Name  string `json:"name"`
 	Path  string `json:"path"`
@@ -1431,7 +1553,7 @@ type dirEntry struct {
 
 // Execute 实现 tools.Tool。
 func (t *ListDirTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
-	if r := t.fs.noWorkspace(); r != nil {
+	if r := t.fs.noWorkspaceCtx(ctx); r != nil {
 		return r, nil
 	}
 	var p struct {
@@ -1526,6 +1648,11 @@ func (t *WriteFileTool) InputSchema() json.RawMessage {
 
 // PreviewDiff 返回本次写入的 Unified Diff。
 func (t *WriteFileTool) PreviewDiff(args json.RawMessage) (string, error) {
+	return t.PreviewDiffCtx(context.Background(), args)
+}
+
+// PreviewDiffCtx 按会话工作区返回本次写入的 Unified Diff。
+func (t *WriteFileTool) PreviewDiffCtx(ctx context.Context, args json.RawMessage) (string, error) {
 	var p struct {
 		Path    string `json:"path"`
 		Content string `json:"content"`
@@ -1536,10 +1663,10 @@ func (t *WriteFileTool) PreviewDiff(args json.RawMessage) (string, error) {
 	// 与 Execute 同一道守门：未选工作区时 Resolve 会返回进程 CWD 下的相对路径。
 	// PreviewDiff 只在审批时调，但审批卡片展示的正是待写路径 ——
 	// 漏了这道守卫，用户看到的是一份指向 CWD 的 diff。
-	if t.fs.noWorkspace() != nil {
+	if t.fs.noWorkspaceCtx(ctx) != nil {
 		return "", errors.New("未选择工作区，无法预览 diff")
 	}
-	path, err := t.fs.ResolveChecked(p.Path)
+	path, err := t.fs.ResolveCheckedCtx(ctx, p.Path)
 	if err != nil {
 		return "", err
 	}
@@ -1550,12 +1677,17 @@ func (t *WriteFileTool) PreviewDiff(args json.RawMessage) (string, error) {
 // OutsideScope 实现 tools.ScopeChecker。
 func (t *WriteFileTool) OutsideScope(args json.RawMessage) bool { return t.fs.OutsideScopePath(args) }
 
+// OutsideScopeCtx 实现 tools.ScopeCheckerCtx。
+func (t *WriteFileTool) OutsideScopeCtx(ctx context.Context, args json.RawMessage) bool {
+	return t.fs.OutsideScopePathCtx(ctx, args)
+}
+
 // ForgetReads 实现 tools.ReadGate（与 edit_file 共用同一份 FS 登记表）。
 func (t *WriteFileTool) ForgetReads(sessionID string) { t.fs.ForgetReads(sessionID) }
 
 // Execute 实现 tools.Tool。
 func (t *WriteFileTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
-	if r := t.fs.noWorkspace(); r != nil {
+	if r := t.fs.noWorkspaceCtx(ctx); r != nil {
 		return r, nil
 	}
 	var p struct {
@@ -1792,6 +1924,11 @@ func (p editArgs) normalizeEdits() ([]editPair, error) {
 
 // PreviewDiff 返回本次编辑的 Unified Diff。
 func (t *EditFileTool) PreviewDiff(args json.RawMessage) (string, error) {
+	return t.PreviewDiffCtx(context.Background(), args)
+}
+
+// PreviewDiffCtx 按会话工作区返回本次编辑的 Unified Diff。
+func (t *EditFileTool) PreviewDiffCtx(ctx context.Context, args json.RawMessage) (string, error) {
 	var p editArgs
 	if err := json.Unmarshal(args, &p); err != nil {
 		return "", err
@@ -1801,10 +1938,10 @@ func (t *EditFileTool) PreviewDiff(args json.RawMessage) (string, error) {
 		return "", err
 	}
 	// 与 Execute 同一道守门，理由同 WriteFileTool.PreviewDiff。
-	if t.fs.noWorkspace() != nil {
+	if t.fs.noWorkspaceCtx(ctx) != nil {
 		return "", errors.New("未选择工作区，无法预览 diff")
 	}
-	path, err := t.fs.ResolveChecked(p.Path)
+	path, err := t.fs.ResolveCheckedCtx(ctx, p.Path)
 	if err != nil {
 		return "", err
 	}
@@ -1822,12 +1959,17 @@ func (t *EditFileTool) PreviewDiff(args json.RawMessage) (string, error) {
 // OutsideScope 实现 tools.ScopeChecker。
 func (t *EditFileTool) OutsideScope(args json.RawMessage) bool { return t.fs.OutsideScopePath(args) }
 
+// OutsideScopeCtx 实现 tools.ScopeCheckerCtx。
+func (t *EditFileTool) OutsideScopeCtx(ctx context.Context, args json.RawMessage) bool {
+	return t.fs.OutsideScopePathCtx(ctx, args)
+}
+
 // ForgetReads 实现 tools.ReadGate（与 write_file 共用同一份 FS 登记表）。
 func (t *EditFileTool) ForgetReads(sessionID string) { t.fs.ForgetReads(sessionID) }
 
 // Execute 实现 tools.Tool。
 func (t *EditFileTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
-	if r := t.fs.noWorkspace(); r != nil {
+	if r := t.fs.noWorkspaceCtx(ctx); r != nil {
 		return r, nil
 	}
 	var p editArgs
@@ -1990,18 +2132,28 @@ func (t *DeleteFileTool) InputSchema() json.RawMessage {
 // OutsideScope 实现 tools.ScopeChecker。
 func (t *DeleteFileTool) OutsideScope(args json.RawMessage) bool { return t.fs.OutsideScopePath(args) }
 
+// OutsideScopeCtx 实现 tools.ScopeCheckerCtx。
+func (t *DeleteFileTool) OutsideScopeCtx(ctx context.Context, args json.RawMessage) bool {
+	return t.fs.OutsideScopePathCtx(ctx, args)
+}
+
 // PreviewDiff 返回删除前的 Unified Diff（全部原内容标为删除行，避免盲批）。
 func (t *DeleteFileTool) PreviewDiff(args json.RawMessage) (string, error) {
+	return t.PreviewDiffCtx(context.Background(), args)
+}
+
+// PreviewDiffCtx 按会话工作区返回删除前的 Unified Diff。
+func (t *DeleteFileTool) PreviewDiffCtx(ctx context.Context, args json.RawMessage) (string, error) {
 	var p struct {
 		Path string `json:"path"`
 	}
 	if err := json.Unmarshal(args, &p); err != nil {
 		return "", err
 	}
-	if t.fs.noWorkspace() != nil {
+	if t.fs.noWorkspaceCtx(ctx) != nil {
 		return "", errors.New("未选择工作区，无法预览 diff")
 	}
-	path, err := t.fs.ResolveChecked(p.Path)
+	path, err := t.fs.ResolveCheckedCtx(ctx, p.Path)
 	if err != nil {
 		return "", err
 	}
@@ -2014,7 +2166,7 @@ func (t *DeleteFileTool) PreviewDiff(args json.RawMessage) (string, error) {
 
 // Execute 实现 tools.Tool。
 func (t *DeleteFileTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
-	if r := t.fs.noWorkspace(); r != nil {
+	if r := t.fs.noWorkspaceCtx(ctx); r != nil {
 		return r, nil
 	}
 	var p struct {
@@ -2045,9 +2197,17 @@ func RegisterFS(reg *tools.Registry, fs *FS) {
 // 编译期确认两个写工具都带着先读后写闸门：压缩路径按 tools.ReadGate
 // 批量作废登记，漏实现就等于压缩后重新放任凭记忆改写。
 var (
-	_ tools.ReadGate     = (*EditFileTool)(nil)
-	_ tools.ReadGate     = (*WriteFileTool)(nil)
-	_ tools.DiffProvider = (*DeleteFileTool)(nil)
+	_ tools.ReadGate        = (*EditFileTool)(nil)
+	_ tools.ReadGate        = (*WriteFileTool)(nil)
+	_ tools.DiffProvider    = (*DeleteFileTool)(nil)
+	_ tools.DiffProviderCtx = (*WriteFileTool)(nil)
+	_ tools.DiffProviderCtx = (*EditFileTool)(nil)
+	_ tools.DiffProviderCtx = (*DeleteFileTool)(nil)
+	_ tools.ScopeCheckerCtx = (*ReadFileTool)(nil)
+	_ tools.ScopeCheckerCtx = (*ListDirTool)(nil)
+	_ tools.ScopeCheckerCtx = (*WriteFileTool)(nil)
+	_ tools.ScopeCheckerCtx = (*EditFileTool)(nil)
+	_ tools.ScopeCheckerCtx = (*DeleteFileTool)(nil)
 )
 
 // skipDir 判断是否跳过某些目录（供检索与遍历共用）。

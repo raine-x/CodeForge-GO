@@ -52,6 +52,7 @@ func (a *Agent) executeToolBatch(
 			SessionID: sess.ID,
 			Step:      sessStep,
 			ModelID:   modelID,
+			Workspace: a.workDirFor(sess),
 		})
 		if persist {
 			toolCtx = tools.WithCheckpointSink(toolCtx, func(ev tools.CheckpointEvent) {
