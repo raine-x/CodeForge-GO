@@ -578,14 +578,65 @@ body.bg-dark {
   .wb-dialog[open] { animation: none; }
   .wb-inspector, .wb-icon, .wb-new-task, .wb-inspector-tabs button, .wb-inspector-row, .wb-suggestions button, #composer { transition: none; }
 }
-/* ---------- 目标气泡的就地编辑（桌面 / 移动通用） ----------
-.wb-inline-edit { display: flex; align-items: flex-end; gap: 10px; width: 100%; }
-.wb-inline-input { flex: 1 1 auto; min-width: 0; min-height: 64px; resize: vertical; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg); color: var(--text); font: inherit; font-size: 14px; line-height: 1.6; }
-.wb-inline-input:focus { outline: none; border-color: var(--accent); }
-.wb-inline-actions { display: flex; gap: 8px; flex: none; }
-.wb-inline-btn { min-height: 32px; padding: 5px 14px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+/* 历史消息就地编辑，桌面与移动端共用。 */
+#messages .msg-user.wb-editing .edit-btn { display: none; }
+#messages .msg-user.wb-editing .bubble {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  padding: 14px 16px 12px;
+  border: 1px solid var(--wb-line);
+  border-radius: var(--r-lg);
+  background: var(--bg-elev);
+  color: var(--text);
+  white-space: normal;
+}
+#messages .msg-user.wb-editing .bubble:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 7%, transparent);
+}
+.wb-inline-edit { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.wb-inline-input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 3.2em;
+  max-height: min(42vh, 360px);
+  field-sizing: content;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  resize: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  caret-color: var(--accent);
+  font: inherit;
+  line-height: 1.6;
+}
+.wb-inline-input:focus { outline: none; }
+.wb-inline-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.wb-inline-btn {
+  min-height: 34px;
+  padding: 6px 16px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
 .wb-inline-btn:hover { background: var(--bg-elev-2); }
 .wb-inline-btn.primary { border-color: var(--accent-solid); background: var(--accent-solid); color: var(--on-accent); }
-.wb-inline-btn.primary:hover { filter: brightness(1.06); }
-/* 编辑期间收起底部输入区：同一句话不在两个地方同时出现。 */
+.wb-inline-btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
+.wb-inline-btn:disabled { opacity: .45; cursor: default; }
+.wb-inline-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (pointer: coarse) {
+  .wb-inline-input { font-size: 16px; }
+  .wb-inline-btn { min-height: 42px; }
+}
 body.wb-editing-message #composer-wrap { display: none; }

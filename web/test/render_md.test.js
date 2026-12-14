@@ -1873,6 +1873,12 @@ check('服务端 edit 事件只重置流式引用，视图交给随后的 histor
   /agent\.EventEdit[\s\S]{0,220}?c\.srv\.historyEvent/.test(
     fs.readFileSync(path.join(__dirname, '../..', 'pkg/server/ws_handler.go'), 'utf8')));
 
+check('历史消息编辑器规则必须在注释外生效，编辑时隐藏铅笔并右对齐操作', (function () {
+  const active = wbCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  return /\.wb-inline-input\s*\{[^}]*width:\s*100%/.test(active) &&
+    /\.wb-inline-actions\s*\{[^}]*justify-content:\s*flex-end/.test(active) &&
+    /\.msg-user\.wb-editing \.edit-btn\s*\{[^}]*display:\s*none/.test(active);
+})());
 check('就地编辑的样式齐全（输入框 / 取消 / 发送 / 收起底部输入区）',
   /\.wb-inline-edit \{/.test(wbCss) && /\.wb-inline-btn\.primary \{/.test(wbCss) &&
   /body\.wb-editing-message #composer-wrap \{ display: none; \}/.test(wbCss));

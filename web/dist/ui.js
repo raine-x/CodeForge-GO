@@ -4988,7 +4988,7 @@
     editor.className = 'wb-inline-edit';
     const area = document.createElement('textarea');
     area.className = 'wb-inline-input';
-    area.rows = 3;
+    area.rows = 2;
     area.value = text;
     area.setAttribute('aria-label', '编辑任务目标');
     const actions = document.createElement('div');
@@ -5017,13 +5017,25 @@
     // 编辑期间收起底部输入区：同一句话不在两个地方同时出现。
     document.body.classList.add('wb-editing-message');
 
+    const autoHeight = window.CSS && CSS.supports('field-sizing', 'content');
+    function syncEditor() {
+      sendBtn.disabled = !area.value.trim();
+      if (!autoHeight) {
+        area.style.height = 'auto';
+        area.style.height = area.scrollHeight + 'px';
+      }
+    }
+    syncEditor();
+    area.addEventListener('input', syncEditor);
     cancelBtn.addEventListener('click', function () { exitEditMode(true); });
     sendBtn.addEventListener('click', submitEdit);
     area.addEventListener('keydown', function (event) {
-      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submitEdit(); return; }
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); if (!sendBtn.disabled) submitEdit(); return; }
       if (event.key === 'Escape') { event.preventDefault(); exitEditMode(true); }
     });
-    area.focus();
+    area.focus({ preventScroll: true });
+    editor.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     // 光标放到末尾，方便直接在原话上修改
     try { area.setSelectionRange(text.length, text.length); } catch (_) {}
     return true;
@@ -5039,8 +5051,11 @@
     // 而不是把文字塞回底部输入框（那里已经不再承担编辑职责）。
     const fallback = document.createElement('div');
     fallback.className = 'msg-user';
+    const placeholder = document.createElement('div');
+    placeholder.className = 'bubble';
+    fallback.appendChild(placeholder);
     ensureCol().appendChild(fallback);
-    openInlineEditor(fallback, text, back);
+    if (openInlineEditor(fallback, text, back)) editing.temporary = true;
     scrollBottom();
   }
 
@@ -5056,6 +5071,11 @@
     }
     if (state.row) state.row.classList.remove('wb-editing');
     document.body.classList.remove('wb-editing-message');
+    if (state.temporary) state.row.remove();
+    if (restore) {
+      const trigger = state.row.querySelector('.edit-btn');
+      (trigger || input).focus({ preventScroll: true });
+    }
   }
 
   // 编辑态下点「发送」：校验后走 edit_user_message。
