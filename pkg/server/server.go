@@ -614,6 +614,8 @@ func contentType(name string) string {
 		return "text/css; charset=utf-8"
 	case ".js":
 		return "application/javascript; charset=utf-8"
+	case ".wasm":
+		return "application/wasm"
 	case ".json":
 		return "application/json; charset=utf-8"
 	case ".svg":

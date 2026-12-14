@@ -57,6 +57,10 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 
 调用链：`浏览器 ui.js -> pkg/server (HTTP/WS) -> pkg/agent (ReAct) -> pkg/tools Executor -> pkg/security / pkg/tools/builtin -> pkg/backend`，并行连接 `pkg/llm` 与 `pkg/store`。
 
+### OpenRender Web 内核
+
+`web/dist/openrender.wasm` 来自 [OpenRender](https://github.com/raine-x/OpenRender) 的 `af7cff337883b9b26b2e33b36ffb7c198e7f9a84`，使用 IR v1。正常构建 CFG 仅需 Go，更新引擎时在 OpenRender 仓库运行 `cargo build --locked --release --target wasm32-unknown-unknown -p openrender-core`，将 `target/wasm32-unknown-unknown/release/openrender.wasm` 和上游 `LICENSE` 分别复制为 `web/dist/openrender.wasm` 和 `web/dist/openrender-LICENSE.txt`。同步更新上游提交号并运行 `make test-web`。勿用带 RaTeX 字体的演示版替换核心版。
+
 ## Single sources of truth
 
 | Concern | Declared in | Consumed / checked by |
@@ -75,7 +79,7 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 | 环境变量展开 | `config/env_expand.go` (`expandEnvYAML`) | `providers.yaml` / `models.yaml` / `local.yaml` |
 | 权限策略与工具可见面 | `security.Policy` 与 `agent.hidden_tools`（刻意分离） | `Executor`, `Registry.DefinitionsFor` |
 | 子智能体策略上限 | `config/config.go` (`SubagentConcurrencyCap` / `SubagentStepCap`) | `Agent`, `SubagentRunner`, `delegate_subagents` schema |
-| 前端回归测试集合 | `Makefile` (`test-web`) | `render_md.test.js`, `attachments.test.js`, `picker.test.js` |
+| 前端回归测试集合 | `Makefile` (`test-web`) | `openrender.test.js`, `render_md.test.js`, `attachments.test.js`, `picker.test.js` |
 
 ### 现有对外暴露功能概览（完整定义见 `API.md`）
 
@@ -149,7 +153,7 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 
 ## Verification
 
-- 常规提交前必跑：`gofmt -l .`、`go vet ./...`、`go test ./...`、`make test-web`（含 `render_md.test.js`、`attachments.test.js`、`picker.test.js`）。实时 LLM 端到端测试默认跳过，需 `CODEFORGE_E2E=1`。
+- 常规提交前必跑：`gofmt -l .`、`go vet ./...`、`go test ./...`、`make test-web`（含 `openrender.test.js`、`render_md.test.js`、`attachments.test.js`、`picker.test.js`）。实时 LLM 端到端测试默认跳过，需 `CODEFORGE_E2E=1`。
 - 本机无 gcc 时 `go test -race` 不可用，并发不变式通过确定性并发压力用例与结构性断言保障。
 - 全平台静态编译：`CGO_ENABLED=0 go build -trimpath -ldflags "-s -w"`（目标 Windows amd64 / Linux amd64 / Android arm64；若构建 Windows MSI 须具备对应安装包定义）。
 - 流程纪律：每次改动独立 commit、范围仅限任务本身；修 bug 先补失败测试；纯重构测红即回滚；安全相关改动未全绿不得合入；汇报时如实说明已运行的检查及未验证边界。

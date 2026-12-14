@@ -78,6 +78,7 @@ test-go:
 ## 这一整类缺陷在 CI 上全程绿灯 —— 绿灯并不代表前端全绿。
 ## 新增前端测试时请同步加到这一行。
 test-web:
+	$(NODE) web/test/openrender.test.js
 	$(NODE) web/test/render_md.test.js
 	$(NODE) web/test/attachments.test.js
 	$(NODE) web/test/picker.test.js

@@ -1508,7 +1508,7 @@ check('后台事件不画进当前视图（按帧的 session_id 判定）',
 check('切回运行中会话补渲染未落盘片段（读该会话自己的桶）',
   extractFunction(uiSrc, 'replayHistory').includes('streams.get(ev.session_id)') &&
   extractFunction(uiSrc, 'replayHistory').includes('if (st.reason) appendReason(st.reason);') &&
-  extractFunction(uiSrc, 'replayHistory').includes('if (st.text) appendText(st.text);'));
+  extractFunction(uiSrc, 'replayHistory').includes('if (st.text) appendText(st.text, true);'));
 // 运行态必须**无条件**摘除。原实现用一句 `if (session_id !== sessionID) break;`
   // 把「摘运行态」和「DOM 收尾」一起挡掉，别的会话跑完后运行态永远清不掉。
 check('idle 复位运行态并撤销转圈（运行态无条件摘除）',
@@ -3150,6 +3150,36 @@ check('历史布局偏好不会影响模型页，备选布局的渲染和样式�
 check('供应商栏提供可独立聚焦的新建与编辑入口',
   /供应商管理<\/h2><button[^>]*id="m-prov-new"/.test(htmlSrc) &&
   extractFunction(uiSrc, 'renderProvSide').includes("row.appendChild(g)"));
+check('新建供应商提供六个预设，切换清空密钥并恢复自定义草稿', (function () {
+  function element(tag, cls, text) {
+    return { tag, text, value: '', children: [], classList: { toggle() {} },
+      appendChild(child) { this.children.push(child); },
+      setAttribute() {}, addEventListener(event, fn) { this[event] = fn; } };
+  }
+  const factory = new Function('el', ['mkInput', 'buildKeyControl', 'providerPresetSelect']
+    .map(name => extractFunction(uiSrc, name)).join('\n') +
+    '\nreturn {buildKeyControl, providerPresetSelect};')(element);
+  const key = factory.buildKeyControl(null);
+  const name = {value: '我的供应商'}, url = {value: 'https://example.org'}, proto = {value: 'anthropic'};
+  key.node.children[1].value = 'MY_API_KEY';
+  const select = factory.providerPresetSelect(name, url, proto, key);
+  if (select.children.map(o => o.text).join(',') !== '自定义,DeepSeek,OpenAI,Google,Kimi,GLM,MiniMax') return false;
+  const hosts = ['api.deepseek.com', 'api.openai.com/v1', 'generativelanguage.googleapis.com/v1beta/openai',
+    'api.moonshot.cn/v1', 'open.bigmodel.cn/api/paas/v4', 'api.minimax.cn/v1'];
+  const keys = ['DEEPSEEK', 'OPENAI', 'GEMINI', 'MOONSHOT', 'ZHIPUAI', 'MINIMAX'];
+  for (const [i, option] of select.children.slice(1).entries()) {
+    key.node.children[2].children[0].value = 'test-only';
+    select.value = option.value;
+    select.change();
+    if (name.value !== option.text || url.value !== 'https://' + hosts[i] || proto.value !== 'openai' ||
+        key.name() !== keys[i] + '_API_KEY' || key.value() || !key.touched()) return false;
+  }
+  select.value = '';
+  select.change();
+  return name.value === '我的供应商' && url.value === 'https://example.org' &&
+    key.name() === 'MY_API_KEY' && proto.value === 'anthropic' &&
+    /if \(isNew\) \{\s*form.appendChild\(field\('供应商预设'/.test(extractFunction(uiSrc, 'openProviderDetail'));
+})());
 check('供应商编辑移除停用复选框，保存沿用已有状态', (function () {
   const detail = extractFunction(uiSrc, 'openProviderDetail');
   return !detail.includes('停用该供应商') && detail.includes('disabled: !!(p && p.disabled)');

@@ -2381,7 +2381,7 @@
         }
       }
       // 重置流式状态：新一轮内容继续写入这一列
-      currentTextEl = null; textBuffer = '';
+      resetText();
       reasonEl = null; reasonBuffer = '';
       lastReply = '';
       msgCol = col || null;
@@ -2520,6 +2520,7 @@
   let sending = false;
   const uploadAliasWorkspace = new Map();
   let currentTextEl = null;   // 当前流式输出的助手段落
+  let liveMarkdown = null;
   let textBuffer = '';        // 当前段落的原始 markdown
   let thinkingEl = null;      // 「等待模型响应」提示
   let reasonEl = null;        // 当前思考过程折叠块
@@ -2908,22 +2909,50 @@
     pre.appendChild(code);
     image.closest('.md-figure')?.replaceWith(pre);
   }, true);
-  function closeText() {
-    if (currentTextEl && currentTextEl.querySelector('.md-drawing')) {
-      currentTextEl.innerHTML = renderMD(textBuffer);
-    }
-    currentTextEl = null;
-    textBuffer = '';
+  function releaseMarkdown() {
+    const active = liveMarkdown;
+    liveMarkdown = null;
+    try { active?.dispose(); } catch (_) { /* WASM trap: keep the JS fallback usable. */ }
   }
-  function appendText(delta) {
+  function resetText() {
+    releaseMarkdown();
+    currentTextEl = null; textBuffer = '';
+  }
+  function closeText() {
+    // 结束时按回放规则定稿一次，确保重新打开会话后格式一致。
+    try {
+      if (currentTextEl && (liveMarkdown || currentTextEl.querySelector('.md-drawing'))) {
+        paintMarkdown(renderMD(textBuffer));
+      }
+    } finally {
+      resetText();
+    }
+  }
+  function appendText(delta, live = false) {
+    if (!delta) return;
     textBuffer += delta;
     lastReply += delta;
     if (!currentTextEl) {
       currentTextEl = document.createElement('div');
       currentTextEl.className = 'msg-assistant md';
       ensureCol().appendChild(currentTextEl);
+      if (live && window.CFGOpenRender) {
+        try { liveMarkdown = window.CFGOpenRender(currentTextEl); } catch (_) { releaseMarkdown(); }
+      }
     }
-    const html = renderMD(textBuffer, true);
+    if (liveMarkdown) {
+      let applied = false;
+      try { applied = liveMarkdown.append(delta); } catch (_) { /* fall through */ }
+      if (applied) {
+        scrollBottom();
+        return;
+      }
+      releaseMarkdown();
+    }
+    paintMarkdown(renderMD(textBuffer, true));
+    scrollBottom();
+  }
+  function paintMarkdown(html) {
     // 保留已经完成的图片节点和宽表滚动位置，仅替换发生变化的尾部。
     if (currentTextEl.querySelector('.md-figure, .md-table, .md-drawing')) {
       const next = document.createElement('template');
@@ -2942,7 +2971,6 @@
     } else {
       currentTextEl.innerHTML = html;
     }
-    scrollBottom();
   }
 
   // ---------- 项目 / 会话侧栏（SQLite 持久化）----------
@@ -3798,7 +3826,7 @@
     if (runningHere) {
       const st = streams.get(ev.session_id) || { reason: '', text: '' };
       if (st.reason) appendReason(st.reason);
-      if (st.text) appendText(st.text);
+      if (st.text) appendText(st.text, true);
     }
     if (lastReply && !runningHere) addActions(lastReply);
     // 切会话/回放历史后一律回到「跟随最新」状态：用户对新会话的默认预期是看最新内容，
@@ -4464,7 +4492,7 @@
           removeThinking();
           removeRetry();
           foldReason();
-          appendText(ev.text || '');
+          appendText(ev.text || '', true);
           break;
         case 'tool_pending': {
           // 工具调用参数正在流式生成（大参数要生成几十 KB）：立即给出反馈，
@@ -5127,7 +5155,7 @@
     const btn = row.querySelector('.edit-btn');
     if (btn) btn.remove();
     // 清掉流式状态引用（它们指向已被删除的节点）
-    currentTextEl = null; textBuffer = '';
+    resetText();
     reasonEl = null; reasonBuffer = '';
     lastReply = '';
     scrollBottom();
@@ -5157,7 +5185,7 @@
       node = prev;
     }
     // 这些节点已被移除，指向它们的引用必须作废（与 clearViewState 同理）
-    currentTextEl = null; textBuffer = '';
+    resetText();
     reasonEl = null; reasonBuffer = ''; reasonPinned = false;
     resumeRingEl = null;
     lastReply = '';
@@ -5178,7 +5206,7 @@
   // 旧实现（beginEditedView）在这里 messagesEl.innerHTML = ''，会把编辑点**之前**
   // 的历史一并抹掉 —— 那正是「操作记录全没了」的来源（2026-09-22 反馈）。
   function resetStreamRefs() {
-    currentTextEl = null; textBuffer = '';
+    resetText();
     reasonEl = null; reasonBuffer = ''; reasonPinned = false;
     thinkingEl = null; retryEl = null; pendingToolEl = null;
     activeTools.clear();
@@ -5221,7 +5249,7 @@
     msgCol = null;
     execFold = null;   // 视图重建：旧的折叠块已随 innerHTML 销毁
     // 所有指向「已被 innerHTML='' 销毁的节点」的引用必须一起作废
-    currentTextEl = null; textBuffer = '';
+    resetText();
     reasonEl = null; reasonBuffer = ''; reasonPinned = false;
     thinkingEl = null; retryEl = null; pendingToolEl = null;
     activeTools.clear();
@@ -7780,6 +7808,12 @@
     apply();
     return {
       node: wrap,
+      resetForProvider: function (variable) {
+        plainIn.value = '';
+        envIn.value = variable;
+        touched = true;
+        apply();
+      },
       source: function () { return src; },
       name: function () { return envIn.value.trim(); },
       value: function () { return plainIn.value; },
@@ -8744,6 +8778,39 @@
   }
 
   /* ---------- 供应商详情 / 编辑器 ---------- */
+  function providerPresetSelect(nameIn, urlIn, protoSel, keyCtl) {
+    var presets = [
+      ['DeepSeek', 'https://api.deepseek.com', 'DEEPSEEK_API_KEY'],
+      ['OpenAI', 'https://api.openai.com/v1', 'OPENAI_API_KEY'],
+      ['Google', 'https://generativelanguage.googleapis.com/v1beta/openai', 'GEMINI_API_KEY'],
+      ['Kimi', 'https://api.moonshot.cn/v1', 'MOONSHOT_API_KEY'],
+      ['GLM', 'https://open.bigmodel.cn/api/paas/v4', 'ZHIPUAI_API_KEY'],
+      ['MiniMax', 'https://api.minimax.cn/v1', 'MINIMAX_API_KEY']
+    ];
+    var select = el('select');
+    select.id = 'm-prov-preset';
+    var custom = el('option', null, '自定义');
+    custom.value = '';
+    select.appendChild(custom);
+    presets.forEach(function (item) {
+      var option = el('option', null, item[0]);
+      option.value = item[0];
+      select.appendChild(option);
+    });
+    var draft = null;
+    select.addEventListener('change', function () {
+      if (!draft) draft = [nameIn.value, urlIn.value, keyCtl.name(), protoSel.value];
+      var item = presets.find(function (entry) { return entry[0] === select.value; });
+      var values = item || draft;
+      nameIn.value = values[0];
+      urlIn.value = values[1];
+      protoSel.value = values[3] || 'openai';
+      keyCtl.resetForProvider(values[2]);
+      if (!item) draft = null;
+    });
+    return select;
+  }
+
   function openProviderDetail(id) {
     var isNew = !id;
     var p = isNew ? null : findProvider(id);
@@ -8756,7 +8823,7 @@
     var box = $('#m-detail');
     box.innerHTML = '';
     detailHead(box, isNew ? '新建供应商' : (p.name || p.id),
-      isNew ? '连接信息只维护这一份，其下模型只填 id' : (p.base_url + (p.disabled ? ' · 已停用' : '')));
+      isNew ? '选择预设可自动填写连接信息，也可自定义。切换预设会清空明文密钥。' : (p.base_url + (p.disabled ? ' · 已停用' : '')));
 
     var form = el('div', 'd-form');
     var nameIn = mkInput('text', p ? p.name : '', '如 上海模型实验室 / SiliconFlow');
@@ -8770,6 +8837,9 @@
     protoSel.value = (p && p.protocol === 'anthropic') ? 'anthropic' : 'openai';
     var keyCtl = buildKeyControl(p);
 
+    if (isNew) {
+      form.appendChild(field('供应商预设', providerPresetSelect(nameIn, urlIn, protoSel, keyCtl), true));
+    }
     form.appendChild(field('名称', nameIn));
     form.appendChild(field('兼容协议', protoSel));
     form.appendChild(field('Base URL', urlIn, true));
