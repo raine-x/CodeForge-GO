@@ -3066,191 +3066,126 @@
 
   // 渲染侧栏：项目 = 按工作区分组；项目行 = 折叠箭头 + 项目名 + ＋（新建会话）+ ⋯（项目操作）
   const wsFolded = {}; // workspace → 是否折叠（内存态，刷新重置）
+  const { h, render, Component } = window.preact;
+
+  function SidebarIcon({ path, size, dots }) {
+    return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
+      stroke: 'currentColor', 'stroke-width': dots ? 2.4 : 2, 'stroke-linejoin': 'round',
+      'stroke-linecap': 'round', 'aria-hidden': 'true' }, h('path', { d: path }));
+  }
+
+  class RenameField extends Component {
+    componentDidMount() {
+      this.base.focus();
+      this.base.select();
+    }
+    finish(cancel) {
+      if (this.done) return;
+      this.done = true;
+      const value = this.base.value.trim();
+      this.props.onClose();
+      if (!cancel && value && value !== this.props.value) this.props.save(value);
+    }
+    render({ value }) {
+      return h('input', { type: 'text', class: 'wb-rename', defaultValue: value, 'aria-label': '重命名',
+        onClick: e => e.stopPropagation(), onBlur: () => this.finish(false),
+        onKeyDown: e => {
+          e.stopPropagation();
+          if (e.isComposing) return;
+          if (e.key === 'Enter' || e.key === 'Escape') {
+            e.preventDefault();
+            this.finish(e.key === 'Escape');
+          }
+        } });
+    }
+  }
+
+  function SidebarButton({ title, onClick, children, dots, folded }) {
+    return h('button', { type: 'button', title, 'aria-label': title,
+      class: dots ? 'dots-btn' : 'label-btn' + (folded == null ? '' : ' fold-btn' + (folded ? ' folded' : '')),
+      'aria-expanded': folded == null ? null : String(!folded),
+      onClick: e => { e.stopPropagation(); onClick(e.currentTarget); } },
+      dots ? h(SidebarIcon, { path: ICON_DOTS, size: 14, dots: true }) : children);
+  }
+
+  class SessionRow extends Component {
+    render({ session: s }, { editing }) {
+      const active = s.id === sessionID;
+      const running = runningSessions.has(s.id);
+      const title = s.title || '未命名会话';
+      const open = () => {
+        if (s.id === sessionID) return;
+        loadSession(s.id); // 运行中也允许切换
+      };
+      const menu = anchor => showInlineMenu(anchor, [
+        { label: '重命名', fn: () => this.setState({ editing: true }) },
+        { label: '归档', fn: () => archiveSession(s) },
+        { label: '永久删除', danger: true, confirmDelete: true, fn: () => deleteSession(s) }
+      ]);
+      return h('li', { class: 'session-item' + (active ? ' active' : '') + (running ? ' running' : ''),
+        'data-id': s.id, tabIndex: 0, title: title + '（' + (s.message_count || 0) + ' 条消息）',
+        'aria-current': active ? 'true' : null, onClick: open,
+        onKeyDown: e => {
+          if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+          e.preventDefault();
+          open();
+        } },
+        running && h('span', { class: 'session-spin', title: '正在运行' }),
+        editing ? h(RenameField, { value: s.title || '', onClose: () => this.setState({ editing: false }),
+          save: title => renameEntry('/api/sessions', { id: s.id, title }) }) : title,
+        !editing && h(SidebarButton, { dots: true, title: '会话操作', onClick: menu }));
+    }
+  }
+
+  class ProjectGroup extends Component {
+    render({ ws, list }, { editing }) {
+      const groupName = wsDisplayName(ws, list[0].workspace_name);
+      const folded = !!wsFolded[ws];
+      const toggle = () => {
+        wsFolded[ws] = !folded;
+        renderSessions(sessionsCache);
+      };
+      const menu = anchor => {
+        const items = [{ label: '重命名', fn: () => this.setState({ editing: true }) }];
+        if (list[0].workspace_name) items.push({ label: '恢复默认名', fn: () => clearWorkspaceName(ws) });
+        items.push({ label: '归档', fn: () => archiveWorkspace(ws) });
+        items.push({ label: '删除项目', danger: true, confirmDelete: true, fn: () => deleteWorkspace(ws) });
+        showInlineMenu(anchor, items);
+      };
+      return h('li', { class: 'ws-group' },
+        h('div', { class: 'ws-group-head' },
+          h(SidebarButton, { title: '折叠/展开', folded, onClick: toggle },
+            h(SidebarIcon, { size: 12, path: 'M6 9l6 6 6-6' })),
+          h('span', { class: 'ws-folder' }, h(SidebarIcon, { size: 14,
+            path: 'M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z' })),
+          editing ? h(RenameField, { value: groupName, onClose: () => this.setState({ editing: false }),
+            save: new_name => renameEntry('/api/workspaces', { workspace: ws, new_name }) }) :
+            h('span', { class: 'ws-name', onClick: toggle, onPointerLeave: hideProjectPath,
+              onPointerEnter: event => {
+                if (event.pointerType !== 'touch') showProjectPath(event.currentTarget, ws);
+              } }, groupName),
+          h(SidebarButton, { title: '在此项目新建会话', onClick: () => newSessionInWorkspace(ws) }, '＋'),
+          h(SidebarButton, { title: '项目操作', dots: true, onClick: menu })),
+        !folded && h('ul', { class: 'session-list' }, list.map(s => h(SessionRow, { key: s.id, session: s }))));
+    }
+  }
+
   function renderSessions(items) {
     hideProjectPath();
     sessionsCache = items || [];
-    sessionListEl.innerHTML = '';
-    if (!sessionsCache.length) {
-      sessionListEl.innerHTML = '<li class="session-empty" style="cursor:default">暂无项目</li>';
-      queueWorkbenchView();
-      return;
-    }
-    // 分组（保持列表本身的更新时间倒序 → 组间按组内最新排序）
     const groups = new Map();
-    sessionsCache.forEach(function (s) {
-      const k = s.workspace || '';
-      if (!groups.has(k)) groups.set(k, []);
-      groups.get(k).push(s);
-    });
-    groups.forEach(function (list, ws) {
-      const group = document.createElement('li');
-      group.className = 'ws-group';
-      const head = document.createElement('div');
-      head.className = 'ws-group-head';
-      // 显示名取组内任一条会话带下来的 workspace_name（同组必然一致）
-      const groupName = wsDisplayName(ws, list[0] && list[0].workspace_name);
-
-      // 折叠箭头（点击整行名称也可折叠）
-      const fold = document.createElement('button');
-      fold.type = 'button';
-      fold.className = 'label-btn fold-btn';
-      fold.title = '折叠/展开';
-      const arrow = svgIcon('M6 9l6 6 6-6', 12);
-      arrow.setAttribute('stroke', 'currentColor');
-      arrow.setAttribute('fill', 'none');
-      arrow.setAttribute('stroke-width', '2');
-      arrow.setAttribute('stroke-linecap', 'round');
-      arrow.setAttribute('stroke-linejoin', 'round');
-      fold.appendChild(arrow);
-      const folded = !!wsFolded[ws];
-      if (folded) fold.classList.add('folded');
-
-      // 📂 文件夹图标（SVG 描边式，颜色随文字，黑白灰不抢眼）
-      const folder = document.createElement('span');
-      folder.className = 'ws-folder';
-      const fsvg = svgIcon('M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z', 14);
-      fsvg.setAttribute('stroke', 'currentColor');
-      fsvg.setAttribute('fill', 'none');
-      fsvg.setAttribute('stroke-width', '2');
-      fsvg.setAttribute('stroke-linecap', 'round');
-      fsvg.setAttribute('stroke-linejoin', 'round');
-      folder.appendChild(fsvg);
-
-      const name = document.createElement('span');
-      name.className = 'ws-name';
-      name.textContent = groupName;
-      name.addEventListener('pointerenter', function (event) {
-        if (event.pointerType !== 'touch') showProjectPath(name, ws);
-      });
-      name.addEventListener('pointerleave', hideProjectPath);
-
-      function toggleFold() {
-        wsFolded[ws] = !wsFolded[ws];
-        renderSessions(sessionsCache); // 重渲染保持状态
-      }
-      fold.addEventListener('click', function (e) { e.stopPropagation(); toggleFold(); });
-      name.addEventListener('click', toggleFold);
-
-      // ＋：给该项目新建会话（切换项目上下文后开新会话）
-      const add = document.createElement('button');
-      add.type = 'button';
-      add.className = 'label-btn';
-      add.title = '在此项目新建会话';
-      add.textContent = '＋';
-      add.addEventListener('click', function (e) {
-        e.stopPropagation();
-        newSessionInWorkspace(ws);
-      });
-
-      // 三点：重命名 / 归档 / 删除整个项目
-      const dots = document.createElement('button');
-      dots.type = 'button';
-      dots.className = 'dots-btn';
-      dots.title = '项目操作';
-      const dotsvg = svgIcon(ICON_DOTS, 14);
-      dotsvg.setAttribute('stroke', 'currentColor');
-      dotsvg.setAttribute('fill', 'none');
-      dotsvg.setAttribute('stroke-width', '2.4');
-      dotsvg.setAttribute('stroke-linecap', 'round');
-      dots.appendChild(dotsvg);
-      dots.addEventListener('click', function (e) {
-        e.stopPropagation();
-        const items = [
-          { label: '重命名', fn: function () { renameWorkspaceInline(dots, ws, name, groupName); } },
-        ];
-        // 只有设过自定义显示名才给「恢复默认名」：清掉 workspace_names 里的记录，
-        // 回落按工作区路径末段显示（后端 new_name 传空串即清除）。
-        if (list[0] && list[0].workspace_name) {
-          items.push({ label: '恢复默认名', fn: function () { clearWorkspaceName(ws); } });
-        }
-        items.push({ label: '归档', fn: function () { archiveWorkspace(ws); } });
-        items.push({ label: '删除项目', danger: true, confirmDelete: true, fn: function () {
-          deleteWorkspace(ws);
-        } });
-        showInlineMenu(dots, items);
-      });
-
-      head.appendChild(fold);
-      head.appendChild(folder); // 📂 项目文件夹图标
-      head.appendChild(name);
-      head.appendChild(add);    // ＋：在此项目新建会话
-      head.appendChild(dots);   // ⋯：项目操作（重命名 / 归档 / 删除），收在最右
-      group.appendChild(head);
-
-      // 会话条目（组折叠时整组隐藏）
-      if (!folded) {
-        const ul = document.createElement('ul');
-        ul.className = 'session-list';
-        list.forEach(function (s) {
-          const li = document.createElement('li');
-          li.className = 'session-item'; // 三点定位/悬停规则只认这个类，别用 #session-list li
-          li.dataset.id = s.id;
-          li.tabIndex = 0;
-          if (s.id === sessionID) {
-            li.classList.add('active');
-            li.setAttribute('aria-current', 'true');
-          }
-          li.textContent = s.title || '未命名会话';
-          li.title = (s.title || '未命名会话') + '（' + (s.message_count || 0) + ' 条消息）';
-          // 三点菜单（悬停浮现）：重命名 / 归档 / 删除
-          const sdots = document.createElement('button');
-          sdots.type = 'button';
-          sdots.className = 'dots-btn';
-          sdots.title = '会话操作';
-          const sdsvg = svgIcon(ICON_DOTS, 13);
-          sdsvg.setAttribute('stroke', 'currentColor');
-          sdsvg.setAttribute('fill', 'none');
-          sdsvg.setAttribute('stroke-width', '2.4');
-          sdsvg.setAttribute('stroke-linecap', 'round');
-          sdots.appendChild(sdsvg);
-          sdots.addEventListener('click', function (e) {
-            e.stopPropagation();
-            showInlineMenu(sdots, [
-              { label: '重命名', fn: function () { renameSessionInline(sdots, s); } },
-              { label: '归档', fn: function () { archiveSession(s); } },
-              { label: '永久删除', danger: true, confirmDelete: true, fn: function () { deleteSession(s); } },
-            ]);
-          });
-          li.appendChild(sdots);
-          if (runningSessions.has(s.id)) addRunBadge(li); // 正在运行的会话：转圈提示
-          li.addEventListener('click', function () {
-            if (s.id === sessionID) return;
-            loadSession(s.id); // 运行中也允许切换：后台继续跑，只切视图
-          });
-          li.addEventListener('keydown', function (event) {
-            if (event.target !== li || (event.key !== 'Enter' && event.key !== ' ')) return;
-            event.preventDefault();
-            li.click();
-          });
-          ul.appendChild(li);
-        });
-        group.appendChild(ul);
-      }
-      sessionListEl.appendChild(group);
-    });
+    for (const session of sessionsCache) {
+      const ws = session.workspace || '';
+      if (!groups.has(ws)) groups.set(ws, []);
+      groups.get(ws).push(session);
+    }
+    render(groups.size ? Array.from(groups, ([ws, list]) => h(ProjectGroup, { key: ws, ws, list })) :
+      h('li', { class: 'session-empty', style: { cursor: 'default' } }, '暂无项目'), sessionListEl);
     queueWorkbenchView();
   }
 
-  // 会话列表运行标记：正在运行的会话左侧加转圈；随 busy/idle 与列表重绘同步。
-  function addRunBadge(li) {
-    if (!li || li.querySelector('.session-spin')) return;
-    const sp = document.createElement('span');
-    sp.className = 'session-spin';
-    sp.title = '正在运行';
-    li.insertBefore(sp, li.firstChild);
-    li.classList.add('running');
-  }
   function syncRunBadges() {
-    sessionListEl.querySelectorAll('.session-item').forEach(function (li) {
-      const on = runningSessions.has(li.dataset.id);
-      if (on) {
-        addRunBadge(li);
-      } else {
-        li.classList.remove('running');
-        const sp = li.querySelector('.session-spin');
-        if (sp) sp.remove();
-      }
-    });
+    renderSessions(sessionsCache);
   }
 
   // 在指定工作区新建会话：该工作区成为当前工作区（发消息时挂在它下面）
@@ -3582,72 +3517,11 @@
   // 页面就绪后稍作延迟再探测：避免与首屏渲染 / 会话回放抢资源
   setTimeout(maybeShowTermuxHint, 1200);
 
-  // 内联重命名输入（无浏览器 prompt）：原位替换为输入框 + ✓
-  function attachInlineRename(anchor, current, apply) {
-    closeInlineMenu();
-    const parent = anchor.parentElement;
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.value = current;
-    input.style.cssText = 'flex:1;min-width:0;font-size:12.5px;font-family:inherit;' +
-      'border:1px solid var(--accent);border-radius:6px;padding:3px 6px;background:var(--bg);color:var(--text)';
-    const ok = document.createElement('button');
-    ok.type = 'button';
-    ok.className = 'label-btn';
-    ok.textContent = '✓';
-    ok.title = '确认';
-    parent.textContent = '';
-    parent.appendChild(input);
-    parent.appendChild(ok);
-    input.focus();
-    input.select();
-    function done() {
-      const v = input.value.trim();
-      apply(v || current);
-    }
-    ok.addEventListener('click', done);
-    input.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') done();
-      if (e.key === 'Escape') renderSessions(sessionsCache);
-    });
-  }
-  function renameSessionInline(anchor, s) {
-    attachInlineRename(anchor, s.title || '', function (v) {
-      // 失败必须**说出来**：原来这里不看响应体，PATCH 401/500 时界面悄悄回到
-      // 旧名字，用户只看到「改了没反应」（重命名失效的观感）。
-      api('/api/sessions', { method: 'PATCH', body: { id: s.id, title: v } }).then(function (res) {
-        if (!res.ok) addError('重命名失败：' + (res.data && res.data.error ? res.data.error : '服务未响应'));
-        loadSessionList();
-      });
-    });
-  }
-  function renameWorkspaceInline(anchor, ws, nameEl, currentName) {
-    closeInlineMenu();
-    // 只把项目名替换为输入框，不清空组头（保留箭头/三点/加号）。
-    // 预填当前**显示名**：重命名只改显示名，改回原样也不会有副作用。
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.value = currentName || wsDisplayName(ws);
-    input.style.cssText = 'flex:1;min-width:0;font-size:12px;font-family:inherit;' +
-      'border:1px solid var(--accent);border-radius:6px;padding:2px 5px;background:var(--bg);color:var(--text)';
-    const done = function () {
-      const v = input.value.trim();
-      if (!v) { renderSessions(sessionsCache); return; }
-      api('/api/workspaces', { method: 'PATCH', body: { workspace: ws, new_name: v } }).then(function (res) {
-        if (!res.ok) addError('重命名项目失败：' + (res.data && res.data.error ? res.data.error : '服务未响应'));
-        loadSessionList();
-        loadSessionList2(); // 刷新工作区标签（若当前工作区被改）
-      });
-    };
-    nameEl.textContent = '';
-    nameEl.appendChild(input);
-    input.focus();
-    input.select();
-    input.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') done();
-      if (e.key === 'Escape') renderSessions(sessionsCache);
-    });
-    input.addEventListener('blur', done);
+  async function renameEntry(url, body) {
+    const res = await api(url, { method: 'PATCH', body });
+    if (!res.ok) addError('重命名失败：' + (res.data && res.data.error || '服务未响应'));
+    loadSessionList();
+    if (url === '/api/workspaces') loadSessionList2();
   }
   // 清除项目自定义显示名 → 回落按工作区路径末段显示（new_name 传空串 = 清除）
   function clearWorkspaceName(ws) {
@@ -7842,61 +7716,42 @@
   }
 
   /* ---------- 栏 1：供应商列表 ---------- */
+  function ProviderRow({ id, label, count, sub, disabled, manageable }) {
+    const active = provSel === id;
+    function choose() {
+      provSel = id;
+      modelSel = '';
+      renderProvSide();
+      renderModelList();
+      renderDetailEmpty();
+      m3Show('models');
+    }
+    return h('div', { class: 'prov-item' + (active ? ' active' : '') },
+      h('button', { type: 'button', class: 'prov-select', 'aria-current': active ? 'true' : null, onClick: choose },
+        h('span', { class: 'pv-dot' + (disabled ? ' off' : '') }),
+        h('span', { class: 'pv-name', title: sub }, label), h('span', { class: 'pv-cnt' }, count)),
+      manageable && h('button', { type: 'button', class: 'pv-gear', title: '编辑供应商连接信息',
+        'aria-label': '编辑供应商 ' + label, onClick: () => openProviderDetail(id) }, '编辑'));
+  }
+
   function renderProvSide() {
-    var box = $('#m-prov-list');
+    const box = $('#m-prov-list');
     if (!box) return;
-    box.innerHTML = '';
-    var q = provNameFilter.trim().toLowerCase();
-
-    function provItem(id, label, count, opts) {
-      opts = opts || {};
-      if (q && label.toLowerCase().indexOf(q) < 0 && (opts.sub || '').toLowerCase().indexOf(q) < 0) return;
-      var row = el('div', 'prov-item' + (provSel === id ? ' active' : ''));
-      var b = el('button', 'prov-select');
-      b.type = 'button';
-      if (provSel === id) b.setAttribute('aria-current', 'true');
-      b.appendChild(el('span', 'pv-dot' + (opts.disabled ? ' off' : '')));
-      var nm = el('span', 'pv-name', label);
-      if (opts.sub) nm.title = opts.sub;
-      b.appendChild(nm);
-      b.appendChild(el('span', 'pv-cnt', String(count)));
-      row.appendChild(b);
-      if (opts.manageable) {
-        var g = el('button', 'pv-gear', '编辑');
-        g.type = 'button';
-        g.title = '编辑供应商连接信息';
-        g.setAttribute('aria-label', '编辑供应商 ' + label);
-        g.addEventListener('click', function (e) {
-          e.stopPropagation();
-          openProviderDetail(id);
-        });
-        row.appendChild(g);
-      }
-      b.addEventListener('click', function () {
-        provSel = id;
-        modelSel = '';
-        renderProvSide();
-        renderModelList();
-        renderDetailEmpty();
-        m3Show('models');
-      });
-      box.appendChild(row);
+    const q = provNameFilter.trim().toLowerCase();
+    const rows = [];
+    function provItem(id, label, count, opts = {}) {
+      if (q && !label.toLowerCase().includes(q) && !(opts.sub || '').toLowerCase().includes(q)) return;
+      rows.push(h(ProviderRow, { key: id, id, label, count, ...opts }));
     }
-
     provItem(ALL, '全部模型', modelsCache.length);
-    var unattached = modelsOfProvider('');
+    const unattached = modelsOfProvider('');
     if (unattached.length) provItem('', '未归属供应商', unattached.length, { sub: '各条目自带连接信息', disabled: true });
-    providersCache.forEach(function (p) {
+    for (const p of providersCache) {
       provItem(p.id, p.name || p.id, modelsOfProvider(p.id).length, {
-        disabled: p.disabled,
-        sub: p.base_url,
-        manageable: true
+        disabled: p.disabled, sub: p.base_url, manageable: true
       });
-    });
-
-    if (!box.children.length) {
-      box.appendChild(el('div', 'list-empty', q ? '没有匹配的供应商' : '还没有供应商'));
     }
+    render(rows.length ? rows : h('div', { class: 'list-empty' }, q ? '没有匹配的供应商' : '还没有供应商'), box);
   }
 
   /* ---------- 栏 2：模型列表 ---------- */
@@ -7908,7 +7763,7 @@
   function renderModelList() {
     var box = $('#m-model-list');
     if (!box) return;
-    box.innerHTML = '';
+
 
     // 头部：当前分组标题 + 计数
     var title = '全部模型', sub = '';
@@ -7947,67 +7802,37 @@
 
     lastListIds = list.map(function (m) { return m.id; });
 
-    if (!list.length) {
-      box.appendChild(el('div', 'list-empty', q ? '没有匹配的模型' :
-        (modelsCache.length ? '该分组下没有模型' : '还没有模型：点右上角「＋ 添加模型」新建')));
-      batchSyncBar();
-      return;
-    }
-
-    list.forEach(function (m) {
-      var row = el('div', 'mrow' +
-        (batchMode ? ' batch' : (m.id === modelSel ? ' active' : '')) +
-        (batchMode && batchSel[m.id] ? ' sel' : ''));
-      if (batchMode) {
-        var cb = mkInput('checkbox');
-        cb.className = 'row-check';
-        cb.checked = !!batchSel[m.id];
-        cb.addEventListener('click', function (e) { e.stopPropagation(); });
-        cb.addEventListener('change', function () {
-          if (cb.checked) batchSel[m.id] = true; else delete batchSel[m.id];
-          row.classList.toggle('sel', cb.checked);
-          batchSyncBar();
-        });
-        row.appendChild(cb);
-      }
-      var main = el('div', 'mrow-main');
-      var name = el('div', 'mrow-name', m.name || m.id);
-      if (m.id === activeModelId) name.appendChild(el('span', 'badge accent', '当前'));
-      if (m.vision === true) name.appendChild(el('span', 'badge ok', '图'));
-      if (m.video === true) name.appendChild(el('span', 'badge ok', '视频'));
-      main.appendChild(name);
-
-      var meta = m.id + ' · 上下文 ' + fmtCtx(m.ctx_in) + ' / ' + fmtCtx(m.ctx_out);
-      if (m.rpm > 0) meta += ' · 限 ' + m.rpm + ' RPM';
-      if (provSel === ALL) meta += ' · ' + ((m.provider_id && findProvider(m.provider_id))
-        ? (findProvider(m.provider_id).name || m.provider_id) : '未归属');
-      main.appendChild(el('div', 'mrow-id', meta));
-      row.appendChild(main);
-
-      var side = el('div', 'mrow-side');
-      side.appendChild(el('span', 'badge ' + (m.key_set ? 'ok' : 'err'), m.key_set ? '密钥✓' : '无密钥'));
-      if (m.id !== activeModelId) {
-        side.appendChild(button('设为当前', 'btn small', function (e) {
-          e.stopPropagation();
-          applyModel(m.id);
-        }));
-      }
-      row.appendChild(side);
-
-      row.addEventListener('click', function () {
-        if (batchMode) {
-          if (batchSel[m.id]) delete batchSel[m.id]; else batchSel[m.id] = true;
-          row.classList.toggle('sel', !!batchSel[m.id]);
-          var cb2 = row.querySelector('input.row-check');
-          if (cb2) cb2.checked = !!batchSel[m.id];
-          batchSyncBar();
-          return;
-        }
-        openModelDetail(m.id);
-      });
-      box.appendChild(row);
-    });
+    render(list.length ? list.map(m => h(ModelRow, { key: m.id, model: m })) :
+      h('div', { class: 'list-empty' }, q ? '没有匹配的模型' :
+        (modelsCache.length ? '该分组下没有模型' : '还没有模型：点右上角「＋ 添加模型」新建')), box);
     batchSyncBar();
+  }
+
+  function ModelRow({ model: m }) {
+    const current = m.id === activeModelId;
+    const checked = batchMode && !!batchSel[m.id];
+    function select() {
+      if (!batchMode) return openModelDetail(m.id);
+      if (checked) delete batchSel[m.id]; else batchSel[m.id] = true;
+      renderModelList();
+    }
+    const badge = (cls, text) => h('span', { class: cls }, text);
+    const provider = m.provider_id && findProvider(m.provider_id);
+    let meta = m.id + ' · 上下文 ' + fmtCtx(m.ctx_in) + ' / ' + fmtCtx(m.ctx_out);
+    if (m.rpm > 0) meta += ' · 限 ' + m.rpm + ' RPM';
+    if (provSel === ALL) meta += ' · ' + (provider ? provider.name || m.provider_id : '未归属');
+    return h('div', { class: 'mrow' + (batchMode ? ' batch' : m.id === modelSel ? ' active' : '') +
+      (checked ? ' sel' : ''), onClick: select },
+      batchMode && h('input', { type: 'checkbox', class: 'row-check', checked,
+        'aria-label': m.name || m.id, onClick: e => e.stopPropagation(), onChange: select }),
+      h('div', { class: 'mrow-main' },
+        h('div', { class: 'mrow-name' }, m.name || m.id,
+          current && badge('badge accent', '当前'), m.vision === true && badge('badge ok', '图'),
+          m.video === true && badge('badge ok', '视频')),
+        h('div', { class: 'mrow-id' }, meta)),
+      h('div', { class: 'mrow-side' }, badge('badge ' + (m.key_set ? 'ok' : 'err'), m.key_set ? '密钥✓' : '无密钥'),
+        !current && h('button', { type: 'button', class: 'btn small',
+          onClick: e => { e.stopPropagation(); applyModel(m.id); } }, '设为当前')));
   }
 
   /* ---------- 批量管理（中间栏） ---------- */

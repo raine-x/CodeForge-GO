@@ -1,6 +1,6 @@
 # Agent guide
 
-CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态编译（`CGO_ENABLED=0`）、低内存占用、浏览器即界面，覆盖 Windows amd64、Linux amd64 与 Android ARM64（Termux）。前端为无构建步骤的手写静态文件（`go:embed` 内嵌），数据落盘于用户级 SQLite（`~/.codeforge/data.db`）与 JSONL 审计日志。
+CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态编译（`CGO_ENABLED=0`）、低内存占用、浏览器即界面，覆盖 Windows amd64、Linux amd64 与 Android ARM64（Termux）。前端为无构建步骤的静态文件（`go:embed` 内嵌），数据落盘于用户级 SQLite（`~/.codeforge/data.db`）与 JSONL 审计日志。
 
 凡改动本文件所约束的任何规则或对外接口，必须在同一个 commit 中同步更新对应文档。
 
@@ -58,6 +58,8 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 调用链：`浏览器 ui.js -> pkg/server (HTTP/WS) -> pkg/agent (ReAct) -> pkg/tools Executor -> pkg/security / pkg/tools/builtin -> pkg/backend`，并行连接 `pkg/llm` 与 `pkg/store`。
 
 ### OpenRender Web 内核
+
+web/dist/preact.js 使用 Preact 10.26.4 的 UMD 版本（npm 包内 dist/preact.umd.js），升级时同步替换 preact-LICENSE.txt。工作台、项目会话列表和供应商与模型列表使用 h() 与 render()，避免手动改写组件的子节点。
 
 `web/dist/openrender.wasm` 来自 [OpenRender](https://github.com/raine-x/OpenRender) 的 `af7cff337883b9b26b2e33b36ffb7c198e7f9a84`，使用 IR v1。正常构建 CFG 仅需 Go，更新引擎时在 OpenRender 仓库运行 `cargo build --locked --release --target wasm32-unknown-unknown -p openrender-core`，将 `target/wasm32-unknown-unknown/release/openrender.wasm` 和上游 `LICENSE` 分别复制为 `web/dist/openrender.wasm` 和 `web/dist/openrender-LICENSE.txt`。同步更新上游提交号并运行 `make test-web`。勿用带 RaTeX 字体的演示版替换核心版。
 

@@ -7,6 +7,8 @@
 
 ## 浏览器工作台
 
+Web 端从同源路径 /preact.js 加载内嵌的 Preact 10.26.4，用于项目与会话侧栏、供应商及模型列表、最近任务、待审批列表和检视面板。运行时无需 Node.js 或外部 CDN。
+
 Web 端通过同源静态资源 `/openrender.wasm`（application/wasm）加载 OpenRender Core。前台助手消息按文本增量更新，切回运行中的会话时用该会话的未完成正文恢复解析。公式、SVG、图表等特殊内容以及内核不可用时，当前段落回退至原有 Markdown 渲染器。段落结束和历史回放使用同一套定稿规则。HTTP API、WebSocket 帧和 Android 原生客户端保持不变。
 
 在「供应商管理 → 新建供应商」可选择 DeepSeek、OpenAI、Google（Gemini）、Kimi、GLM 或 MiniMax 预设。预设填入可编辑的名称、OpenAI 兼容协议、Base URL 和环境变量名。切换时清空明文密钥，选回「自定义」恢复原先的自定义连接字段。仅点击保存时调用现有供应商保存接口。

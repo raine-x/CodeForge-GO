@@ -98,25 +98,10 @@
       checkpoints: [], plan: [], context: null, tab: 'changes',
       change: null, command: '', restore: null, restoring: false
     };
-    let renderedRecent = '';
-    let renderedPending = '';
+    const { h, render, Fragment, Component } = root.preact;
     let inspectorFrame = 0;
     let width = 420;
     let changeRequest = 0;
-
-    function node(tag, className, text) {
-      const item = document.createElement(tag);
-      if (className) item.className = className;
-      if (text !== undefined) item.textContent = text;
-      return item;
-    }
-
-    function button(className, text, fn) {
-      const item = node('button', className, text);
-      item.type = 'button';
-      item.addEventListener('click', fn);
-      return item;
-    }
 
     function revealContent(element) {
       if (reduceMotion.matches || typeof element.animate !== 'function') return;
@@ -131,46 +116,33 @@
       return session && session.title ? session.title : '未命名任务';
     }
 
+    function Recent({ items }) {
+      return items.map(s => h('button', { key: s.id, type: 'button', class: 'wb-recent-item',
+        onClick: () => actions.loadSession(s.id) }, h('span', null, projectLabel(s))));
+    }
+
     function renderRecent(view) {
       if (!view.empty) return;
-      const items = (view.sessions || []).filter(s => s.id !== view.id && (s.workspace || '') === (view.root || '')).slice(0, 3);
-      const signature = JSON.stringify(items.map(s => [s.id, s.title]));
-      if (renderedRecent !== signature) {
-        renderedRecent = signature;
-        const rows = items.map(function (s) {
-          const row = button('wb-recent-item', undefined, () => actions.loadSession(s.id));
-          row.append(node('span', '', projectLabel(s)));
-          return row;
-        });
-        get('wb-recent-list').replaceChildren(...rows);
-      }
+      const items = (view.sessions || []).filter(s => s.id !== view.id &&
+        (s.workspace || '') === (view.root || '')).slice(0, 3);
+      render(h(Recent, { items }), get('wb-recent-list'));
       get('wb-recent').hidden = !items.length;
+    }
+
+    function Approval({ req, title }) {
+      const description = actions.toolPhrase(req.tool) + (req.subagent_id ? ' · 子任务 ' + req.subagent_id : '');
+      return h('button', { type: 'button', class: 'wb-pending-item', title: title + ' · ' + description,
+        onClick: () => actions.goApproval(req) },
+        h('span', null, h('strong', null, title), h('small', null, description)));
     }
 
     function renderPending() {
       const pending = Array.from(state.approvals.values());
       const sessions = state.view.sessions || [];
-      const labels = pending.map(function (req) {
-        const s = sessions.find(s => s.id === req.session_id);
-        return [projectLabel(s), req.approval_id, req.tool];
-      });
-      const signature = JSON.stringify(labels);
-      if (renderedPending !== signature) {
-        renderedPending = signature;
-        const rows = pending.map(function (req, index) {
-          const row = button('wb-pending-item', undefined, () => actions.goApproval(req));
-          const label = labels[index][0];
-          const description = actions.toolPhrase(req.tool) + (req.subagent_id ? ' · 子任务 ' + req.subagent_id : '');
-          const name = node('span');
-          name.append(node('strong', '', label), node('small', '', description));
-          row.append(name);
-          row.title = label + ' · ' + description;
-          return row;
-        });
-        get('wb-pending-list').replaceChildren(...rows);
-        get('wb-pending-count').textContent = pending.length;
-        get('wb-pending').hidden = !pending.length;
-      }
+      render(pending.map(req => h(Approval, { key: req.approval_id, req,
+        title: projectLabel(sessions.find(s => s.id === req.session_id)) })), get('wb-pending-list'));
+      get('wb-pending-count').textContent = pending.length;
+      get('wb-pending').hidden = !pending.length;
       const current = pending.filter(req => req.session_id === state.view.id);
       const shortcut = get('wb-approval-shortcut');
       shortcut.hidden = !pending.length;
@@ -315,144 +287,97 @@
       });
     }
 
-    function empty(target, message) { target.append(node('p', 'wb-inspector-empty', message)); }
-
-    function section(title, parent) {
-      const wrapper = node('section', 'wb-inspector-block');
-      const heading = node('h3', 'wb-section-title', title);
-      wrapper.append(heading);
-      parent.append(wrapper);
-      return wrapper;
+    const empty = message => h('p', { class: 'wb-inspector-empty' }, message);
+    const note = text => h('p', { class: 'wb-panel-note' }, text);
+    function Section({ title, children }) {
+      return h('section', { class: 'wb-inspector-block' }, h('h3', { class: 'wb-section-title' }, title), children);
+    }
+    function Card({ title, hint, stats, children }) {
+      return h('section', { class: 'wb-panel-card' },
+        h('header', { class: 'wb-panel-card-head' }, h('strong', null, title), hint && h('small', null, hint), stats),
+        children);
+    }
+    function Entry({ label, hint, active, onClick }) {
+      return h('button', { type: 'button', class: 'wb-inspector-row', 'aria-current': active ? 'true' : null, onClick },
+        h('span', null, label), hint && h('small', null, hint));
     }
 
-    function detail(title, hint, parent) {
-      const card = node('section', 'wb-panel-card');
-      const heading = node('header', 'wb-panel-card-head');
-      heading.append(node('strong', '', title));
-      if (hint) heading.append(node('small', '', hint));
-      card.append(heading);
-      parent.append(card);
-      return card;
-    }
-
-    function entryRow(label, hint, active, action) {
-      const item = button('wb-inspector-row', undefined, action);
-      item.append(node('span', '', label));
-      if (hint) item.append(node('small', '', hint));
-      if (active) item.setAttribute('aria-current', 'true');
-      return item;
-    }
-
-    function renderDiff(change, parent) {
+    function renderDiff(props) {
+      const change = props.change;
       const title = pathLabel(change.path, state.view.root) || '文件改动';
       const hint = change.preview ? '执行前预览' : change.compare === 'current' ? '检查点与当前文件对比' : '';
-      const card = detail(title, hint, parent);
-      const body = card.firstElementChild;
-      if (typeof change.added === 'number' && (change.added || change.removed)) {
-        body.append(node('span', 'diffstat add', '+' + change.added), node('span', 'diffstat del', '−' + (change.removed || 0)));
-      }
-      if (change.loading || change.note || !change.diff) {
-        const note = change.loading ? '正在读取文件改动…' : change.note || '没有可显示的差异。';
-        card.append(node('p', 'wb-panel-note', note));
-      }
-      if (!change.diff) return;
-      const scroller = node('div', 'wb-output wb-diff');
-      scroller.tabIndex = 0;
-      scroller.setAttribute('aria-label', '代码差异');
-      const table = node('table');
-      const tbody = node('tbody');
-      const diff = diffRows(change.diff);
-      for (const row of diff.rows) {
-        const tr = node('tr', row.kind);
-        tr.append(node('td', 'wb-line-no', row.before ?? ''), node('td', 'wb-line-no', row.after ?? ''), node('td', 'wb-diff-code', row.line));
-        tbody.append(tr);
-      }
-      table.append(tbody);
-      scroller.append(table);
-      card.append(scroller);
-      if (diff.remaining) card.append(node('p', 'wb-panel-note', '还有 ' + diff.remaining + ' 行未展开。'));
+      const stats = typeof change.added === 'number' && (change.added || change.removed)
+        ? [h('span', { class: 'diffstat add' }, '+' + change.added),
+           h('span', { class: 'diffstat del' }, '−' + (change.removed || 0))] : null;
+      const diff = change.diff && diffRows(change.diff);
+      const message = change.loading ? '正在读取文件改动…' : change.note || (!diff && '没有可显示的差异。');
+      return h(Card, { title, hint, stats }, message && note(message),
+        diff && h('div', { class: 'wb-output wb-diff', tabIndex: 0, 'aria-label': '代码差异' },
+          h('table', null, h('tbody', null, diff.rows.map(row => h('tr', { class: row.kind },
+            h('td', { class: 'wb-line-no' }, row.before ?? ''), h('td', { class: 'wb-line-no' }, row.after ?? ''),
+            h('td', { class: 'wb-diff-code' }, row.line)))))),
+        diff && diff.remaining > 0 && note('还有 ' + diff.remaining + ' 行未展开。'));
     }
 
-    function renderChanges(parent, files) {
-      if (files.length) {
-        const list = node('div', 'wb-inspector-list');
-        for (const file of files) {
-          const name = pathLabel(file.path, state.view.root);
-          const active = state.change && pathLabel(state.change.path, state.view.root) === name;
-          list.append(entryRow(name, '›', active, () => openDiff(file)));
-        }
-        section('变更文件', parent).append(list);
-      }
-      if (state.change) renderDiff(state.change, parent);
-      if (!files.length && !state.change) empty(parent, '任务执行产生文件变更后，会显示在这里。');
-      if (!state.checkpoints.length) return;
-      const list = node('div', 'wb-checkpoints');
-      const enabled = !state.view.busy && !state.view.changing && !state.restoring && state.view.root === state.view.activeRoot;
-      for (const checkpoint of state.checkpoints) {
-        const line = node('div', 'wb-checkpoint');
-        const label = node('span', '', '步骤 ' + checkpoint.step + ' · ' + checkpoint.files + ' 个文件');
-        if (checkpoint.sample) label.title = pathLabel(checkpoint.sample, state.view.root);
-        const restore = button('wb-button', '回到此处', () => confirmRewind(checkpoint.step));
-        restore.disabled = !enabled;
-        line.append(label, restore);
-        list.append(line);
-      }
-      const all = button('wb-button wb-danger-button', '回滚本会话全部变更', () => confirmRewind(0));
-      all.disabled = !enabled;
-      list.append(all);
-      section('检查点', parent).append(list);
+    function Changes({ files }) {
+      const { view, change, checkpoints } = state;
+      const disabled = view.busy || view.changing || state.restoring || view.root !== view.activeRoot;
+      const restore = (step, label, danger = '') => h('button', { type: 'button', class: 'wb-button' + danger,
+        disabled, onClick: () => confirmRewind(step) }, label);
+      return h(Fragment, null,
+        files.length > 0 && h(Section, { title: '变更文件' },
+          h('div', { class: 'wb-inspector-list' }, files.map(file => {
+            const label = pathLabel(file.path, view.root);
+            return h(Entry, { key: file.key, label, hint: '›',
+              active: change && pathLabel(change.path, view.root) === label, onClick: () => openDiff(file) });
+          }))),
+        change && h(renderDiff, { key: change.path, change }),
+        !files.length && !change && empty('任务执行产生文件变更后，会显示在这里。'),
+        checkpoints.length > 0 && h(Section, { title: '检查点' },
+          h('div', { class: 'wb-checkpoints' }, checkpoints.map(cp =>
+            h('div', { key: cp.step, class: 'wb-checkpoint' },
+              h('span', { title: cp.sample && pathLabel(cp.sample, view.root) }, '步骤 ' + cp.step + ' · ' + cp.files + ' 个文件'),
+              restore(cp.step, '回到此处'))), restore(0, '回滚本会话全部变更', ' wb-danger-button'))));
     }
 
-    function renderTerminal(parent) {
+    function Terminal() {
       const commands = Array.from(state.tools.values()).filter(tool => tool.kind === 'terminal').reverse();
-      if (!commands.length) { empty(parent, '这项任务还没有命令输出。'); return; }
+      if (!commands.length) return empty('这项任务还没有命令输出。');
       const selected = commands.find(c => c.key === state.command) || commands[0];
-      const list = node('div', 'wb-inspector-list');
-      for (const command of commands) {
-        const hint = command.exit === null || command.exit === undefined ? (command.status === 'running' ? '运行中' : '') : 'exit ' + command.exit;
-        list.append(entryRow(command.command || command.label, hint, command === selected, () => openCommand(command.key)));
-      }
-      section('命令记录', parent).append(list);
-      const hint = [selected.exit == null ? '' : 'exit ' + selected.exit, selected.duration == null ? '' : selected.duration + ' ms'].filter(Boolean).join(' · ');
-      const card = detail(selected.command || selected.label, hint, parent);
-      const pre = node('pre', 'wb-output', selected.output || (selected.status === 'running' ? '正在等待命令输出…' : '这条命令没有输出。'));
-      pre.tabIndex = 0;
-      pre.setAttribute('aria-label', '终端输出');
-      card.append(pre);
-      if (selected.note) card.append(node('p', 'wb-panel-note', selected.note));
-      if (selected.truncated) card.append(node('p', 'wb-panel-note', '当前显示工具保存的输出片段。'));
+      const hint = [selected.exit == null ? '' : 'exit ' + selected.exit,
+        selected.duration == null ? '' : selected.duration + ' ms'].filter(Boolean).join(' · ');
+      return h(Fragment, null,
+        h(Section, { title: '命令记录' }, h('div', { class: 'wb-inspector-list' },
+          commands.map(c => h(Entry, { key: c.key, label: c.command || c.label, active: c === selected,
+            hint: c.exit == null ? (c.status === 'running' ? '运行中' : '') : 'exit ' + c.exit,
+            onClick: () => openCommand(c.key) })))),
+        h(Card, { key: selected.key, title: selected.command || selected.label, hint },
+          h('pre', { class: 'wb-output', tabIndex: 0, 'aria-label': '终端输出' },
+            selected.output || (selected.status === 'running' ? '正在等待命令输出…' : '这条命令没有输出。')),
+          selected.note && note(selected.note), selected.truncated && note('当前显示工具保存的输出片段。')));
     }
 
-    function renderPlan(parent) {
-      if (!state.plan.length) { empty(parent, '这项任务还没有创建计划。'); return; }
-      const list = node('ul', 'wb-plan wb-panel-card');
-      const icons = { pending: '○', in_progress: '◐', completed: '✓', cancelled: '×' };
-      const labels = { pending: '待办', in_progress: '进行中', completed: '已完成', cancelled: '已取消' };
-      for (const item of state.plan) {
-        const row = node('li');
-        const icon = node('span', item.status, icons[item.status] || icons.pending);
-        icon.title = labels[item.status] || labels.pending;
-        icon.setAttribute('aria-label', icon.title);
-        row.append(icon, node('span', '', item.content));
-        list.append(row);
-      }
-      parent.append(list);
+    function Plan() {
+      if (!state.plan.length) return empty('这项任务还没有创建计划。');
+      const statuses = { pending: ['○', '待办'], in_progress: ['◐', '进行中'], completed: ['✓', '已完成'], cancelled: ['×', '已取消'] };
+      return h('ul', { class: 'wb-plan wb-panel-card' }, state.plan.map((item, i) => {
+        const [icon, title] = statuses[item.status] || statuses.pending;
+        return h('li', { key: item.id ?? i }, h('span', { class: item.status, title, 'aria-label': title }, icon),
+          h('span', null, item.content));
+      }));
     }
 
-    function renderContext(parent) {
+    // The compression control owns its in-flight request and event listeners.
+    class Compression extends Component {
+      componentDidMount() { this.base.appendChild(actions.ctxCompressBox()); }
+      render() { return h('div', { class: 'wb-compression' }); }
+    }
+
+    function Context() {
       const d = state.context;
-      if (!d) { empty(parent, '发送任务后可查看模型与上下文用量。'); return; }
+      if (!d) return empty('发送任务后可查看模型与上下文用量。');
       const percent = Math.max(0, Number(d.percent) || 0);
-      const block = node('section', 'wb-panel-card wb-context');
-      const meter = node('div', 'wb-context-meter');
-      meter.setAttribute('aria-hidden', 'true');
-      const fill = node('i');
-      fill.style.width = Math.min(100, percent) + '%';
-      meter.append(fill);
       const fmt = actions.fmtTokens;
-      // 分母是**压缩预算**（占满即自动压缩），不是上下文窗口 —— 标题里必须写清楚，
-      // 否则「已用 0 / 622.6k」会被当成「占满了窗口的 0%」。
-      block.append(node('h3', 'wb-section-title', '已用 ' + fmt(d.used) + ' tokens · 占压缩预算 ' + percent.toFixed(1) + '%'), meter);
       const hit = Number(d.cache_hit) || 0;
       const miss = Number(d.cache_miss) || 0;
       const rows = [
@@ -462,19 +387,18 @@
         ['消息条数', String(d.messages || 0)], ['累计用量', fmt(d.total_tokens) + ' tokens'],
         ['缓存命中率', hit + miss ? (hit / (hit + miss) * 100).toFixed(1) + '%' : '—']
       ];
-      const metrics = node('dl', 'wb-context-metrics');
-      for (const [key, value] of rows) {
-        const row = node('div');
-        row.append(node('dt', '', key), node('dd', '', value));
-        metrics.append(row);
-      }
-      block.append(metrics);
-      block.append(node('p', 'wb-panel-note', '压缩预算 = (上下文窗口 − 输出预留) × 压缩比例：占满就自动把早期历史压成摘要，窗口本身不会被写满。'));
-      if (d.compressed) block.append(node('p', 'wb-panel-note', '已有 ' + (d.summarized || 0) + ' 条历史并入上下文摘要。'));
-      if (d.over_budget && !d.compressed) block.append(node('p', 'wb-panel-note', '正在自动压缩上下文…'));
-      else block.append(actions.ctxCompressBox());
-      parent.append(block);
+      return h('section', { class: 'wb-panel-card wb-context' },
+        h('h3', { class: 'wb-section-title' }, '已用 ' + fmt(d.used) + ' tokens · 占压缩预算 ' + percent.toFixed(1) + '%'),
+        h('div', { class: 'wb-context-meter', 'aria-hidden': 'true' },
+          h('i', { style: { width: Math.min(100, percent) + '%' } })),
+        h('dl', { class: 'wb-context-metrics' }, rows.map(([key, value]) =>
+          h('div', { key }, h('dt', null, key), h('dd', null, value)))),
+        note('压缩预算 = (上下文窗口 − 输出预留) × 压缩比例：占满就自动把早期历史压成摘要，窗口本身不会被写满。'),
+        d.compressed && note('已有 ' + (d.summarized || 0) + ' 条历史并入上下文摘要。'),
+        d.over_budget && !d.compressed ? note('正在自动压缩上下文…') : h(Compression, { key: state.view.id }));
     }
+
+    const panels = { changes: Changes, terminal: Terminal, plan: Plan, context: Context };
 
     function renderInspector() {
       if (inspector.hidden) return;
@@ -494,14 +418,7 @@
       const tabChanged = content.dataset.tab !== state.tab;
       const scroll = tabChanged ? 0 : content.scrollTop;
       content.dataset.tab = state.tab;
-      const output = document.createDocumentFragment();
-      if (state.tab === 'changes') renderChanges(output, files);
-      else if (state.tab === 'terminal') renderTerminal(output);
-      else if (state.tab === 'plan') renderPlan(output);
-      else renderContext(output);
-      // Context compression owns its button for the duration of the request.
-      if (content.querySelector('.ctx-compress:disabled') && state.tab === 'context') return;
-      content.replaceChildren(output);
+      render(h(panels[state.tab] || Context, { files, key: state.view.id }), content);
       content.scrollTop = scroll;
       if (tabChanged) revealContent(content);
     }

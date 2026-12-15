@@ -640,3 +640,9 @@ body.bg-dark {
   .wb-inline-btn { min-height: 42px; }
 }
 body.wb-editing-message #composer-wrap { display: none; }
+
+.wb-rename {
+  flex: 1; min-width: 0; max-width: 100%; padding: 3px 6px;
+  border: 1px solid var(--accent); border-radius: var(--r-sm);
+  background: var(--bg); color: var(--text); font: inherit;
+}

@@ -337,7 +337,7 @@ function uiCase(name) {
   return uiSrc.slice(start, next < 0 ? undefined : next);
 }
 group('侧栏：项目 / 会话');
-check('会话行带专属类 session-item', /li\.className\s*=\s*'session-item'/.test(uiSrc));
+check('会话行带专属类 session-item', /class:\s*'session-item'/.test(uiSrc));
 check('会话行三点规则限定到 li.session-item',
   /#session-list\s+li\.session-item\s*>\s*\.dots-btn\s*\{/.test(css));
 check('不存在会误命中项目头的宽泛选择器',
@@ -454,20 +454,20 @@ check('空工作区显示「新项目」',
 check('路径末尾有分隔符也能取到末段',
   wsDisplayName('C:\\Users\\26536\\Desktop\\test\\', '') === 'test');
 check('后端重命名走 SetWorkspaceName，不再有 RenameWorkspace',
-  uiSrc.indexOf('new_name: v') > 0);
+  uiSrc.includes("renameEntry('/api/workspaces', { workspace: ws, new_name })"));
 check('会话元信息带 workspace_name，侧栏按它渲染项目名',
   /list\[0\]\s*&&\s*list\[0\]\.workspace_name/.test(uiSrc));
 check('重命名预填当前显示名（改回原样无副作用）',
-  /input\.value = currentName \|\| wsDisplayName\(ws\)/.test(uiSrc));
+  uiSrc.includes('h(RenameField, { value: groupName') && uiSrc.includes('defaultValue: value'));
 check('输入框上方的工作区标签已移除（选工作区只在「新建项目」弹窗）',
   !htmlSrc.includes('id="workspace-label"') &&
   !uiSrc.includes('syncWorkspaceLabel') && !uiSrc.includes('wsLabel'));
 check('项目 ⋯ 菜单里「恢复默认名」只在设过自定义名时出现',
-  /if \(list\[0\] && list\[0\]\.workspace_name\) \{\s*\n\s*items\.push\(\{ label: '恢复默认名'/.test(uiSrc));
+  /if \(list\[0\]\.workspace_name\) items\.push\(\{ label: '恢复默认名'/.test(uiSrc));
 check('「恢复默认名」用 new_name 空串清除（后端据此删记录）',
   /function clearWorkspaceName\(ws\)[\s\S]{0,220}?JSON\.stringify\(\{ workspace: ws, new_name: '' \}\)/.test(uiSrc));
 check('重命名输入框留空仍是「取消」（不会误清显示名）',
-  /if \(!v\) \{ renderSessions\(sessionsCache\); return; \}/.test(uiSrc));
+  uiSrc.includes('if (!cancel && value && value !== this.props.value) this.props.save(value)'));
 
 // ---------- 6.15 工作区切换：失败要报错、不能静默错位（2026-09-14） ----------
 // 服务端现在会拒绝不存在的目录（与启动时的检查同源），但 **fetch 对 400 也是 resolve** ——
@@ -1188,8 +1188,8 @@ check('两种运行态语义必须分开：当前视图在跑 vs 本连接有任
   /function anyRunning\(\)/.test(uiSrc) &&
   /runningSessions\.has\(sessionID\)/.test(uiSrc));
 check('侧栏转圈按会话查集合（两个会话可以同时转）',
-  /runningSessions\.has\(s\.id\)\) addRunBadge\(li\)/.test(uiSrc) &&
-  /const on = runningSessions\.has\(li\.dataset\.id\);/.test(uiSrc));
+  uiSrc.includes('const running = runningSessions.has(s.id)') &&
+  extractFunction(uiSrc, 'syncRunBadges').includes('renderSessions(sessionsCache)'));
 check('打断提示随「当前视图是否在跑」变化',
   // viewRunning() 比的是 sessionID，所以必须在 sessionID 换掉之后才刷新
   // （窗口放宽到 400：中间插了 restoreWorkTimer，顺序约束不变）
@@ -1482,9 +1482,9 @@ check('思考过程限高盒自动贴底（用户上翻时不打扰）',
 check('运行中允许切换会话（点击不再被 running 挡住）',
   /if \(s\.id === sessionID\) return;\s*\n\s*loadSession\(s\.id\); \/\/ 运行中也允许切换/.test(uiSrc));
 check('正在运行的会话带转圈标记',
-  /function addRunBadge\(li\)/.test(uiSrc) &&
+  uiSrc.includes("running && h('span', { class: 'session-spin'") &&
   /function syncRunBadges\(\)/.test(uiSrc) &&
-  /if \(runningSessions\.has\(s\.id\)\) addRunBadge\(li\)/.test(uiSrc) &&
+  uiSrc.includes("(running ? ' running' : '')") &&
   /#session-list\s+li\.session-item\s+>\s*\.session-spin\s*\{[^}]*animation:\s*toolSpin/.test(css));
 // ⚠️ 判据必须是「**这一帧**的 session_id」而不是单槽代理 runAway()。后者问的是
   // 「我追踪的那一个运行槽在不在当前视图」—— 单任务时与前者等价（所以长期没暴露），
@@ -1738,7 +1738,7 @@ group('删除菜单原位确认');
   api.show(anchor, [{ label: '归档', fn: function () { calls++; } }]);
   menus[menus.length - 1].children[0].click();
   check('其他菜单操作仍单击执行', calls === 1);
-  const sidebar = extractFunction(uiSrc, 'renderSessions');
+  const sidebar = uiSrc.slice(uiSrc.indexOf('class SessionRow'), uiSrc.indexOf('function syncRunBadges'));
   check('项目和会话删除均启用原位确认',
     /label: '删除项目', danger: true, confirmDelete: true/.test(sidebar) &&
     /label: '永久删除', danger: true, confirmDelete: true/.test(sidebar));
@@ -1901,8 +1901,8 @@ check('内置插件条目：设置表单另起一行（标题不再被挤成竖�
 check('令牌失效自愈：401 时重试一次（服务端已在 401 响应里带回新 Cookie）',
   /if \(r\.status === 401\) return fetch\(url, opts\)\.then\(unpack\);/.test(uiSrc));
 check('重命名失败会提示原因，不静默回退成旧名字',
-  /重命名失败/.test(uiSrc) && /重命名项目失败/.test(uiSrc) &&
-  /api\('\/api\/sessions', \{ method: 'PATCH'/.test(uiSrc));
+  /重命名失败/.test(uiSrc) && uiSrc.includes("renameEntry('/api/sessions'") &&
+  uiSrc.includes("api(url, { method: 'PATCH', body })"));
 check('工作计时在服务端算：busy 带 started_at，idle / work_done 带 worked_ms',
   (function () {
     const src = fs.readFileSync(path.join(__dirname, '../..', 'pkg/server/ws_handler.go'), 'utf8');
@@ -2243,9 +2243,9 @@ check('获取到的模型可勾选并批量入库（按供应商归类，已在�
   /provider_id: p\.id/.test(uiSrc) &&
   /\/api\/models\/save_batch/.test(uiSrc));
 check('模型列表：行内展示 id · 上下文 · RPM · 归属（组内一眼可比）',
-  /var meta = m\.id \+ ' · 上下文 ' \+ fmtCtx\(m\.ctx_in\) \+ ' \/ ' \+ fmtCtx\(m\.ctx_out\)/.test(uiSrc) &&
+  /let meta = m\.id \+ ' · 上下文 ' \+ fmtCtx\(m\.ctx_in\) \+ ' \/ ' \+ fmtCtx\(m\.ctx_out\)/.test(uiSrc) &&
   /if \(m\.rpm > 0\) meta \+= ' · 限 ' \+ m\.rpm \+ ' RPM'/.test(uiSrc) &&
-  /findProvider\(m\.provider_id\)\.name \|\| m\.provider_id\) : '未归属'/.test(uiSrc));
+  /provider\.name \|\| m\.provider_id : '未归属'/.test(uiSrc));
 check('模型列表：当前生效模型置顶，未归属分组独立成组',
   /list\.sort\(function \(a, b\)/.test(uiSrc) &&
   /a\.id === activeModelId \? 0 : 1/.test(uiSrc) &&
@@ -2312,7 +2312,7 @@ check('供应商删除取消后按钮回到原位（appendChild，不用 insertB
   /acts\.appendChild\(delBtn\)/.test(uiSrc) && !/insertBefore\(delBtn, testBtn\)/.test(uiSrc));
 check('归档会话的「永久删除」也有二次确认',
   // 不可逆操作，两处保护等级必须一致：侧栏 renderSessions 早有，归档页曾漏
-  /label: '永久删除', danger: true, confirmDelete: true, fn: function \(\) \{ deleteSession/.test(uiSrc) &&
+  /label: '永久删除', danger: true, confirmDelete: true, fn: \(\) => deleteSession/.test(uiSrc) &&
   /label: '永久删除', danger: true, confirmDelete: true, fn: function \(\) \{[\s\S]{0,120}?api\/sessions\?id=/.test(uiSrc));
 check('MCP 插件删除改为原位二次确认（曾一点即删）',
   /mkBtn\('确认删除', 'confirming'/.test(uiSrc) &&
@@ -3155,7 +3155,7 @@ check('历史布局偏好不会影响模型页，备选布局的渲染和样式�
   !/ml-alt-active|\.models-alt|\.ml-table/.test(cssCode));
 check('供应商栏提供可独立聚焦的新建与编辑入口',
   /供应商管理<\/h2><button[^>]*id="m-prov-new"/.test(htmlSrc) &&
-  extractFunction(uiSrc, 'renderProvSide').includes("row.appendChild(g)"));
+  uiSrc.includes("manageable && h('button', { type: 'button', class: 'pv-gear'"));
 check('新建供应商提供六个预设，切换清空密钥并恢复自定义草稿', (function () {
   function element(tag, cls, text) {
     return { tag, text, value: '', children: [], classList: { toggle() {} },
@@ -3202,7 +3202,7 @@ check('检视栏保留上下文，外观设置保留主题选项',
   !/id="(?:wb-context-shortcut|wb-theme)"/.test(htmlSrc) &&
   htmlSrc.includes('id="wb-tab-context"') && htmlSrc.includes('id="wb-theme-options"'));
 check('悬停项目名提示实际工作区，目录未选择时给出提示',
-  extractFunction(uiSrc, 'renderSessions').includes('showProjectPath(name, ws)') &&
+  uiSrc.includes('showProjectPath(event.currentTarget, ws)') &&
   extractFunction(uiSrc, 'showProjectPath').includes("workspace || '未选择项目目录'"));
 check('技能浮层隐藏滚动条并保留纵向滚动',
   /\.at-skill-pop, #more-skills-pop\s*\{ scrollbar-width: none;/.test(cssCode) &&
