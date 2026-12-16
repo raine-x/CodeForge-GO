@@ -45,13 +45,13 @@ stream.dispose();
 stream.dispose();
 assert.equal(stream.append('ignored'), false);
 
-const ui = asset('ui.js').toString();
+const ui = asset('chat.js').toString();
 const code = ui.slice(ui.indexOf('  function releaseMarkdown()'), ui.indexOf('  function paintMarkdown('));
 function view(factory) {
   const col = new Element('div');
   const paint = [];
   const api = new Function('window', 'ensureCol', 'paintMarkdown', 'renderMD', 'scrollBottom',
-    "let currentTextEl=null, liveMarkdown=null, textBuffer='', lastReply='';\n" +
+    "let currentTextEl=null, liveMarkdown=null, textBuffer='', lastReply=''; const onDelta = delta => { lastReply += delta; };\n" +
     code + '\nreturn {appendText, closeText, resetText};')(
       {CFGOpenRender: factory}, () => col, html => paint.push(html), text => text, () => {});
   return { ...api, col, paint };

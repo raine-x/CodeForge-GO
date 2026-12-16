@@ -187,6 +187,19 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 
 // 把 openBuiltinPicker / fetchTreeInto 装进同一上下文并求值
 function load(c, onPick) {
+  c.h = require('../dist/preact.js').h;
+  // The harness checks directory request ordering. Browser tests exercise real reconciliation.
+  c.render = (nodes, list) => {
+    list.innerHTML = '';
+    for (const vnode of [nodes].flat()) {
+      const el = new El(vnode.type);
+      el.className = vnode.props.class;
+      el.textContent = vnode.props.children;
+      el.title = vnode.props.title;
+      if (vnode.props.onClick) el.addEventListener('click', vnode.props.onClick);
+      list.appendChild(el);
+    }
+  };
   const sandbox = vm.createContext(c);
   vm.runInContext(extract('fetchTreeInto'), sandbox);
   // pickerMode / pickerOnPick / pickerSel 声明在 openBuiltinPicker **之前**，

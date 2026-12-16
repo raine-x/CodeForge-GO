@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/workbench.css">
 </head>
 <body>
+  <template id="app-layout">
   <!-- 网页内顶部通知横幅（可复用）：固定于视口顶部，供各类「需要用户注意」的
        提示统一使用（模型切换被护栏拦截、上下文将满、后台任务完成等）。
        全程不用浏览器 Notification —— 一律走页内横幅。 -->
@@ -197,12 +198,14 @@
                   <div id="level-list"></div>
                 </div>
               </div>
+              <div id="composer-actions" style="display:contents">
               <button type="button" id="wb-stop" class="wb-stop" title="中断任务（Esc）" hidden><span aria-hidden="true"></span>中断</button>
               <button type="submit" id="send-btn" aria-label="发送">
                 <span id="wb-steer-label" hidden>转向</span>
                 <svg class="send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
                 <svg class="stop-icon" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
               </button>
+              </div>
             </div>
           </div>
         </form>
@@ -714,11 +717,70 @@
     </div>
   </div>
 
-  <script src="/drag.js"></script>
+  </template>
+  <template id="newproj-layout">
+    <div class="modal newproj-modal">
+      <h2>新建项目</h2>
+      <label class="np-field"><span class="np-label">项目名</span>
+      <input id="np-name" type="text" placeholder="默认取文件夹名，未选目录则为「新项目」" maxlength="60"></label>
+      <div class="np-field"><span class="np-label">工作区</span>
+        <div class="np-ws-row">
+          <span id="np-ws-path"></span>
+          <button type="button" id="np-ws-pick" class="np-btn">选择文件夹…</button>
+          <button type="button" id="np-ws-clear" class="np-btn" hidden>清除</button>
+        </div>
+      </div>
+      <div class="np-field"><span class="np-label">默认权限</span>
+        <div class="np-seg" id="np-perm-seg">
+          <button type="button" data-perm="readonly">只读</button>
+          <button type="button" data-perm="ask">请求</button>
+          <button type="button" data-perm="accept_edits">编辑自动</button>
+          <button type="button" data-perm="auto">自主</button>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <span id="np-error" class="np-error"></span>
+        <button type="button" id="np-cancel" class="np-btn">取消</button>
+        <button type="button" id="np-create" class="np-btn primary">创建</button>
+      </div>
+    </div>
+  </template>
+  <template id="termux-layout">
+    <div class="modal termux-modal">
+      <div class="th-top">
+        <button type="button" id="th-skip" class="th-link">跳过</button>
+        <button type="button" id="th-never" class="th-link">不再提示</button>
+      </div>
+      <h2>建议安装工具</h2>
+      <div class="th-body">为了更好地使用 CodeForge，建议您安装以下工具：<b>termux-tools</b>
+        <div class="th-desc">提供 termux-open-url（自动打开浏览器）与 termux-setup-storage（授权访问手机存储）。
+          安装完成后会自动运行一次存储授权，请在弹出的系统对话框中允许；安装过程在后台进行，不影响当前使用。</div>
+      </div>
+      <div class="modal-actions">
+        <span id="th-error" class="np-error"></span>
+        <button type="button" id="th-install" class="np-btn primary">安装</button>
+      </div>
+    </div>
+  </template>
+  <template id="picker-layout">
+    <div class="picker-modal">
+      <div class="picker-head"><span id="picker-path"></span></div>
+      <div id="picker-list" class="picker-list"></div>
+      <div class="picker-actions">
+        <button type="button" id="picker-cancel">取消</button>
+        <button type="button" id="picker-ok" class="primary">选择当前目录</button>
+      </div>
+    </div>
+  </template>
   <script src="/preact.js"></script>
+  <script src="/app.js"></script>
+  <script src="/drag.js"></script>
   <script src="/workbench.js"></script>
   <script src="/md-visuals.js"></script>
   <script src="/openrender.js"></script>
+  <script src="/settings.js"></script>
+  <script src="/sessions.js"></script>
+  <script src="/chat.js"></script>
   <script src="/ui.js"></script>
 </body>
 </html>

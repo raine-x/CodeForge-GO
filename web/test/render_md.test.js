@@ -294,7 +294,7 @@ check('样式契约：子智能体卡片三终态（运行 spinner / 完成绿 /
 // 易回归点：项目行 li.ws-group 也挂在 #session-list 下，会话行三点若用
 // `#session-list li` / `#session-list .dots-btn` 限定，会把项目头部的 ⋯ 一起
 // 绝对定位到整组中点（表现为「项目的三点渲染到会话里去了」）。
-const uiSrc = fs.readFileSync(UI_PATH, 'utf8');
+const uiSrc = [UI_PATH, path.join(DIST, 'chat.js'), path.join(DIST, 'settings.js'), path.join(DIST, 'sessions.js'), path.join(DIST, 'app.js')].map(file => fs.readFileSync(file, 'utf8')).join('\n');
 check('SVG 和 Markdown 表格共用流式与回放入口', /appendText\(b\.text/.test(uiSrc) && /renderMD\(textBuffer, true\)/.test(uiSrc));
 const htmlSrc = fs.readFileSync(path.join(DIST, 'index.html'), 'utf8');
 
@@ -419,20 +419,20 @@ check('隔离带不参与高度分配、也不假装可拖（不复制 #drag-han
 group('左栏 MCP：只报启用数量');
 const mcpListFn = extractFunction(uiSrc, 'renderMcpList');
 check('只渲染一行汇总（不再 items.forEach 逐个建 li）',
-  /nm\.textContent = '已启用 ' \+ on\.length \+ ' 个'/.test(mcpListFn) &&
+  mcpListFn.includes("'已启用 ' + on.length + ' 个'") &&
   !/items\.forEach\(function \(p\)/.test(mcpListFn));
 check('计数口径 = configured 的 MCP 插件里 enabled 的个数（与运行态同源）',
   /const on = items\.filter\(function \(p\) \{ return p\.enabled; \}\)/.test(mcpListFn) &&
   /p\.type === 'mcp' \|\| p\.type === 'mcp-http'\) && p\.configured/.test(mcpListFn));
 check('圆点跟着计数走 on/off（复用既有配色：全绿=都在跑，全灰=一个都没起来）',
-  /li\.className = 'mcp-count ' \+ \(on\.length \? 'on' : 'off'\)/.test(mcpListFn) &&
+  /class: 'mcp-count ' \+ \(on\.length \? 'on' : 'off'\)/.test(mcpListFn) &&
   /\.mcp-list li\.on \.dot\s*\{/.test(css) && /\.mcp-list li\.off \.dot\s*\{/.test(css));
 check('明细保留在 title 里（启用数 + 加载失败数 + 逐条端点），不静默丢掉',
-  /li\.title = '共 ' \+ items\.length/.test(mcpListFn) &&
+  /const title = '共 ' \+ items\.length/.test(mcpListFn) &&
   /items\.map\(function \(p\) \{ return \(p\.enabled \? '● ' : '○ '\) \+ mcpTitle\(p\); \}\)/.test(mcpListFn) &&
   /设置 → MCP 服务/.test(mcpListFn));
-check('未配置时仍是「尚未添加」提示（0 个不能显示成「已启用 0 个」）',
-  /if \(!items\.length\) \{\s*\n\s*list\.innerHTML = '<li class="mcp-empty"[^>]*>尚未添加/.test(mcpListFn));
+check('未配置时显示尚未添加提示',
+  mcpListFn.includes("if (!items.length) return empty('尚未添加"));
 check('MCP 汇总行不参与高度分配（固定一行，不许被压缩）',
   /\.mcp-list\s*\{[^}]*flex:\s*none/.test(css));
 check('汇总行样式：有服务在跑时用正文色，数字等宽防刷新抖动',
@@ -519,7 +519,7 @@ check('上下文面板提供「立即压缩上下文」动作（含后端接口�
 check('主动压缩的结果与失败原因存成状态并回写面板（不静默、不被占用重绘冲掉）',
   /let ctxManualNote = /.test(uiSrc) &&
   /ctxManualNote = \(d && d\.error\)/.test(uiSrc) &&
-  /hint\.textContent = \(ctxManualNoteFor === sessionID && ctxManualNote\)/.test(uiSrc) &&
+  /const message = \(ctxManualNoteFor === sessionID && ctxManualNote\)/.test(uiSrc) &&
   /ctxManualNoteFor = owner;/.test(uiSrc));
 check('前端订阅服务端 context 事件',
   /case 'context':[\s\S]{0,220}?renderCtxUsage\(ev\)/.test(uiSrc));
@@ -603,7 +603,7 @@ check('setWorkspace 返回 Promise 供调用方等待',
 check('「新建项目」先弹窗（工作区/项目名/默认权限），确认才创建',
   /openNewProjectDialog\(\);/.test(uiSrc) &&
   /function openNewProjectDialog\(\)/.test(uiSrc) &&
-  /id="np-name"/.test(uiSrc) && /id="np-ws-pick"/.test(uiSrc) && /id="np-perm-seg"/.test(uiSrc));
+  /id="np-name"/.test(htmlSrc) && /id="np-ws-pick"/.test(htmlSrc) && /id="np-perm-seg"/.test(htmlSrc));
 check('确认创建：先等服务端切好工作区，再新建会话',
   /setWorkspace\(npWs\)\.then\(function \(res\)/.test(uiSrc) &&
   /doNewSession\(\); \/\/ 清空对话区 \+ WS new_session/.test(uiSrc));
@@ -616,8 +616,8 @@ check('启动后探测 /api/termux/tools，非 Termux / 已装 / 不再提示时
   /!d\.termux \|\| d\.installed \|\| d\.installing/.test(uiSrc) &&
   /TH_NEVER_KEY\) === 'never'/.test(uiSrc));
 check('弹窗文案含建议安装 termux-tools 与跳过/不再提示/安装按钮',
-  uiSrc.includes('建议您安装以下工具') && uiSrc.includes('<b>termux-tools</b>') &&
-  /id="th-skip"/.test(uiSrc) && /id="th-never"/.test(uiSrc) && /id="th-install"/.test(uiSrc));
+  htmlSrc.includes('建议您安装以下工具') && htmlSrc.includes('<b>termux-tools</b>') &&
+  /id="th-skip"/.test(htmlSrc) && /id="th-never"/.test(htmlSrc) && /id="th-install"/.test(htmlSrc));
 check('「不再提示」写 localStorage（跳过只关本次）',
   /localStorage\.setItem\(TH_NEVER_KEY, 'never'\)/.test(uiSrc));
 check('安装走 POST + 轮询 GET，装好显示已安装并自动关窗',
@@ -634,7 +634,7 @@ group('内置选择器 picker 模式');
 check('browse 请求带 picker=1（选工作区必须能浏览工作区外目录）',
   /fetch\('\/api\/tree\?depth=1&picker=1'/.test(uiSrc));
 check('tree 返回错误时显示错误而非静默渲染成「无子目录」',
-  /if \(data\.error\) \{[\s\S]{0,120}?picker-empty/.test(uiSrc));
+  uiSrc.includes("render(message(data.error || '浏览失败'), list)"));
 
 // ---------- 6.8 内置选择器：安卓「点好几次弹不出来 / 弹出来是空挂载」 ----------
 // 两个症状同源，且都会自我放大：
@@ -650,7 +650,7 @@ group('内置选择器：安卓重复点击与空挂载');
 
 // 列举期间必须有反馈。空列表在安卓上等几百毫秒到几秒，用户必然重复点击。
 check('列举期间显示「读取中…」（空列表会被当成没弹出，用户连点）',
-  /picker-empty">读取中…/.test(extractFunction(uiSrc, 'fetchTreeInto')));
+  extractFunction(uiSrc, 'fetchTreeInto').includes("render(message('读取中…'), list)"));
 
 // 面板节点只建一次（getElementById 复用）→ 重复点击只是重置 + 重新列举，
 // 并发旧响应由序号丢弃，最后一次点击必胜。
@@ -674,7 +674,7 @@ check('列举带序号，旧响应回来即丢弃（否则列表被拉回上一�
 
 // read_error 必须单独渲染，且样式上与「无子目录」可区分。
 check('read_error 单独渲染，不混进「无子目录」',
-  /if \(data\.read_error\) \{[\s\S]{0,300}?picker-empty picker-warn/.test(
+  /if \(data\.read_error\) \{[\s\S]{0,300}?message\(data\.read_error, true\)/.test(
     extractFunction(uiSrc, 'fetchTreeInto')));
 check('read_error 时仍允许 dir 模式确认当前目录（用户要的常正是该目录本身）',
   /okBtn\.disabled = pickerMode === 'file';/.test(extractFunction(uiSrc, 'fetchTreeInto')));
@@ -683,7 +683,7 @@ check('picker-warn 有区分样式（读不到 ≠ 空，前者是待解决的�
 check('picker-empty 长文案必须断行（termux-setup-storage 这串没有空格，不断行会撑破面板）',
   /\.picker-empty \{[\s\S]{0,220}?overflow-wrap: anywhere/.test(css));
 check('请求失败也走 picker-warn（服务不可达不能显示成「无子目录」）',
-  /读取失败：/.test(uiSrc) && /picker-empty picker-warn">读取失败/.test(uiSrc));
+  uiSrc.includes("render(message('读取失败：'") && uiSrc.includes("'无法连接服务'), true)"));
 check('外观背景选择器只显示图片文件',
   /let pickerMode = 'dir', pickerOnPick = null, pickerSel = '', pickerFileFilter = ''/.test(uiSrc) &&
   /openBuiltinPicker\(d\.start_path \|\| '', 'file',[\s\S]{0,260}?\}, 'image'\)/.test(uiSrc) &&
@@ -756,12 +756,12 @@ check('「.. 返回上一级」置顶，且由服务端给的 parent 驱动',
   /const parent = data\.parent \|\| '';/.test(uiSrc) &&
   /parent && parent !== \(data\.path \|\| ''\)/.test(uiSrc) &&
   /📂 \.\. 返回上一级/.test(uiSrc) &&
-  /className = 'picker-item picker-up'/.test(uiSrc) &&
+  uiSrc.includes("class: 'picker-item picker-up'") &&
   /fetchTreeInto\(picker, parent\)/.test(uiSrc));
 check('在根目录上不显示「..」（parent 为空即隐藏）',
   /if \(parent && parent !== \(data\.path \|\| ''\)\) \{/.test(uiSrc));
 check('空态提示排除「..」那一行（否则空目录看起来像漏了内容）',
-  /querySelectorAll\('\.picker-item:not\(\.picker-up\)'\)/.test(uiSrc) &&
+  uiSrc.includes('if (!dirs.length && !files.length)') &&
   !/if \(!list\.children\.length\)/.test(uiSrc));
 check('「..」行有区分样式（是导航不是目标）',
   /\.picker-item\.picker-up \{/.test(css));
@@ -786,7 +786,7 @@ check('设置列表用显示名，标识退到小字；侧栏明细同源（共�
   /function mcpTitle\(p\)/.test(uiSrc) &&
   /p\.display_name \+ '（' \+ p\.name \+ '）'/.test(extractFunction(uiSrc, 'mcpTitle')) &&
   /const label = p\.display_name \|\| p\.name;/.test(uiSrc) &&
-  /alias\.className = 'mi-alias'/.test(uiSrc) &&
+  uiSrc.includes("span('mi-alias', p.name)") &&
   /\.mi-name \.mi-alias \{/.test(css));
 check('启停 / 删除仍按内部标识（显示名只是文案，不能拿去定位）',
   /togglePlugin\(p\.name, !p\.configured\)/.test(uiSrc) &&
@@ -826,7 +826,7 @@ check('失败标记由结果和真实退出码决定，重复结果不会追加�
   extractFunction(uiSrc, 'settleToolResult').includes('activeTools.delete(key)') &&
   /result\.success === false \|\| \(command && command\.exit !== null && command\.exit !== 0\)/.test(uiSrc));
 check('没有结果的工具退回未知态',
-  extractFunction(uiSrc, 'finishToolRows').includes("row.dataset.state = 'unknown'"));
+  extractFunction(uiSrc, 'finishToolRows').includes("row._wbTool.status = 'unknown'") && uiSrc.includes('row.dataset.state = tool.status'));
 check('失败卡片用 danger 色，且 +N 徽标去色（避免「绿色成功」的错觉）',
   /\.msg-tool\.denied \{ color: var\(--danger\); \}/.test(css) &&
   /\.msg-tool\.denied \.diffstat\.add \{[^}]*color: var\(--text-dim\)/.test(css));
@@ -837,10 +837,10 @@ check('expireApprovals 作废待决审批并收起操作按钮',
   /function expireApprovals\(/.test(uiSrc) &&
   /\.msg-approval:not\(\.decided\):not\(\.expired\)/.test(uiSrc) &&
   extractFunction(uiSrc, 'expireApprovals').includes("card.classList.add('expired')") &&
-  /\.approval-btns[\s\S]*\.remove\(\)/.test(extractFunction(uiSrc, 'expireApprovals')));
+  uiSrc.includes("card.finishApproval('审批已结束')") && uiSrc.includes("!result && h('div', { class: 'approval-btns'"));
 check('提交审批后等服务端确认，已结束的卡片禁止提交',
-  /wrap\.classList\.contains\('expired'\) \|\| wrap\.classList\.contains\('decided'\) \|\| allow\.disabled/.test(uiSrc) &&
-  extractFunction(uiSrc, 'decide').includes('正在提交审批决定') &&
+  uiSrc.includes("pending || wrap.classList.contains('expired') || wrap.classList.contains('decided')") &&
+  extractFunction(uiSrc, 'decide').includes('pending = true') && uiSrc.includes('正在提交审批决定') &&
   !extractFunction(uiSrc, 'decide').includes('已允许') &&
   extractFunction(uiSrc, 'resolveApprovalCard').includes('已允许本次操作'));
 check('四个终止点都作废审批：idle / error / busy / ready',
@@ -987,7 +987,7 @@ check('浏览入口起点 = 工作区根，未选工作区给提示',
   /openBuiltinPicker\(workspaceRoot, 'file'/.test(uiSrc) &&
   /还没有选择工作区/.test(uiSrc));
 check('@文件路径提及只显示文件名（title 悬浮完整路径）',
-  uiSrc.indexOf("'at-mention'") > 0 && uiSrc.indexOf('s.title = body') > 0);
+  uiSrc.indexOf("'at-mention'") > 0 && uiSrc.indexOf('title: path ? body : null') > 0);
 check('@提及蓝色高亮样式契约（.at-mention 用 accent）',
   /\.at-mention\s*\{[^}]*color:\s*var\(--accent\)/.test(css));
 check('发送前 stage 区外文件到 attachments（/api/stage_file）',
@@ -997,7 +997,7 @@ check('分「技能」「内置插件」两组',
 check('技能显示 display_name、内置插件显示 @id 触发',
   /sk\.display_name \|\| sk\.name/.test(uiSrc) && /it\.builtin \? it\.id : \(it\.token \|\| it\.name\)/.test(uiSrc));
 check('分组标题不参与上下键选择（dataset.idx 对齐 atItems）',
-  /b\.dataset\.idx = String\(idx\)/.test(uiSrc) &&
+  uiSrc.includes("'data-idx': idx") &&
   /Number\(b\.dataset\.idx\) === atIdx/.test(uiSrc));
 check('数据按「每次新打开 @ 拉一次」缓存，不在输入时反复请求',
   /atLoadedFor !== cur\.start/.test(uiSrc) && /if \(!atData\) \{ loadAtData\(\); return; \}/.test(uiSrc));
@@ -1051,7 +1051,7 @@ check('prepareMentions 显式分开「发送文本」与「气泡显示文本」
 check('别名展开后重新加引号（路径含空白时不被切断）',
   /const real = fileAlias\.get\(part\);\s*\n\s*return real \? mentionToken\(real\) : part;/.test(uiSrc));
 check('气泡去掉引号、镜像层逐字原样（否则与 textarea 错位）',
-  /s\.textContent = shorten \? '@' \+ body : p;/.test(uiSrc));
+  uiSrc.includes("shorten ? '@' + name : p"));
 
 // 提及 token 切分：String.split 会把**所有**捕获组都塞进结果数组，正则里多一个分组
 // 就会把内容多切一份（引号内的名字曾被重复吐出来）。这里抽出真正则跑一遍。
@@ -1089,7 +1089,7 @@ check('隐藏 textarea 滚动条（滚动条会挤掉宽度 → 错位）',
 check('镜像层里渲染 @提及 时原样显示（不缩成文件名，否则与真实文字错位）',
   /renderUserText\(inputMirror, input\.value, \{ shortenPath: false \}\)/.test(uiSrc));
 check('末尾补零宽字符，保证以换行结尾时镜像也保留空行',
-  /inputMirror\.appendChild\(document\.createTextNode\('\\u200b'\)\)/.test(uiSrc));
+  uiSrc.includes("shorten ? null : '\\u200b'"));
 check('内容变化即重画：input 事件',
   /input\.addEventListener\('input', function \(\) \{\s*\n?\s*syncInputMirror\(\)/.test(uiSrc));
 check('滚动位置同步：scroll 事件',
@@ -1164,8 +1164,8 @@ check('busy 帧：先按归属分流，后台会话的 busy 一行视图状态�
   uiCase('busy').indexOf('resetSubagentCards()') &&
   uiCase('busy').indexOf('frameIsMine(ev)') < uiCase('busy').indexOf('showThinking()'));
 check('idle 帧：先摘运行态，再按归属决定要不要做 DOM 收尾',
-  uiCase('idle').includes('runningSessions.delete(') &&
-  uiCase('idle').indexOf('runningSessions.delete(') < uiCase('idle').indexOf('clearRunVisuals()'));
+  uiCase('idle').includes('sessionState.finish(') &&
+  uiCase('idle').indexOf('sessionState.finish(') < uiCase('idle').indexOf('clearRunVisuals()'));
 check('session 帧：只认本视图的，别把用户拽去别的会话',
   // 原来判据是「没在跑就照单全收」：视图停在 A、B 起跑发来 session(B)，
   // 视图就被拽到 B。合法场景只有两个 —— 新建会话（sessionID 为空）
@@ -1178,7 +1178,7 @@ check('流式片段按会话分桶，切回正在跑的会话不丢最后一截'
   uiCase('reasoning').includes('streamOf(') &&
   extractFunction(uiSrc, 'replayHistory').includes('streams.get('));
 check('运行态是集合而不是单个 id（单 id 记不住「同时有两个在跑」）',
-  /let runningSessions = new Set\(\)/.test(uiSrc) &&
+  uiSrc.includes('const runningSessions = new Set()') &&
   !/let runSessionID = /.test(uiSrc) &&
   !/^  let running = false;$/m.test(uiSrc));
 check('两种运行态语义必须分开：当前视图在跑 vs 本连接有任务在跑',
@@ -1245,7 +1245,7 @@ check('菜单名为「Skills和技能」（子菜单确实两类都列）',
 check('子菜单两类都列：技能（@slug）+ 内置插件（@id）',
   /fetch\('\/api\/skills'\)/.test(extractFunction(uiSrc, 'renderMoreSkills')) &&
   /fetch\('\/api\/builtin-plugins'\)/.test(extractFunction(uiSrc, 'renderMoreSkills')) &&
-  /insertIntoInput\('@' \+ sk\.name\)/.test(uiSrc));
+  uiSrc.includes("at: ['@' + sk.name, ...reqArgs]") && uiSrc.includes("insertIntoInput(item.at)"));
 check('Skills和技能 子菜单向右展开',
   /popup popup-right/.test(htmlSrc) && /\.popup\.popup-right\s*\{[^}]*left:\s*calc\(100% \+/.test(css));
 check('添加文件按平台分流：Windows 资源管理器 / 其他内置选择器',
@@ -1291,7 +1291,7 @@ check('图标状态跟随弹层实际显隐（防停在 ✕）',
   /if \(visible !== moreOpen\) syncMoreIcon\(visible\)/.test(uiSrc));
 check('Esc 关闭', /e\.key === 'Escape' && moreOpen/.test(uiSrc));
 check('技能点选插入 @技能名（复用 @ 提及语义）',
-  /insertIntoInput\('@' \+ sk\.name\)/.test(uiSrc));
+  uiSrc.includes("at: ['@' + sk.name, ...reqArgs]") && uiSrc.includes("insertIntoInput(item.at)"));
 check('样式契约：禁用态 / 选中态 / 右展子菜单',
   /\.picker-actions button:disabled\s*\{/.test(css) &&
   /\.picker-item\.sel\s*\{/.test(css) &&
@@ -1371,7 +1371,7 @@ check('旧三 Tab 残迹清零（HTML 无 mtab，ui.js 无 showMTab / renderMode
   !/renderModelItems|renderProviders/.test(uiSrc));
 check('「模型」导航项：自己切页面高亮并拉取三栏数据',
   /\$\('#nav-models'\)\.addEventListener\('click'/.test(uiSrc) &&
-  /nav-models'\)\.addEventListener\('click'[\s\S]{0,560}?p\.id === 'page-models'[\s\S]{0,90}?loadModelViews\(\)/.test(uiSrc));
+  /nav-models'\)\.addEventListener\('click'[\s\S]{0,560}?CFGApp\.navigate\('models'\)[\s\S]{0,90}?loadModelViews\(\)/.test(uiSrc));
 check('供应商侧栏：全部模型 + 未归属伪分组，齿轮进供应商详情',
   /function renderProvSide/.test(uiSrc) &&
   /provItem\(ALL, '全部模型'/.test(uiSrc) &&
@@ -1400,12 +1400,12 @@ check('批量保存逐条走 /api/models/save，未指明字段沿用条目现�
   /api\('\/api\/models\/save', \{ method: 'POST', body: batchBodyFor\(m, patch\) \}/.test(uiSrc));
 check('批量能力是四态（不修改 / 不声明 / 支持 / 不支持），「不修改」不下发字段',
   /function buildCapSeg4/.test(uiSrc) &&
-  /\['keep', '不修改'\], \['unset', '不声明'\], \['yes', '支持'\], \['no', '不支持'\]/.test(uiSrc) &&
-  /if \(state === 'keep'\) return undefined/.test(uiSrc));
+  uiSrc.includes("choices.unshift(['keep', '不修改', undefined])") &&
+  uiSrc.includes('let state = batch ? undefined : value ?? null'));
 check('批量删除有内联确认，且提示「包含当前生效模型」',
   /function batchDelete/.test(uiSrc) &&
   /其中包含当前生效模型/.test(uiSrc) &&
-  /delConfirm\.disabled = !ids\.length/.test(uiSrc));
+  uiSrc.includes('disabled: !ids.length'));
 check('详情页密钥可直接改：挂供应商改共享密钥（key_touched 先落供应商再存模型）',
   /function buildKeyControl/.test(uiSrc) &&
   /buildKeyControl\(prov \|\| m\)/.test(uiSrc) &&
@@ -1417,17 +1417,17 @@ check('测试连接用「所见即所得」的密钥：挂供应商时也带三�
   /body\.probe_context = true/.test(uiSrc));
 check('能力三态：不声明 / 支持 / 不支持，get() 返回 null / true / false',
   /function buildCapSeg/.test(uiSrc) &&
-  /if \(state === 'yes'\) return true/.test(uiSrc) &&
-  /if \(state === 'no'\) return false/.test(uiSrc) &&
-  /return null; \/\/ 不声明/.test(uiSrc));
+  uiSrc.includes("['yes', '支持', true]") &&
+  uiSrc.includes("['no', '不支持', false]") &&
+  uiSrc.includes("['unset', '不声明', null]"));
 check('RPM：0 与未设置都回填成空框；无条件下发数值（0 = 不限制）',
-  /mkInput\('number', m\.rpm > 0 \? String\(m\.rpm\) : ''/.test(uiSrc) &&
+  uiSrc.includes("value: rpm > 0 ? String(rpm) : ''") &&
   /rpm: Math\.max\(0, parseInt\(rpmIn\.value, 10\) \|\| 0\)/.test(uiSrc));
 check('上下文档位：1M/512K/256K/128K 与 384K/256K/128K 预设，chips 同步高亮',
   /CTX_PRESETS_IN = \[1048576, 524288, 262144, 131072\]/.test(uiSrc) &&
   /CTX_PRESETS_OUT = \[393216, 262144, 131072\]/.test(uiSrc) &&
   /function buildCtxPicker/.test(uiSrc) &&
-  /classList\.toggle\('on', Number\(b\.dataset\.v\) === v\)/.test(uiSrc));
+  uiSrc.includes("Number(value) === v ? ' on' : ''"));
 check('刷新出口：refreshModelViews 置假 modelsLoaded 并同步主界面；loadModelViews 不动它',
   /function refreshModelViews\(\) \{\s*modelsLoaded = false;/.test(uiSrc) &&
   /function loadModelViews\(\) \{\s*return loadLibrary\(\)/.test(uiSrc) &&
@@ -1439,8 +1439,8 @@ check('获取上游模型列表：discover + save_batch，已在库的标「已�
   /function discoverForNew/.test(uiSrc) &&
   /api\('\/api\/models\/discover'/.test(uiSrc) &&
   /api\('\/api\/models\/save_batch'/.test(uiSrc) &&
-  /cb\.disabled = !!m\.in_library/.test(uiSrc) &&
-  /disc-badge', '已在库'/.test(uiSrc));
+  uiSrc.includes('disabled: !!m.in_library') &&
+  uiSrc.includes("class: 'disc-badge' }, '已在库'"));
 check('窄屏单栏下钻：show-prov / show-models / show-detail 与返回键',
   /function m3Show/.test(uiSrc) &&
   /m3\.classList\.toggle\('show-detail', pane === 'detail'\)/.test(uiSrc) &&
@@ -1468,7 +1468,7 @@ check('连接信息提示是灰字不是文本框（没边框/底色，它不是
   !/#page-models \.me-inherit \{[^}]*background:/.test(cssCode));
 check('视频能力标注去掉「原生透传」（那是实现细节，不是用户要判断的事）',
   !/视频能力（原生透传）/.test(uiSrc) &&
-  /field\('视频能力', video\.node\)/.test(uiSrc));
+  /field\('视频能力', controlHost\(video\.node\)\)/.test(uiSrc));
 
 
 // ---------------------------------------------------------------------------
@@ -1512,9 +1512,9 @@ check('切回运行中会话补渲染未落盘片段（读该会话自己的桶�
 // 运行态必须**无条件**摘除。原实现用一句 `if (session_id !== sessionID) break;`
   // 把「摘运行态」和「DOM 收尾」一起挡掉，别的会话跑完后运行态永远清不掉。
 check('idle 复位运行态并撤销转圈（运行态无条件摘除）',
-  uiCase('idle').includes('runningSessions.delete(') &&
-  uiCase('idle').includes('streams.delete(') &&
-  uiCase('idle').indexOf('runningSessions.delete(') < uiCase('idle').indexOf('clearRunVisuals()'));
+  uiCase('idle').includes('sessionState.finish(') &&
+  uiSrc.includes('streams.delete(id)') &&
+  uiCase('idle').indexOf('sessionState.finish(') < uiCase('idle').indexOf('clearRunVisuals()'));
 // HITL 审批可能来自用户切走的后台会话：服务端必须带上 session_id，前端要标注来源。
 const wsHandlerSrc = fs.readFileSync(
   path.join(__dirname, '..', '..', 'pkg', 'server', 'ws_handler.go'), 'utf8');
@@ -1568,12 +1568,12 @@ check('拖拽 / 点档后落盘记忆',
   /saveThinking\(\);\s*\n\s*syncLevelUI\(\);/.test(uiSrc));
 check('枚举档用可拖动、键盘可访问且可点击文字档位的滑条',
   /function buildSteppedSlider\(spec\)/.test(uiSrc) &&
-  /class="wb-effort-track" role="slider"/.test(uiSrc) &&
+  uiSrc.includes("class: 'wb-effort-track', role: 'slider'") &&
   // 拖动监听挂在 document 上（指针移出滑条也不断），滑条自身只负责 pointerdown
   /document\.addEventListener\('pointerup', onDocUp\)/.test(uiSrc) &&
   /document\.addEventListener\('pointermove', onDocMove\)/.test(uiSrc) &&
   /track\.addEventListener\('keydown',/.test(uiSrc) &&
-  /button\.addEventListener\('click', function \(\) \{ commit\(index\); \}\)/.test(uiSrc));
+  uiSrc.includes('onClick: () => commit(i)'));
 check('steps 模式用服务端 label 显示（None/Minimal/…/Xhigh/Max），none 不再中文化成「关闭」',
   // none 是真实下发的档位，中文化成「关闭」会和「不设置」混淆
   /hit\.label \|\| capitalizeFirst\(hit\.value\)/.test(uiSrc) &&
@@ -1596,7 +1596,7 @@ check('归档页按项目分组渲染（arch-group）',
   /function renderArchived\(items\)[\s\S]{0,1200}?const groups = new Map\(\)/.test(uiSrc) &&
   /arch-group-head/.test(uiSrc));
 check('组头有「恢复整个项目」按钮',
-  /restore\.textContent = '恢复整个项目'/.test(uiSrc));
+  uiSrc.includes("onClick: () => restoreWorkspace(ws, list.length) }, '恢复整个项目'"));
 check('恢复走 /api/workspaces + archive:false',
   /function restoreWorkspace\(ws, n\)[\s\S]{0,300}?JSON\.stringify\(\{ workspace: ws, archive: false \}\)/.test(uiSrc));
 check('恢复后刷新归档页与侧栏，失败有提示',
@@ -1669,7 +1669,7 @@ check('重试文案带次数与原因摘要',
   /maxAttempts > 0/.test(uiSrc) &&
   /次 · ' \+ brief/.test(uiSrc));
 check('完整原因保留在可展开的详情里',
-  /classList\.toggle\('show'\)/.test(uiSrc) && /'原因：' \+ \(reason \|\| '未知错误'\)/.test(uiSrc));
+  uiSrc.includes("class: 'retry-reason' + (expanded ? ' show' : '')") && /'原因：' \+ \(reason \|\| '未知错误'\)/.test(uiSrc));
 check('重试事件把 attempt/max_attempts 透传给 addRetry',
   /addRetry\(ev\.error \|\| '', Number\(ev\.attempt\) \|\| 0, Number\(ev\.max_attempts\) \|\| 0\)/.test(uiSrc));
 check('样式契约：详情小标签 + 可点击手型',
@@ -1698,13 +1698,25 @@ check('禁用 WebView 默认点击遮罩，不改动全局焦点轮廓',
 group('删除菜单原位确认');
 {
   const menus = [];
-  const document = {
-    createElement: function () {
+  const preact = require('../dist/preact.js');
+  const previousDocument = global.document;
+  const previousDebounce = preact.options.debounceRendering;
+  preact.options.debounceRendering = update => update();
+  const document = global.document = {
+    createElementNS(ns, tag) { return this.createElement(tag); },
+    createTextNode(data) { return { data }; },
+    createElement(localName) {
       return {
-        children: [], style: {}, offsetWidth: 100,
-        appendChild: function (child) { this.children.push(child); },
-        addEventListener: function (type, fn) { this[type] = fn; },
-        remove: function () { this.removed = true; },
+        localName, childNodes: [], style: {}, offsetWidth: 100, onclick: null,
+        get children() { return this.childNodes; },
+        get textContent() { return this.childNodes.map(n => n.data).join(''); },
+        insertBefore(child, anchor) {
+          const at = this.childNodes.indexOf(anchor);
+          this.childNodes.splice(at < 0 ? this.childNodes.length : at, 0, child);
+        },
+        setAttribute(name, value) { this[name] = value; },
+        addEventListener(type, fn) { this[type] = () => fn.call(this, { type }); },
+        remove() { this.removed = true; },
       };
     },
   };
@@ -1712,9 +1724,11 @@ group('删除菜单原位确认');
     closest: function () { return { appendChild: function (menu) { menus.push(menu); } }; },
     getBoundingClientRect: function () { return { right: 200, bottom: 40 }; },
   };
-  const api = new Function('document', 'let openMenu = null;\n' +
+  const api = new Function('document', 'preact',
+    'const {h, render, Component} = preact; let openMenu = null;\n' +
+    uiSrc.slice(uiSrc.indexOf('class MenuAction'), uiSrc.indexOf('function showInlineMenu')) +
     extractFunction(uiSrc, 'closeInlineMenu') + '\n' +
-    extractFunction(uiSrc, 'showInlineMenu') + '\nreturn {show: showInlineMenu, close: closeInlineMenu};')(document);
+    extractFunction(uiSrc, 'showInlineMenu') + '\nreturn {show: showInlineMenu, close: closeInlineMenu};')(document, preact);
   ['永久删除', '删除项目'].forEach(function (label) {
     let calls = 0;
     const items = [{ label: label, danger: true, confirmDelete: true, fn: function () { calls++; } }];
@@ -1738,6 +1752,8 @@ group('删除菜单原位确认');
   api.show(anchor, [{ label: '归档', fn: function () { calls++; } }]);
   menus[menus.length - 1].children[0].click();
   check('其他菜单操作仍单击执行', calls === 1);
+  global.document = previousDocument;
+  preact.options.debounceRendering = previousDebounce;
   const sidebar = uiSrc.slice(uiSrc.indexOf('class SessionRow'), uiSrc.indexOf('function syncRunBadges'));
   check('项目和会话删除均启用原位确认',
     /label: '删除项目', danger: true, confirmDelete: true/.test(sidebar) &&
@@ -1817,13 +1833,13 @@ check('编辑态就地展开在目标气泡里（不再借用底部输入框）'
   // 待编辑文本不再进底部输入框（那里只负责新任务）
   !/setInputValue\(text\);/.test(extractFunction(uiSrc, 'startEditMessage')) &&
   // 气泡内是输入框 + 右侧的取消 / 发送
-  /className = 'wb-inline-input'/.test(uiSrc) &&
-  /className = 'wb-inline-btn primary'/.test(uiSrc));
+  /class: 'wb-inline-input'/.test(uiSrc) &&
+  /class: 'wb-inline-btn primary'/.test(uiSrc));
 check('取消会把气泡还原成普通展示态，并收回底部输入区',
   (function () {
     const fn = extractFunction(uiSrc, 'exitEditMode');
     return /state\.bubble\.classList\.remove\('wb-editing'\)/.test(fn) &&
-      /state\.nodes\.forEach/.test(fn) &&
+      /renderUserText\(state\.bubble, state\.original\)/.test(fn) &&
       /document\.body\.classList\.remove\('wb-editing-message'\)/.test(fn);
   })());
 check('编辑态下按发送走编辑重发，而非普通新消息',
@@ -2238,8 +2254,8 @@ check('供应商详情里有「获取模型列表」，就地展开不弹窗',
   /button\('获取模型列表', 'btn ghost', fetchUpstream\)/.test(uiSrc) &&
   /el\('div', 'disc-panel hidden'\)/.test(uiSrc));
 check('获取到的模型可勾选并批量入库（按供应商归类，已在库的禁用）',
-  /discPick\[m\.id\]/.test(uiSrc) &&
-  /cb\.disabled = !!m\.in_library/.test(uiSrc) &&
+  uiSrc.includes('checked: !!selected[m.id]') &&
+  uiSrc.includes('disabled: !!m.in_library') &&
   /provider_id: p\.id/.test(uiSrc) &&
   /\/api\/models\/save_batch/.test(uiSrc));
 check('模型列表：行内展示 id · 上下文 · RPM · 归属（组内一眼可比）',
@@ -2315,11 +2331,11 @@ check('归档会话的「永久删除」也有二次确认',
   /label: '永久删除', danger: true, confirmDelete: true, fn: \(\) => deleteSession/.test(uiSrc) &&
   /label: '永久删除', danger: true, confirmDelete: true, fn: function \(\) \{[\s\S]{0,120}?api\/sessions\?id=/.test(uiSrc));
 check('MCP 插件删除改为原位二次确认（曾一点即删）',
-  /mkBtn\('确认删除', 'confirming'/.test(uiSrc) &&
+  uiSrc.includes("'确认删除', () => this.submit()") && uiSrc.includes('h(ConfirmDelete, { remove })') &&
   /deletePlugin\(p\.name\)/.test(uiSrc));
 check('记忆删除不再用浏览器 confirm，改原位确认',
   !/confirm\('删除这条记忆/.test(uiSrc) &&
-  /className = 'label-btn confirming'/.test(uiSrc));
+  uiSrc.includes("h(ConfirmDelete, { cls: 'label-btn', remove })"));
 check('「确认删除」危险色样式覆盖 .label-btn（记忆/插件行不在 .mi-actions 内）',
   /\.label-btn\.confirming \{[^}]*color: var\(--danger\)/.test(css));
 
@@ -2333,16 +2349,16 @@ check('档位标签按二进制 K 渲染（256K→262144、384K→393216）',
   /function fmtCtxSlot\(n\)/.test(uiSrc) &&
   /n % 1048576 === 0/.test(uiSrc) && /n % 1024 === 0/.test(uiSrc));
 check('保留数字输入框（非整档的既有值不会被静默改掉）',
-  /var num = mkInput\('number'\)/.test(uiSrc) &&
-  /num\.value = String\(Number\(current\) \|\| fallback\)/.test(uiSrc));
+  uiSrc.includes("type: 'number', class: 'ctx-num'") &&
+  uiSrc.includes('let value = String(Number(current) || fallback)'));
 check('档位做成**直接点击**的按钮（不是下拉、不弹层）',
-  /el\('button', 'ctx-chip', fmtCtxSlot\(v\)\)/.test(uiSrc) &&
-  /b\.addEventListener\('click', function \(\) \{ num\.value = String\(v\); sync\(\); \}\)/.test(uiSrc) &&
+  uiSrc.includes("class: 'ctx-chip'") &&
+  uiSrc.includes('onClick: () => update(String(v))') &&
   !/CTX_CUSTOM/.test(uiSrc) &&
   !/buildCtxPicker[\s\S]{0,900}?el\('select'\)/.test(uiSrc));
 check('输入值命中某档时该档高亮（否则看不出当前是哪个档）',
-  /function sync\(\)[\s\S]{0,200}?classList\.toggle\('on', Number\(b\.dataset\.v\) === v\)/.test(uiSrc) &&
-  /num\.addEventListener\('input', sync\)/.test(uiSrc));
+  uiSrc.includes("Number(value) === v ? ' on' : ''") &&
+  uiSrc.includes('onInput: e => update(e.currentTarget.value)'));
 check('表单不再直接读写 mf-ctx-in / mf-ctx-out 的值（统一走控件）',
   !/getElementById\('mf-ctx-in'\)\.value/.test(uiSrc) &&
   !/getElementById\('mf-ctx-out'\)\.value/.test(uiSrc) &&
@@ -2350,7 +2366,7 @@ check('表单不再直接读写 mf-ctx-in / mf-ctx-out 的值（统一走控件�
   /ctx_out: ctxOut\.value\(\),/.test(uiSrc));
 check('回填走控件的 set（否则输入框不会更新）',
   /if \(got > 0\) ctxIn\.set\(got\)/.test(uiSrc) &&
-  /set: function \(v\) \{ num\.value = String\(Number\(v\) \|\| fallback\); sync\(\); \}/.test(uiSrc));
+  uiSrc.includes('set: v => update(String(Number(v) || fallback))'));
 check('就地编辑模型也用同一套控件',
   /var ctxIn = buildCtxPicker\(m\.ctx_in, CTX_PRESETS_IN, 262144\)/.test(uiSrc) &&
   /var ctxOut = buildCtxPicker\(m\.ctx_out, CTX_PRESETS_OUT, 131072\)/.test(uiSrc));
@@ -2373,16 +2389,16 @@ check('模型条目下发解析好的 provider_name（供弹层显示来源）',
   /"provider_name":\s*provName/.test(cfgModelsGoSrc) &&
   /if p, ok := ps\.Find\(raw\.ProviderID\); ok \{/.test(cfgModelsGoSrc));
 check('模型弹层按「供应商 ↓ 显示名称」两行渲染',
-  /const pv = document\.createElement\('span'\);\s*\n\s*pv\.className = 'pop-opt-prov'/.test(uiSrc) &&
-  /nm\.className = 'pop-opt-name'/.test(uiSrc) &&
+  uiSrc.includes("class: 'pop-opt-prov' }, m.provider_name") &&
+  uiSrc.includes("class: 'pop-opt-name' }, m.name || m.id") &&
   /\.pop-opt-prov\s*\{/.test(css) && /\.pop-opt-name\s*\{/.test(css));
 check('模型弹层两段式：顶部**单独**的供应商选择器（不再「模型和供应商一起选中」）',
   /let modelProvFilter = ''/.test(uiSrc) &&
   /let provListOpen = false/.test(uiSrc) &&
-  /className = 'pop-prov-row'/.test(uiSrc) &&
-  /lbl\.textContent = '供应商'/.test(uiSrc) &&
+  uiSrc.includes("option('pop-prov-row'") &&
+  uiSrc.includes("class: 'pop-prov-label' }, '供应商'") &&
   // 点供应商项：切 filter 并收起列表
-  /item\.addEventListener\('click', function \(e\) \{\s*e\.stopPropagation\(\);\s*modelProvFilter = p\.id;\s*provListOpen = false/.test(uiSrc));
+  uiSrc.includes('modelProvFilter = id || null; provListOpen = false;') && uiSrc.includes('e.stopPropagation(); action(); renderModelPop()'));
 check('模型列表只显示当前供应商下的条目（按 provider_id 过滤）',
   /curProvId \|\| m\.provider_id === curProvId/.test(uiSrc));
 check('切换模型时把供应商过滤同步到该模型的供应商（上下两段始终一致）',
@@ -2401,7 +2417,7 @@ check('⚠️ 弹层供应商列表从 modelChoices 推导，不依赖 providers
     const j = uiSrc.indexOf('\n  }', i);
     const raw = i >= 0 && j > i ? uiSrc.slice(i, j) : '';
     const body = raw.replace(/\/\/[^\n]*/g, '');
-    return body.indexOf('providersCache') < 0 && /seenProv\[key\]/.test(body);
+    return !body.includes('providersCache') && body.includes('for (const m of modelChoices)') && body.includes('providers.set(id,');
   })());
 check('「供应商行」与「供应商列表」两个新元素的样式',
   /\.pop-prov-row\s*\{/.test(css) &&
@@ -3140,7 +3156,7 @@ check('清空视图时分组引用一并作废（节点已被 innerHTML 销毁�
 check('用 <details> 实现，与思考过程折叠块同一套做法', (function () {
   const g = extractFunction(uiSrc, 'createExploreGroup');
   return /document\.createElement\('details'\)/.test(g) &&
-    /document\.createElement\('summary'\)/.test(g) &&
+    g.includes("h('summary'") &&
     /\.msg-explore\s*\{/.test(css) &&
     /\.msg-explore summary::after/.test(css) &&
     /\.msg-explore \.explore-body\s*\{[^}]*flex-direction:\s*column/.test(css);
@@ -3162,19 +3178,21 @@ check('新建供应商提供六个预设，切换清空密钥并恢复自定义�
       appendChild(child) { this.children.push(child); },
       setAttribute() {}, addEventListener(event, fn) { this[event] = fn; } };
   }
-  const factory = new Function('el', ['mkInput', 'buildKeyControl', 'providerPresetSelect']
-    .map(name => extractFunction(uiSrc, name)).join('\n') +
-    '\nreturn {buildKeyControl, providerPresetSelect};')(element);
-  const key = factory.buildKeyControl(null);
+  const providerPresetSelect = new Function('el', extractFunction(uiSrc, 'providerPresetSelect') +
+    '\nreturn providerPresetSelect;')(element);
+  const key = {
+    variable: 'MY_API_KEY', plain: '', changed: false,
+    name() { return this.variable; }, value() { return this.plain; }, touched() { return this.changed; },
+    resetForProvider(variable) { this.variable = variable; this.plain = ''; this.changed = true; }
+  };
   const name = {value: '我的供应商'}, url = {value: 'https://example.org'}, proto = {value: 'anthropic'};
-  key.node.children[1].value = 'MY_API_KEY';
-  const select = factory.providerPresetSelect(name, url, proto, key);
+  const select = providerPresetSelect(name, url, proto, key);
   if (select.children.map(o => o.text).join(',') !== '自定义,DeepSeek,OpenAI,Google,Kimi,GLM,MiniMax') return false;
   const hosts = ['api.deepseek.com', 'api.openai.com/v1', 'generativelanguage.googleapis.com/v1beta/openai',
     'api.moonshot.cn/v1', 'open.bigmodel.cn/api/paas/v4', 'api.minimax.cn/v1'];
   const keys = ['DEEPSEEK', 'OPENAI', 'GEMINI', 'MOONSHOT', 'ZHIPUAI', 'MINIMAX'];
   for (const [i, option] of select.children.slice(1).entries()) {
-    key.node.children[2].children[0].value = 'test-only';
+    key.plain = 'test-only';
     select.value = option.value;
     select.change();
     if (name.value !== option.text || url.value !== 'https://' + hosts[i] || proto.value !== 'openai' ||
@@ -3184,14 +3202,14 @@ check('新建供应商提供六个预设，切换清空密钥并恢复自定义�
   select.change();
   return name.value === '我的供应商' && url.value === 'https://example.org' &&
     key.name() === 'MY_API_KEY' && proto.value === 'anthropic' &&
-    /if \(isNew\) \{\s*form.appendChild\(field\('供应商预设'/.test(extractFunction(uiSrc, 'openProviderDetail'));
+    extractFunction(uiSrc, 'openProviderDetail').includes("isNew && field('供应商预设'");
 })());
 check('供应商编辑移除停用复选框，保存沿用已有状态', (function () {
   const detail = extractFunction(uiSrc, 'openProviderDetail');
   return !detail.includes('停用该供应商') && detail.includes('disabled: !!(p && p.disabled)');
 })());
 check('两种密钥模式只显示一个输入框，明文框预留显示按钮空间',
-  extractFunction(uiSrc, 'buildKeyControl').includes("eyeWrap.hidden = src !== 'plain'") &&
+  extractFunction(uiSrc, 'buildKeyControl').includes("hidden: src !== 'plain'") &&
   /\.key-eye-wrap input\s*\{ padding-inline-end: 60px; \}/.test(cssCode));
 check('批量管理的选中态使用成对的前景与背景色',
   extractFunction(uiSrc, 'setBatchMode').includes("btn.setAttribute('aria-pressed', String(on))") &&
@@ -3232,7 +3250,7 @@ check('技能管理页支持分层徽标、新建/编辑、导入导出 .zip 与
   /function openSkillEditor/.test(uiSrc) &&
   /\/api\/skills\/import/.test(uiSrc) &&
   /\/api\/skills\/export/.test(uiSrc) &&
-  /确认删除\?/.test(uiSrc));
+  uiSrc.includes("h(ConfirmDelete, { cls: 'sk-btn danger', remove })"));
 check('常规页提供系统自检（/api/doctor）与用量统计（/api/cost，含当前会话与合计行）且表格可横向滚动',
   /\/api\/doctor/.test(uiSrc) &&
   /\/api\/cost/.test(uiSrc) &&

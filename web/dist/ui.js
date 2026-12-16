@@ -3,6 +3,7 @@
 (function () {
   // ---------- 工具 ----------
   function $(sel) { return document.querySelector(sel); }
+  const { h, render, Component } = window.preact;
   let workbench = null;
 
   // hideWithAnim 统一退场：先播 .leaving 动画（约 .1s），结束后再真正 hidden。
@@ -151,7 +152,8 @@
   let sessionModelId = ''; // 当前会话绑定的独立模型 ID（空 = 跟随全局默认）
   let sessionModelName = '';
   let modelSwitchScope = 'session'; // session（仅本会话） | global（全局默认）
-  const lastSeqBySession = new Map(); // 每个会话已接收到的最新 event_seq（重连补放用）
+  const sessionState = window.createSessions();
+  const { lastSeqBySession, streams, runningSessions } = sessionState; // 每个会话已接收到的最新 event_seq（重连补放用）
 
   const modelBtn = $('#model-btn');
   const modelPop = $('#model-pop');
@@ -285,206 +287,74 @@
   let provListOpen = false;   // 供应商列表是否展开
 
   function renderModelPop() {
-    modelList.innerHTML = '';
     const effectiveScope = sessionID ? modelSwitchScope : 'global';
     const currentTargetId = (effectiveScope === 'session' && sessionModelId) ? sessionModelId : model;
     const activeInLib = !!currentTargetId && (!!sessionModelId || modelInLib);
     const activeEntry = activeInLib ? modelChoices.find(function (m) { return m.id === currentTargetId; }) : null;
     const activeProvId = activeEntry ? activeEntry.provider_id : '';
 
-    // ---- 切换范围选择（仅本会话 / 全局默认）----
-    if (sessionID && modelChoices.length) {
-      const scopeBar = document.createElement('div');
-      scopeBar.className = 'pop-scope-bar';
-      [
-        { k: 'session', label: '仅本会话', tip: '只切换当前对话使用的模型，不影响全局默认与后台会话' },
-        { k: 'global', label: '全局默认', tip: '修改新会话与未绑定会话的默认模型' },
-      ].forEach(function (it) {
-        const sb = document.createElement('button');
-        sb.type = 'button';
-        sb.className = 'pop-scope-btn' + (effectiveScope === it.k ? ' active' : '');
-        sb.textContent = it.label;
-        sb.title = it.tip;
-        sb.addEventListener('click', function (e) {
-          e.stopPropagation();
-          modelSwitchScope = it.k;
-          renderModelPop();
-        });
-        scopeBar.appendChild(sb);
-      });
-      modelList.appendChild(scopeBar);
-    }
-
-    // ---- 常用固定模型快捷条 ----
-    const validPinned = pinnedModels
-      .map(function (id) { return modelChoices.find(function (m) { return m.id === id; }); })
-      .filter(Boolean);
-    if (validPinned.length) {
-      const pinBar = document.createElement('div');
-      pinBar.className = 'pop-pinned-bar';
-      const pinLbl = document.createElement('div');
-      pinLbl.className = 'pop-pinned-label';
-      pinLbl.textContent = '常用模型';
-      pinBar.appendChild(pinLbl);
-      validPinned.forEach(function (m) {
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        const isSel = currentTargetId === m.id;
-        chip.className = 'pop-pin-chip' + (isSel ? ' selected' : '');
-        chip.textContent = m.name || m.id;
-        chip.title = (m.name || m.id) + '（' + m.id + '）';
-        chip.addEventListener('click', function () {
-          if (effectiveScope === 'session' && sessionID) switchSessionModel(m.id);
-          else switchActiveModel(m.id);
-        });
-        pinBar.appendChild(chip);
-      });
-      modelList.appendChild(pinBar);
-    }
-
-    // 供应商列表**从 modelChoices 推导**，不依赖 providersCache。
-    // ⚠️ providersCache 只在设置页 loadLibrary() 时填充，主界面从没加载过它 ——
-    // 早先直接用 providersCache，结果顶段供应商行在主界面**根本不渲染**（实测为 null）。
-    // 从模型条目推导还有个好处：只列出真正挂了模型的供应商，没有空条目。
-    const provList = [];
-    const seenProv = {};
-    modelChoices.forEach(function (m) {
+    const providers = new Map();
+    const byId = new Map();
+    for (const m of modelChoices) {
+      byId.set(m.id, m);
       const id = m.provider_id || '';
-      const key = id || ('\u0000orphan\u0000' + (m.id || ''));
-      if (seenProv[key]) return;
-      seenProv[key] = 1;
-      provList.push({ id: id, name: m.provider_name || '' });
-    });
-
-    // 当前显示的供应商：用户在弹层里挑的 → 失效则退回当前生效模型的供应商 → 再退回第一个
-    const curProvId = modelProvFilter || activeProvId || (modelChoices[0] && modelChoices[0].provider_id) || '';
-    const curProv = provList.find(function (p) { return p.id === curProvId; }) || null;
-
-    // ---- 顶部：供应商行（独立的一段，可点击切换）----
-    if (provList.length) {
-      const provRow = document.createElement('button');
-      provRow.type = 'button';
-      provRow.className = 'pop-prov-row';
-      const lbl = document.createElement('span');
-      lbl.className = 'pop-prov-label';
-      lbl.textContent = '供应商';
-      const nm = document.createElement('span');
-      nm.className = 'pop-prov-name';
-      nm.textContent = (curProv && (curProv.name || curProv.id)) || '未选择';
-      const arrow = document.createElement('span');
-      arrow.className = 'pop-prov-arrow';
-      arrow.textContent = provListOpen ? '▴' : '▾';
-      provRow.appendChild(lbl);
-      provRow.appendChild(nm);
-      provRow.appendChild(arrow);
-      provRow.addEventListener('click', function (e) {
-        e.stopPropagation();
-        provListOpen = !provListOpen;
-        renderModelPop();
-      });
-      modelList.appendChild(provRow);
-
-      // 展开时列出所有供应商，选中的高亮 —— 点一个就切 filter 并收起
-      if (provListOpen) {
-        const list = document.createElement('div');
-        list.className = 'pop-prov-list';
-        provList.forEach(function (p) {
-          const item = document.createElement('button');
-          item.type = 'button';
-          item.className = 'pop-prov-item' + (p.id === curProvId ? ' selected' : '');
-          item.textContent = p.name || p.id;
-          item.addEventListener('click', function (e) {
-            e.stopPropagation();
-            modelProvFilter = p.id;
-            provListOpen = false;
-            renderModelPop();
-          });
-          list.appendChild(item);
-        });
-        modelList.appendChild(list);
-      }
+      providers.set(id, m.provider_name || id || '全部模型');
     }
-
-    // ---- 模型列表：只显示当前供应商下的 ----
-    const filtered = modelChoices.filter(function (m) {
-      return !curProvId || m.provider_id === curProvId;
-    });
-    // 当前列表已经全在同一供应商下，组内不必重复供应商名 —— 只在首条显示
-    let lastProvName = '';
-    filtered.forEach(function (m) {
-      const row = document.createElement('div');
-      row.className = 'pop-opt-row';
-      const b = document.createElement('button');
-      b.type = 'button';
-      const active = activeInLib && m.id === currentTargetId;
-      b.className = 'pop-opt' + (active ? ' selected' : '');
-      b.dataset.model = m.id;
-      if (m.provider_name && m.provider_name !== lastProvName) {
-        const pv = document.createElement('span');
-        pv.className = 'pop-opt-prov';
-        pv.textContent = m.provider_name;
-        b.appendChild(pv);
-      }
-      lastProvName = m.provider_name || lastProvName;
-      const nm = document.createElement('span');
-      nm.className = 'pop-opt-name';
-      nm.textContent = m.name || m.id;
-      b.appendChild(nm);
-      const caps = [m.vision ? '视觉' : '', m.ctx_in ? fmtTokens(m.ctx_in) + ' ctx' : ''].filter(Boolean);
-      if (caps.length) {
-        const badge = document.createElement('span');
-        badge.className = 'wb-model-cap';
-        badge.textContent = caps.join(' · ');
-        b.appendChild(badge);
-      }
-      b.title = (m.provider_name ? m.provider_name + ' ↓ ' : '') + (m.name || m.id) + '（' + m.id + '）';
-      if (!active) {
-        b.addEventListener('click', function () {
-          if (effectiveScope === 'session' && sessionID) switchSessionModel(m.id);
-          else switchActiveModel(m.id);
-        });
-      }
-      const pinBtn = document.createElement('button');
-      pinBtn.type = 'button';
-      const isPinned = pinnedModels.indexOf(m.id) >= 0;
-      pinBtn.className = 'pop-pin-toggle' + (isPinned ? ' pinned' : '');
-      pinBtn.textContent = isPinned ? '已固定' : '固定';
-      pinBtn.title = isPinned ? '从常用快捷区取消固定' : '固定到常用快捷区';
-      pinBtn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        togglePinnedModel(m.id);
-      });
-      row.appendChild(b);
-      row.appendChild(pinBtn);
-      modelList.appendChild(row);
-    });
-
-    if (sessionID && sessionModelId) {
-      const resetBtn = document.createElement('button');
-      resetBtn.type = 'button';
-      resetBtn.className = 'pop-reset-session';
-      resetBtn.textContent = '恢复跟随全局默认（' + (modelName || model || '默认') + '）';
-      resetBtn.addEventListener('click', function () { switchSessionModel(''); });
-      modelList.appendChild(resetBtn);
+    const curProvId = modelProvFilter === null ? '' : modelProvFilter || activeProvId || modelChoices[0]?.provider_id || '';
+    const filtered = modelChoices.filter(m => !curProvId || m.provider_id === curProvId);
+    const pinned = pinnedModels.map(id => byId.get(id)).filter(Boolean);
+    const select = m => {
+      if (effectiveScope === 'session' && sessionID) switchSessionModel(m.id);
+      else switchActiveModel(m.id);
+    };
+    function option(cls, text, action, attrs) {
+      return h('button', { type: 'button', class: cls, onClick: action, ...attrs }, text);
     }
-
-    // 提示行：优先级 库为空 > 当前供应商下没模型 > 当前生效模型不在库
-    if (!modelChoices.length) {
-      const tip = document.createElement('div');
-      tip.className = 'pop-tip';
-      tip.textContent = '模型库为空，请在 设置 → 模型 → 添加模型 中添加';
-      modelList.appendChild(tip);
-    } else if (curProvId && !filtered.length) {
-      const tip = document.createElement('div');
-      tip.className = 'pop-tip';
-      tip.textContent = '该供应商下还没有模型：点上方「供应商」换一个，或去 设置 → 模型 添加';
-      modelList.appendChild(tip);
-    } else if (!activeInLib) {
-      const tip = document.createElement('div');
-      tip.className = 'pop-tip';
-      tip.textContent = model ? '当前模型已不在模型库中，请重新选择' : '请选择模型';
-      modelList.appendChild(tip);
+    function local(action) {
+      return e => { e.stopPropagation(); action(); renderModelPop(); };
     }
+    const scopes = [
+      ['session', '仅本会话', '只切换当前对话使用的模型，不影响全局默认与后台会话'],
+      ['global', '全局默认', '修改新会话与未绑定会话的默认模型']
+    ];
+    const tip = !modelChoices.length ? '模型库为空，请在 设置 → 模型 → 添加模型 中添加' :
+      !filtered.length ? '该供应商下还没有模型：点上方「供应商」换一个，或去 设置 → 模型 添加' :
+      activeInLib ? '' : model ? '当前模型已不在模型库中，请重新选择' : '请选择模型';
+    render(h(preact.Fragment, null,
+      !!sessionID && !!modelChoices.length && h('div', { class: 'pop-scope-bar' },
+        scopes.map(([scope, label, title]) => option('pop-scope-btn' + (scope === effectiveScope ? ' active' : ''),
+          label, local(() => { modelSwitchScope = scope; }), { key: scope, title }))),
+      !!pinned.length && h('div', { class: 'pop-pinned-bar' },
+        h('div', { class: 'pop-pinned-label' }, '常用模型'),
+        pinned.map(m => option('pop-pin-chip' + (currentTargetId === m.id ? ' selected' : ''),
+          m.name || m.id, () => select(m), { key: m.id, title: (m.name || m.id) + '（' + m.id + '）' }))),
+      !!providers.size && option('pop-prov-row', [
+        h('span', { class: 'pop-prov-label' }, '供应商'),
+        h('span', { class: 'pop-prov-name' }, providers.get(curProvId) || '未选择'),
+        h('span', { class: 'pop-prov-arrow' }, provListOpen ? '▴' : '▾')
+      ], local(() => { provListOpen = !provListOpen; }), { 'aria-expanded': String(provListOpen) }),
+      provListOpen && h('div', { class: 'pop-prov-list' }, Array.from(providers, ([id, name]) =>
+        option('pop-prov-item' + (id === curProvId ? ' selected' : ''), name,
+          local(() => { modelProvFilter = id || null; provListOpen = false; }), { key: id }))),
+      filtered.map((m, i) => {
+        const active = activeInLib && m.id === currentTargetId;
+        const isPinned = pinnedModels.includes(m.id);
+        const caps = [m.vision ? '视觉' : '', m.ctx_in ? fmtTokens(m.ctx_in) + ' ctx' : ''].filter(Boolean);
+        const title = (m.provider_name ? m.provider_name + ' ↓ ' : '') + (m.name || m.id) + '（' + m.id + '）';
+        return h('div', { key: m.id, class: 'pop-opt-row' },
+          option('pop-opt' + (active ? ' selected' : ''), [
+            m.provider_name && m.provider_name !== filtered[i - 1]?.provider_name &&
+              h('span', { class: 'pop-opt-prov' }, m.provider_name),
+            h('span', { class: 'pop-opt-name' }, m.name || m.id),
+            !!caps.length && h('span', { class: 'wb-model-cap' }, caps.join(' · '))
+          ], active ? null : () => select(m), { 'data-model': m.id, title }),
+          option('pop-pin-toggle' + (isPinned ? ' pinned' : ''), isPinned ? '已固定' : '固定',
+            e => { e.stopPropagation(); togglePinnedModel(m.id); },
+            { title: isPinned ? '从常用快捷区取消固定' : '固定到常用快捷区' }));
+      }),
+      !!sessionID && !!sessionModelId && option('pop-reset-session',
+        '恢复跟随全局默认（' + (modelName || model || '默认') + '）', () => switchSessionModel('')),
+      tip && h('div', { class: 'pop-tip' }, tip)), modelList);
     syncLevelUI(); // 同步思考强度滑条
   }
 
@@ -584,37 +454,25 @@
     const steps = (spec.steps || []).slice();
     if (!steps.some(step => step.value === thinkingVal)) steps.unshift({ value: thinkingVal });
     const lastIndex = steps.length - 1;
-    levelList.innerHTML = '<div class="wb-effort">' +
-      '<div class="wb-effort-heading"><span id="wb-effort-title">思考强度</span><span class="wb-effort-value" aria-hidden="true"></span></div>' +
-      '<div id="wb-effort" class="wb-effort-track" role="slider" aria-labelledby="wb-effort-title" aria-valuemin="0">' +
-        '<div class="wb-effort-bar" aria-hidden="true"><div class="wb-effort-fill"></div>' +
-        '<div class="wb-effort-dots"></div><div class="wb-effort-travel"><span class="wb-effort-thumb"></span></div></div>' +
-      '</div><div class="wb-effort-stops"></div></div>';
+    const labels = steps.map(step => step.label || capitalizeFirst(step.value) || '未指定');
+    const position = i => ({ left: (lastIndex ? i / lastIndex * 100 : 0) + '%' });
+    render(h('div', { class: 'wb-effort' },
+      h('div', { class: 'wb-effort-heading' }, h('span', { id: 'wb-effort-title' }, '思考强度'),
+        h('span', { class: 'wb-effort-value', 'aria-hidden': 'true' })),
+      h('div', { id: 'wb-effort', class: 'wb-effort-track', role: 'slider', 'aria-labelledby': 'wb-effort-title',
+        'aria-valuemin': 0, 'aria-valuemax': lastIndex, 'aria-disabled': String(!lastIndex), tabIndex: lastIndex ? 0 : -1 },
+        h('div', { class: 'wb-effort-bar', 'aria-hidden': 'true' },
+          h('div', { class: 'wb-effort-fill' }),
+          h('div', { class: 'wb-effort-dots' }, labels.map((_, i) => h('span', { style: position(i) }))),
+          h('div', { class: 'wb-effort-travel' }, h('span', { class: 'wb-effort-thumb' })))),
+      h('div', { class: 'wb-effort-stops' + (steps.length >= 7 ? ' dense' : '') },
+        labels.map((label, i) => h('button', { type: 'button', style: position(i), onClick: () => commit(i) }, label)))), levelList);
     const track = levelList.querySelector('#wb-effort');
     const dots = levelList.querySelector('.wb-effort-dots');
-    const stops = levelList.querySelector('.wb-effort-stops');
+    const buttons = levelList.querySelectorAll('.wb-effort-stops button');
     const readout = levelList.querySelector('.wb-effort-value');
-    const labels = steps.map(step => step.label || capitalizeFirst(step.value) || '未指定');
     let pointerId = null;
     let activeIndex = 0;
-    track.tabIndex = lastIndex ? 0 : -1;
-    track.setAttribute('aria-valuemax', lastIndex);
-    if (!lastIndex) track.setAttribute('aria-disabled', 'true');
-    stops.classList.toggle('dense', steps.length >= 7);
-
-    const buttons = labels.map(function (label, index) {
-      const position = (lastIndex ? index / lastIndex * 100 : 0) + '%';
-      const dot = document.createElement('span');
-      dot.style.left = position;
-      dots.appendChild(dot);
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = label;
-      button.style.left = position;
-      button.addEventListener('click', function () { commit(index); });
-      stops.appendChild(button);
-      return button;
-    });
 
     function paint(index, ratio) {
       activeIndex = index;
@@ -743,12 +601,13 @@
   let detachEffortDrag = null;
   function buildSlider() {
     cancelSliderDrag();
+    render(null, levelList);
     cancelSliderDrag = function () {};
     if (detachSliderDrag) { detachSliderDrag(); detachSliderDrag = null; }
     if (detachEffortDrag) { detachEffortDrag(); detachEffortDrag = null; }
     const spec = thinkingSpec || { mode: 'none' };
     if (spec.mode === 'none' || (spec.mode === 'steps' && !spec.steps?.length)) {
-      levelList.innerHTML = '<div class="pop-tip">当前模型不支持思考强度</div>';
+      render(h('div', { class: 'pop-tip' }, '当前模型不支持思考强度'), levelList);
       syncLevelUI = function () {};
       return;
     }
@@ -756,34 +615,23 @@
       buildSteppedSlider(spec);
       return;
     }
-    const n = spec.mode === 'steps' ? (spec.steps || []).length : 9; // range 用 9 个刻度点示意
-    let dots = '';
-    for (let i = 0; i < n; i++) dots += '<div class="fs-dot" data-i="' + i + '"></div>';
-    // 星尘粒子群（复刻 effort 滑杆填充内的流动光尘，持续向左漂移）：
-    // dot=光点缓慢漂移 / streak=流星拖尾快速掠过，位置与节奏全部随机错开
-    let dust = '';
-    for (let i = 0; i < 16; i++) {
-      dust += '<span class="fs-p dot" style="--x:' + (4 + Math.random() * 92).toFixed(1) +
-        '%;--y:' + (3 + Math.random() * 12).toFixed(1) +
-        'px;--s:' + (2 + Math.random() * 2).toFixed(1) +
-        'px;--d:' + (1.6 + Math.random() * 2.2).toFixed(2) +
-        's;--dl:' + (Math.random() * 2.5).toFixed(2) +
-        's;--tv:' + (40 + Math.random() * 70).toFixed(0) + 'px"></span>';
-    }
-    for (let i = 0; i < 5; i++) {
-      dust += '<span class="fs-p streak" style="--x:' + (10 + Math.random() * 88).toFixed(1) +
-        '%;--y:' + (4 + Math.random() * 11).toFixed(1) +
-        'px;--len:' + (18 + Math.random() * 20).toFixed(0) +
-        'px;--d:' + (0.9 + Math.random() * 1.1).toFixed(2) +
-        's;--dl:' + (Math.random() * 1.8).toFixed(2) +
-        's;--tv:' + (70 + Math.random() * 60).toFixed(0) + 'px"></span>';
-    }
-    levelList.innerHTML =
-      '<div class="level-slider-wrap">' +
-      '<div class="fancy-slider" id="level-slider">' +
-      '<div class="fs-track"><div class="fs-fill">' + dust + '</div>' + dots + '</div>' +
-      '<div class="fs-thumb"><span class="fs-tip"></span></div>' +
-      '</div></div>';
+    const random = (min, span, unit) => (min + Math.random() * span).toFixed(2) + unit;
+    const particles = Array.from({ length: 21 }, (_, i) => {
+      const streak = i >= 16;
+      return h('span', { class: streak ? 'fs-p streak' : 'fs-p dot', style: {
+        '--x': streak ? random(10, 88, '%') : random(4, 92, '%'),
+        '--y': streak ? random(4, 11, 'px') : random(3, 12, 'px'),
+        [streak ? '--len' : '--s']: streak ? random(18, 20, 'px') : random(2, 2, 'px'),
+        '--d': streak ? random(0.9, 1.1, 's') : random(1.6, 2.2, 's'),
+        '--dl': random(0, streak ? 1.8 : 2.5, 's'),
+        '--tv': streak ? random(70, 60, 'px') : random(40, 70, 'px')
+      } });
+    });
+    render(h('div', { class: 'level-slider-wrap' },
+      h('div', { class: 'fancy-slider', id: 'level-slider' },
+        h('div', { class: 'fs-track' }, h('div', { class: 'fs-fill' }, particles),
+          Array.from({ length: 9 }, (_, i) => h('div', { class: 'fs-dot', 'data-i': i }))),
+        h('div', { class: 'fs-thumb' }, h('span', { class: 'fs-tip' })))), levelList);
     const slider = levelList.querySelector('#level-slider');
     const fill = slider.querySelector('.fs-fill');
     const thumb = slider.querySelector('.fs-thumb');
@@ -1158,25 +1006,15 @@
   function createExploreGroup() {
     const g = document.createElement('details');
     g.className = 'msg-explore';
-    const summary = document.createElement('summary');
-    const title = document.createElement('span');
-    title.className = 'ex-title';
-    title.textContent = '已探索';
-    const count = document.createElement('span');
-    count.className = 'ex-count';
-    summary.appendChild(title);
-    summary.appendChild(count);
-    const body = document.createElement('div');
-    body.className = 'explore-body';
-    g.appendChild(summary);
-    g.appendChild(body);
-    // 用户手动点过就记住：这个组此后不再被自动折叠/展开抢走控制权。
+    render(h(preact.Fragment, null,
+      h('summary', null, h('span', { class: 'ex-title' }, '已探索'), h('span', { class: 'ex-count' })),
+      h('div', { class: 'explore-body' })), g);
     g.addEventListener('toggle', function () {
       if (!g._auto) exploreUserToggled = true;
     });
-    g._title = title;
-    g._count = count;
-    g._body = body;
+    g._title = g.querySelector('.ex-title');
+    g._count = g.querySelector('.ex-count');
+    g._body = g.querySelector('.explore-body');
     g._counts = {};
     return g;
   }
@@ -1331,13 +1169,11 @@
     if (execFold) return execFold;
     const details = document.createElement('details');
     details.className = 'wb-exec-fold';
-    const summary = document.createElement('summary');
-    summary.className = 'wb-exec-fold-summary';
-    summary.textContent = '执行过程';
-    const body = document.createElement('div');
-    body.className = 'wb-exec-fold-body';
-    details.appendChild(summary);
-    details.appendChild(body);
+    render(h(preact.Fragment, null,
+      h('summary', { class: 'wb-exec-fold-summary' }, '执行过程'),
+      h('div', { class: 'wb-exec-fold-body' })), details);
+    const summary = details.querySelector('summary');
+    const body = details.querySelector('.wb-exec-fold-body');
     const parent = row.parentElement;
     if (parent) parent.insertBefore(details, row);
     execFold = { details: details, summary: summary, body: body, count: 0 };
@@ -1407,7 +1243,7 @@
     const list = todos || [];
     workbench?.setPlan(list);
     const body = todoBar.querySelector('.todo-body');
-    body.innerHTML = '';
+    render(list.map((item, index) => h(PlanItem, { key: item.id || index, item })), body);
     // 空清单 → 整个面板隐藏（默认关闭）。先隐藏再返回，
     // 顺便把 body 清空，避免下次出现时闪过上一轮的旧条目。
     if (!list.length) {
@@ -1420,20 +1256,13 @@
     const done = list.filter(function (t) { return t.status === 'completed'; }).length;
     todoBar.querySelector('.todo-count').textContent = done + '/' + list.length;
     applyTodoCollapsed();      // 折叠类要在填内容后落好（内部会重算底部留白）
+  }
+  function PlanItem({ item }) {
     const icon = { pending: '○', in_progress: '◐', completed: '✓', cancelled: '✕' };
-    list.forEach(function (t) {
-      const row = document.createElement('div');
-      row.className = 'todo-row';
-      const i = document.createElement('span');
-      i.className = 'todo-icon st-' + (icon[t.status] ? t.status : 'pending');
-      i.textContent = icon[t.status] || '○';
-      const txt = document.createElement('span');
-      txt.className = 'todo-text' + (t.status === 'completed' || t.status === 'cancelled' ? ' done' : '');
-      txt.textContent = t.content;
-      row.appendChild(i);
-      row.appendChild(txt);
-      body.appendChild(row);
-    });
+    const status = icon[item.status] ? item.status : 'pending';
+    return h('div', { class: 'todo-row' },
+      h('span', { class: 'todo-icon st-' + status }, icon[status]),
+      h('span', { class: 'todo-text' + (['completed', 'cancelled'].includes(status) ? ' done' : '') }, item.content));
   }
   // ---------- 右下角「回到底部」浮动箭头 ----------
   // 会话变长、用户往上翻历史时出现；点击平滑回到底部并恢复自动跟随。
@@ -1470,7 +1299,7 @@
   function addAssistant(text) {
     const d = document.createElement('div');
     d.className = 'msg-assistant';
-    d.textContent = text;
+    render(h(preact.Fragment, null, text), d);
     ensureCol().appendChild(d);
     scrollBottom();
   }
@@ -1531,6 +1360,9 @@
   const MENTION_SPLIT = /(@"(?:[^"]*)"|@[^\s@]+)/;
   // ＋添加文件插入的是「@文件名」而不是完整路径，真实路径记在这张表里（发送前展开）。
   // ⚠️ 声明必须早于 syncInputMirror 的**首次调用**（那里会 prune），否则会撞 TDZ。
+  const { renderUserText, paintTool, appendText, resetText, closeText, ReplyActions, Reasoning, Retry, Steer } =
+    window.createChatView({ countLines, MENTION_SPLIT, mentionBody, ensureCol, scrollBottom, renderMD,
+      onDelta: delta => { lastReply += delta; } });
   const fileAlias = new Map(); // 提及 token（含 @ 与可能的引号）→ 完整路径
   // 取出 token 里的真正内容（去掉 @ 与可能的引号）
   function mentionBody(tok) {
@@ -1542,31 +1374,6 @@
   //      否则一长串路径会把气泡撑爆；
   //   ② 输入框的镜像高亮层（syncInputMirror）：必须**原样显示**——那里就是用户正在编辑的
   //      文字，缩成文件名会与 textarea 的真实内容错位（所以传 { shortenPath: false }）。
-  function renderUserText(container, text, opts) {
-    const shorten = !opts || opts.shortenPath !== false;
-    const parts = String(text).split(MENTION_SPLIT);
-    parts.forEach(function (p) {
-      if (!p) return;
-      if (p.charAt(0) === '@' && p.length > 1) {
-        const s = document.createElement('span');
-        s.className = 'at-mention';
-        const body = mentionBody(p);
-        // 含路径分隔符 = 文件提及：气泡里只显示文件名（title 存完整路径）
-        if (shorten && /[\\/]/.test(body)) {
-          const name = body.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || body;
-          s.textContent = '@' + name;
-          s.title = body; // 悬浮看完整路径
-        } else {
-          // 气泡（shorten=true）顺手去掉可能的引号：`@"a b.txt"` → `@a b.txt`。
-          // ⚠️ 输入框镜像层必须**逐字原样**（textarea 里就是带引号的），否则会与真实文字错位。
-          s.textContent = shorten ? '@' + body : p;
-        }
-        container.appendChild(s);
-      } else {
-        container.appendChild(document.createTextNode(p));
-      }
-    });
-  }
   function addUser(text) {
     lastReply = '';
     // 新的一轮开始：上一轮的「执行过程」折叠块就此封口，
@@ -1693,7 +1500,7 @@
   function addInfo(text) {
     const d = document.createElement('div');
     d.className = 'msg-info';
-    d.textContent = text;
+    render(h(preact.Fragment, null, text), d);
     ensureCol().appendChild(d);
     scrollBottom();
     syncComposerMode();
@@ -1705,7 +1512,7 @@
   function addWarn(text) {
     const d = document.createElement('div');
     d.className = 'msg-warn';
-    d.textContent = text;
+    render(h(preact.Fragment, null, text), d);
     ensureCol().appendChild(d);
     scrollBottom();
     return d;
@@ -1863,32 +1670,9 @@
     if (command) Object.assign(tool, command);
     const failed = result.success === false || (command && command.exit !== null && command.exit !== 0);
     tool.status = failed ? 'failed' : 'success';
-    row.dataset.state = tool.status;
-    row.classList.remove('running');
-    row.querySelector('.tool-spinner')?.remove();
-    if (command && command.exit !== null) {
-      const tag = document.createElement('span');
-      tag.className = 'wb-tool-tag ' + (command.exit === 0 ? 'exit-ok' : 'exit-error');
-      tag.textContent = 'exit ' + command.exit;
-      row.appendChild(tag);
-    }
     const duration = command && command.duration !== null ? command.duration : tool.historical ? null : Math.round(performance.now() - tool.started);
-    if (duration !== null) {
-      const tag = document.createElement('span');
-      tag.className = 'wb-tool-tag';
-      tag.textContent = duration >= 1000 ? (duration / 1000).toFixed(1) + ' s' : duration + ' ms';
-      row.appendChild(tag);
-    }
-    if (failed) {
-      row.classList.add('denied');
-      const mark = document.createElement('span');
-      mark.className = 'tool-denied wb-tool-tag';
-      const error = String(result.error || (command && command.note) || '工具没有成功完成');
-      mark.textContent = error.includes('审批超时') ? '审批超时' : error.includes('用户拒绝') ? '已拒绝' : '未成功';
-      mark.title = error;
-      row.appendChild(mark);
-      row.querySelectorAll('.diffstat').forEach(function (stat) { stat.remove(); });
-    }
+    const error = failed ? String(result.error || (command && command.note) || '工具没有成功完成') : '';
+    paintTool(row, tool, duration, error);
     if (command && command.output.trim() && !tool.historical) {
       const tail = document.createElement('pre');
       tail.className = 'wb-command-tail';
@@ -1904,10 +1688,8 @@
 
   function finishToolRows() {
     for (const row of activeTools.values()) {
-      row.classList.remove('running');
-      row.querySelector('.tool-spinner')?.remove();
-      row.dataset.state = 'unknown';
       row._wbTool.status = 'unknown';
+      paintTool(row, row._wbTool);
       workbench?.setTool(row._wbTool);
     }
     activeTools.clear();
@@ -1927,22 +1709,7 @@
       started: performance.now(), historical: !!opts.historical, status: 'running'
     };
     row._wbTool = tool;
-    const spinner = document.createElement('span');
-    spinner.className = 'tool-spinner';
-    const label = document.createElement('span');
-    label.className = 'wb-tool-label';
-    label.textContent = text;
-    row.append(spinner, label);
-    const stats = opts.stats;
-    if (stats) {
-      for (const [n, sign, className] of [[stats.added, '+', 'add'], [stats.removed, '−', 'del']]) {
-        if (!n) continue;
-        const stat = document.createElement('span');
-        stat.className = 'diffstat ' + className;
-        stat.textContent = sign + n;
-        row.appendChild(stat);
-      }
-    }
+    paintTool(row, tool);
     if (kind || tool.path || tool.diff) {
       const open = function () {
         if (kind) workbench?.openCommand(tool.key);
@@ -1971,7 +1738,7 @@
   function addError(text) {
     const d = document.createElement('div');
     d.className = 'msg-error';
-    d.textContent = text;
+    render(h(preact.Fragment, null, text), d);
     ensureCol().appendChild(d);
     scrollBottom();
     syncComposerMode();
@@ -1989,37 +1756,22 @@
       card = document.createElement('div');
       card.className = 'msg-subagent';
       card.dataset.subagent = id;
-      const badge = document.createElement('span');
-      badge.className = 'sub-badge';
-      const label = document.createElement('span');
-      label.className = 'sub-label';
-      const detail = document.createElement('span');
-      detail.className = 'sub-detail';
-      card.appendChild(badge);
-      card.appendChild(label);
-      card.appendChild(detail);
-      card.title = '';
       ensureCol().appendChild(card);
       subagentCards.set(id, card);
     }
-    const badge = card.querySelector('.sub-badge');
-    const label = card.querySelector('.sub-label');
-    const detail = card.querySelector('.sub-detail');
     card.dataset.status = status;
-    // mode → 徽标文案。加 verify（目标模式的审查者复用同一套卡片）：
-    // 原来只有 implement/探索两个分支，`verify` 会被显示成「探索」——
-    // 卡片上写着「探索 · goal-verify」比不写还让人困惑。
     const MODE_LABEL = { implement: '实现', explore: '探索', verify: '验证' };
-    badge.textContent = (MODE_LABEL[sa.mode] || '探索') + ' · ' + id;
-    if (sa.detail) detail.textContent = sa.detail;
-    if (sa.summary) card.title = sa.summary; // 悬浮查看摘要全文
-    // 终态标头：完成/失败替换 detail 行文案
-    if (status === 'completed' && sa.summary) {
-      detail.textContent = sa.summary.length > 120 ? sa.summary.slice(0, 120) + '…' : sa.summary;
+    if (sa.summary) card.title = sa.summary;
+    let detail = sa.detail || card.dataset.detail || '';
+    if (sa.summary && (status === 'failed' || status === 'completed')) {
+      const limit = status === 'failed' ? 100 : 120;
+      detail = (status === 'failed' ? '失败：' : '') + sa.summary.slice(0, limit) + (sa.summary.length > limit ? '…' : '');
     }
-    if (status === 'failed' && sa.summary) {
-      detail.textContent = '失败：' + (sa.summary.length > 100 ? sa.summary.slice(0, 100) + '…' : sa.summary);
-    }
+    card.dataset.detail = detail;
+    render(h(preact.Fragment, null,
+      h('span', { class: 'sub-badge' }, (MODE_LABEL[sa.mode] || '探索') + ' · ' + id),
+      h('span', { class: 'sub-label' }),
+      h('span', { class: 'sub-detail' }, detail)), card);
     scrollBottom();
   }
   // 新一轮对话开始（busy）时清空子智能体卡片缓存，避免跨轮复用旧 DOM
@@ -2103,28 +1855,11 @@
     if (!retryEl) {
       retryEl = document.createElement('div');
       retryEl.className = 'msg-tool retry';
-      retryEl.title = '点击展开/收起完整错误信息';
-      const label = document.createElement('span');
-      label.className = 'retry-label';
-      const more = document.createElement('span');
-      more.className = 'retry-more';
-      more.textContent = '详情';
-      const detail = document.createElement('span');
-      detail.className = 'retry-reason';
-      retryEl.appendChild(label);
-      retryEl.appendChild(more);
-      retryEl.appendChild(detail);
-      // 点击切换显示/隐藏完整错误原因
-      retryEl.addEventListener('click', function () {
-        detail.classList.toggle('show');
-        more.textContent = detail.classList.contains('show') ? '收起' : '详情';
-      });
+      retryEl.title = '查看完整错误信息';
       ensureCol().appendChild(retryEl);
       scrollBottom();
     }
-    // 主文案每轮重试都刷新（次数与原因都会变），完整原因留给点击展开
-    retryEl.querySelector('.retry-label').textContent = '请求失败，正在重试…' + times;
-    retryEl.querySelector('.retry-reason').textContent = '原因：' + (reason || '未知错误');
+    render(h(Retry, { reason, times }), retryEl);
   }
   function removeRetry() {
     if (retryEl) { retryEl.remove(); retryEl = null; }
@@ -2187,105 +1922,48 @@
   function showActionPanel(spec) {
     const host = $('#action-panel');
     if (!host) return;
-    host.innerHTML = '';
+    const pages = spec.pages?.length ? spec.pages : [{ options: spec.options || [] }];
+    const hasInput = !!spec.placeholder;
     host.classList.add('visible');
-    host.classList.toggle('multi-page', (spec.pages || []).length > 1);
-    if ((spec.pages || []).length === 1 && spec.pages[0].options.length <= 1) {
-      host.classList.remove('multi-page');
-    }
-
-    let pageIdx = 0;
-    const pages = spec.pages || [{ options: spec.options || [] }];
-
-    const header = document.createElement('div');
-    header.className = 'ap-header';
-    const title = document.createElement('span');
-    title.className = 'ap-title';
-    title.textContent = spec.title || '选择操作';
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'ap-close';
-    close.textContent = '×';
-    close.title = '关闭';
-    close.addEventListener('click', function () { hideActionPanel(); });
-    header.appendChild(title);
-    header.appendChild(close);
-
-    const body = document.createElement('div');
-    body.className = 'ap-body';
-
-    const foot = document.createElement('div');
-    foot.className = 'ap-foot';
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.className = 'ap-input';
-    input.placeholder = spec.placeholder || '';
-    input.autocomplete = 'off';
-    const go = document.createElement('button');
-    go.type = 'button';
-    go.className = 'ap-go';
-    go.textContent = '发送';
-    foot.appendChild(input);
-    foot.appendChild(go);
-
-    const pagesRow = document.createElement('div');
-    pagesRow.className = 'ap-pages';
-
-    function draw() {
-      body.innerHTML = '';
-      pagesRow.innerHTML = '';
-      const page = pages[pageIdx] || { options: [] };
-      (page.options || []).forEach(function (opt) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'ap-opt' + (opt.primary ? ' primary' : '');
-        b.textContent = opt.label;
-        b.addEventListener('click', function () { handleOption(opt); });
-        body.appendChild(b);
-      });
-      if (pages.length > 1) {
-        host.classList.add('multi-page');
-        pages.forEach(function (p, i) {
-          const dot = document.createElement('span');
-          dot.className = 'ap-dot' + (i === pageIdx ? ' on' : '');
-          dot.addEventListener('click', function () { pageIdx = i; draw(); });
-          pagesRow.appendChild(dot);
-        });
-      }
-      if (page.title) title.textContent = page.title; else if (spec.title) title.textContent = spec.title;
-    }
+    host.classList.toggle('multi-page', pages.length > 1);
+    host.classList.toggle('has-input', hasInput);
+    let input;
     function handleOption(opt) {
+      if (!opt) return hideActionPanel();
       if (opt.value !== undefined) {
         hideActionPanel();
-        if (opt.onPick) opt.onPick(opt.value);
+        opt.onPick?.(opt.value);
         return;
       }
-      // send 型：把 {input} 替换为用户输入框内容（无输入则原样发送）
-      const extra = input.value.trim();
-      const text = (opt.send || '').replace(/\{input\}/g, extra || '');
-      if (!text) { input.focus(); return; }
+      const text = (opt.send || '').replace(/\{input\}/g, () => input?.value.trim() || '');
+      if (!text) return input?.focus();
       hideActionPanel();
       sendAsUserText(text);
     }
-    // 底部输入「发送」：触发当前页所有 send 型 option（用{input}替换的发送完整文案）
-    go.addEventListener('click', function () {
-      const cur = pages[pageIdx] || {};
-      const opt = (cur.options || []).filter(function (o) { return o.send !== undefined; })[0];
-      if (!opt) { hideActionPanel(); return; }
-      handleOption(opt);
-    });
-    input.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') { e.preventDefault(); go.click(); }
-    });
-
-    draw();
-    host.appendChild(header);
-    host.appendChild(body);
-    foot.classList.toggle('has-input', true);
-    host.classList.toggle('has-input', typeof spec.placeholder === 'string' && spec.placeholder !== '');
-    if (host.classList.contains('has-input')) host.appendChild(foot);
-    if (pages.length > 1) host.appendChild(pagesRow);
-    input.focus();
+    function draw(index) {
+      const page = pages[index];
+      const options = page.options || [];
+      const submit = () => handleOption(options.find(o => o.send !== undefined));
+      render(h(preact.Fragment, null,
+        h('div', { class: 'ap-header' },
+          h('span', { class: 'ap-title' }, page.title || spec.title || '选择操作'),
+          h('button', { type: 'button', class: 'ap-close', title: '关闭', onClick: hideActionPanel }, '×')),
+        h('div', { class: 'ap-body' }, options.map(opt =>
+          h('button', { type: 'button', class: 'ap-opt' + (opt.primary ? ' primary' : ''),
+            onClick: () => handleOption(opt) }, opt.label))),
+        hasInput && h('div', { class: 'ap-foot has-input' },
+          h('input', { type: 'text', class: 'ap-input', placeholder: spec.placeholder, autoComplete: 'off',
+            ref: el => { input = el; }, onKeyDown: e => {
+              if (!e.isComposing && e.key === 'Enter') { e.preventDefault(); submit(); }
+            } }),
+          h('button', { type: 'button', class: 'ap-go', onClick: submit }, '发送')),
+        pages.length > 1 && h('div', { class: 'ap-pages' }, pages.map((p, i) =>
+          h('button', { type: 'button', class: 'ap-dot' + (i === index ? ' on' : ''),
+            'aria-label': p.title || '第 ' + (i + 1) + ' 页', onClick: () => draw(i) })))), host);
+    }
+    render(null, host);
+    draw(0);
+    input?.focus();
   }
   function hideActionPanel() {
     const host = $('#action-panel');
@@ -2341,32 +2019,7 @@
     const bar = document.createElement('div');
     bar.className = 'msg-actions';
 
-    // 复制
-    const copy = document.createElement('button');
-    copy.type = 'button';
-    copy.className = 'act-btn';
-    copy.title = '复制';
-    copy.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
-    copy.addEventListener('click', function () {
-      navigator.clipboard.writeText(replyText).then(function () {
-        copy.classList.add('done');
-        setTimeout(function () { copy.classList.remove('done'); }, 1200);
-      });
-    });
-
-    // 模型名（后端将提供 display_name，缺省用模型 id）
-    const chip = document.createElement('span');
-    chip.className = 'act-model';
-    chip.textContent = modelName || model || '--';
-    chip.title = model || '';
-
-    // 重新生成
-    const regen = document.createElement('button');
-    regen.type = 'button';
-    regen.className = 'act-btn';
-    regen.title = '重新生成';
-    regen.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>';
-    regen.addEventListener('click', function () {
+    function regenerate() {
       if (anyRunning() || !lastUserText || !wsReady) return;
       // 删除本列中用户消息之后的旧回复（思考/正文/工具/操作栏），原位等待新回复
       const col = bar.closest('.msg-col');
@@ -2390,11 +2043,9 @@
         session_id: sessionID,
         thinking: thinkingVal
       });
-    });
-
-    bar.appendChild(copy);
-    bar.appendChild(chip);
-    bar.appendChild(regen);
+    }
+    render(h(ReplyActions, { replyText, modelName, model, regenerate,
+      onError: () => showBanner('复制失败，请检查剪贴板权限。', 'error') }), bar);
     ensureCol().appendChild(bar);
     scrollBottom();
   }
@@ -2411,63 +2062,36 @@
     const wrap = document.createElement('div');
     wrap.className = 'msg-approval wb-approval';
     wrap.dataset.approvalId = req.approval_id;
-    const label = document.createElement('div');
-    label.className = 'approval-text';
-    label.textContent = '需要审批 · ' + toolPhrase(req.tool);
-    if (req.subagent_id) {
-      label.textContent += ' · 子任务 ' + req.subagent_id + (req.subagent_mode === 'implement' ? ' · 实现' : ' · 探索');
-      wrap.classList.add('from-subagent');
-    }
-    wrap.appendChild(label);
+    if (req.subagent_id) wrap.classList.add('from-subagent');
     const details = CodeForgeWorkbench.jsonObject(req.detail);
     const action = details.command || details.path || req.action;
-    if (action) {
-      const preview = document.createElement('pre');
-      preview.className = 'approval-preview';
-      preview.textContent = String(action).slice(0, 2000);
-      wrap.appendChild(preview);
-    }
-    if (req.reason) {
-      const reason = document.createElement('span');
-      reason.className = 'approval-reason';
-      reason.textContent = req.reason;
-      wrap.appendChild(reason);
-    }
-
-    const controls = document.createElement('div');
-    controls.className = 'approval-btns';
-    const allow = document.createElement('button');
-    allow.type = 'button';
-    allow.className = 'approval-btn approve';
-    allow.textContent = '允许一次';
-    const deny = document.createElement('button');
-    deny.type = 'button';
-    deny.className = 'approval-btn reject';
-    deny.textContent = '拒绝';
+    let pending = false;
     function decide(approved) {
-      if (wrap.classList.contains('expired') || wrap.classList.contains('decided') || allow.disabled) return;
+      if (pending || wrap.classList.contains('expired') || wrap.classList.contains('decided')) return;
       if (!wsSend({ type: 'hitl_decision', approval_id: req.approval_id, approved: approved })) {
         showBanner('连接已断开，审批未提交。', 'error');
         return;
       }
-      allow.disabled = true;
-      deny.disabled = true;
-      label.textContent = '正在提交审批决定…';
+      pending = true;
+      paint();
     }
-    allow.addEventListener('click', function () { decide(true); });
-    deny.addEventListener('click', function () { decide(false); });
-    controls.append(allow, deny);
-    if (req.diff) {
-      const inspect = document.createElement('button');
-      inspect.type = 'button';
-      inspect.className = 'wb-button';
-      inspect.textContent = '查看改动预览';
-      inspect.addEventListener('click', function () {
-        workbench?.openDiff({ path: details.path || req.action, diff: req.diff, preview: true });
-      });
-      controls.appendChild(inspect);
+    function paint(result) {
+      const title = '需要审批 · ' + toolPhrase(req.tool) + (req.subagent_id ?
+        ' · 子任务 ' + req.subagent_id + (req.subagent_mode === 'implement' ? ' · 实现' : ' · 探索') : '');
+      const button = (cls, label, onClick, disabled = pending) =>
+        h('button', { type: 'button', class: cls, onClick, disabled }, label);
+      render(h(preact.Fragment, null,
+        h('div', { class: 'approval-text' }, result || (pending ? '正在提交审批决定…' : title)),
+        !!action && h('pre', { class: 'approval-preview' }, String(action).slice(0, 2000)),
+        !!req.reason && h('span', { class: 'approval-reason' }, req.reason),
+        !result && h('div', { class: 'approval-btns' },
+          button('approval-btn approve', '允许一次', () => decide(true)),
+          button('approval-btn reject', '拒绝', () => decide(false)),
+          !!req.diff && button('wb-button', '查看改动预览', () =>
+            workbench?.openDiff({ path: details.path || req.action, diff: req.diff, preview: true }), false))), wrap);
     }
-    wrap.appendChild(controls);
+    wrap.finishApproval = paint;
+    paint();
     ensureCol().appendChild(wrap);
     syncComposerMode();
     scrollBottom();
@@ -2502,10 +2126,7 @@
       if (keepIds && keepIds.has(card.dataset.approvalId)) continue;
       workbench?.resolveApproval(card.dataset.approvalId);
       card.classList.add('expired');
-      const lbl = card.querySelector('.approval-text');
-      if (lbl) lbl.textContent = '审批已结束';
-      const btns = card.querySelector('.approval-btns');
-      if (btns) btns.remove();
+      card.finishApproval('审批已结束');
     }
   }
 
@@ -2519,9 +2140,7 @@
   let uploadQueue = Promise.resolve();
   let sending = false;
   const uploadAliasWorkspace = new Map();
-  let currentTextEl = null;   // 当前流式输出的助手段落
-  let liveMarkdown = null;
-  let textBuffer = '';        // 当前段落的原始 markdown
+
   let thinkingEl = null;      // 「等待模型响应」提示
   let reasonEl = null;        // 当前思考过程折叠块
   let reasonBuffer = '';
@@ -2537,14 +2156,14 @@
   // 把 A 的输出画进了 B 的屏幕（详见下面 frameIsMine 的注释）。
   //
   // runningSessions：此刻有循环在跑的会话 id 集合。
-  let runningSessions = new Set();
+
   const taskStatuses = new Map();
   // streams：每个会话「已流出但尚未落盘」的思考/正文片段，sessionID -> {reason, text}。
   // 分桶的原因：切到别的会话时那一会话仍在流式输出，帧照样到达。若只有一个
   // runText，别的会话的增量会污染当前这一屏；而 replayHistory 切回来时又会
   // 把这坨被污染的内容当作「本会话的未落盘片段」补上去 —— 刷新不但没修好，
   // 还把污染重新贴了一遍。
-  const streams = new Map();
+
 
   // 当前视图这个会话此刻是否在跑。
   // 转向/打断、发送键三态、idle 收尾都只认它。
@@ -2566,10 +2185,7 @@
   }
   // 取某会话的流式片段桶（不存在就建）。sid 为空时归到当前视图。
   function streamOf(sid) {
-    const key = sid || sessionID;
-    let s = streams.get(key);
-    if (!s) { s = { reason: '', text: '' }; streams.set(key, s); }
-    return s;
+    return sessionState.stream(sid || sessionID);
   }
 
   // 首帧该开哪个会话：
@@ -2666,10 +2282,7 @@
     workbench?.resolveApproval(ev.approval_id);
     const wrap = approvalCard(ev.approval_id);
     if (!wrap) return;
-    const lbl = wrap.querySelector('.approval-text');
-    if (lbl) lbl.textContent = ev.cancelled ? '审批已结束' : ev.approved ? '已允许本次操作' : '已拒绝本次操作';
-    const btns = wrap.querySelector('.approval-btns');
-    if (btns) btns.remove();
+    wrap.finishApproval(ev.cancelled ? '审批已结束' : ev.approved ? '已允许本次操作' : '已拒绝本次操作');
     wrap.classList.add(ev.cancelled ? 'expired' : 'decided');
   }
 
@@ -2693,31 +2306,9 @@
     if (!ctxPop.classList.contains('hidden')) renderCtxPop();
   }
 
-  function ctxRow(k, v) {
-    const row = document.createElement('div');
-    row.className = 'ctx-row';
-    const kEl = document.createElement('span');
-    kEl.className = 'k'; kEl.textContent = k;
-    const vEl = document.createElement('span');
-    vEl.className = 'v'; vEl.textContent = v; vEl.title = v;
-    row.appendChild(kEl); row.appendChild(vEl);
-    return row;
-  }
-
   function renderCtxPop() {
-    ctxPop.innerHTML = '';
-    const title = document.createElement('div');
-    title.className = 'ctx-title';
-    title.textContent = '上下文使用情况';
-    ctxPop.appendChild(title);
-
-    if (!ctxUsage) {
-      const tip = document.createElement('div');
-      tip.className = 'ctx-tip';
-      tip.textContent = '暂无数据（当前没有活动会话）。';
-      ctxPop.appendChild(tip);
-      return;
-    }
+    const title = h('div', { class: 'ctx-title' }, '上下文使用情况');
+    if (!ctxUsage) return render([title, h('div', { class: 'ctx-tip' }, '暂无数据（当前没有活动会话）。')], ctxPop);
     const d = ctxUsage;
     const pct = Math.max(0, Number(d.percent) || 0);
     const summarized = Number(d.summarized) || 0;
@@ -2733,24 +2324,15 @@
       ['缓存未命中', fmtTokens(miss) + ' tokens'],
       ['平均缓存命中率', hitRate],
     ];
-    rows.forEach(function (r) { ctxPop.appendChild(ctxRow(r[0], r[1])); });
-
-    const level = pct >= 90 ? ' danger' : (pct >= 70 ? ' warn' : '');
-    if (d.over_budget && !d.compressed) {
-      const tip = document.createElement('div');
-      tip.className = 'ctx-tip danger';
-      tip.textContent = '已越过压缩线，正在压缩上下文…';
-      ctxPop.appendChild(tip);
-      return; // 自动压缩正在进行，别再点一次手动压缩
-    }
-    if (d.compressed) {
-      const tip = document.createElement('div');
-      tip.className = 'ctx-tip' + level;
-      tip.textContent = '已压缩：前 ' + summarized +
-        ' 条历史被压成摘要送入模型，完整历史仍保留在会话里（可正常回看）。';
-      ctxPop.appendChild(tip);
-    }
-    ctxPop.appendChild(ctxCompressBox());
+    const level = pct >= 90 ? ' danger' : pct >= 70 ? ' warn' : '';
+    const busy = d.over_budget && !d.compressed;
+    render(h(preact.Fragment, null, title,
+      rows.map(([label, value]) => h('div', { key: label, class: 'ctx-row' },
+        h('span', { class: 'k' }, label), h('span', { class: 'v', title: value }, value))),
+      busy && h('div', { class: 'ctx-tip danger' }, '已越过压缩线，正在压缩上下文…'),
+      !!d.compressed && h('div', { class: 'ctx-tip' + level }, '已压缩：前 ' + summarized +
+        ' 条历史被压成摘要送入模型，完整历史仍保留在会话里（可正常回看）。'),
+      !busy && ctxCompressBox()), ctxPop);
   }
 
   // 「立即压缩上下文」：不等占比涨到 100% 被动手压，用户可现在就让出窗口。
@@ -2763,21 +2345,11 @@
   let ctxManualNote = '', ctxManualNoteFor = '';
 
   function ctxCompressBox() {
-    const box = document.createElement('div');
-    box.className = 'ctx-act';
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'ctx-compress';
-    btn.textContent = '立即压缩上下文';
-    btn.title = '把较早的历史并入摘要，最近几轮保留原文；会调用一次模型生成摘要';
-    const hint = document.createElement('div');
-    hint.className = 'ctx-act-hint';
-    hint.textContent = (ctxManualNoteFor === sessionID && ctxManualNote) ? ctxManualNote :
-      '占比到 100% 时会自动压缩；也可以现在手动腾出窗口。';
-    btn.addEventListener('click', function () { compressContextNow(btn, hint); });
-    box.appendChild(btn);
-    box.appendChild(hint);
-    return box;
+    const message = (ctxManualNoteFor === sessionID && ctxManualNote) || '占比到 100% 时会自动压缩；也可以现在手动腾出窗口。';
+    return h('div', { key: sessionID, class: 'ctx-act' },
+      h('button', { type: 'button', class: 'ctx-compress', title: '把较早的历史并入摘要，最近几轮保留原文；会调用一次模型生成摘要',
+        onClick: e => compressContextNow(e.currentTarget, e.currentTarget.nextElementSibling) }, '立即压缩上下文'),
+      h('div', { class: 'ctx-act-hint' }, message));
   }
 
   async function compressContextNow(btn, hint) {
@@ -2848,13 +2420,8 @@
     if (!reasonEl) {
       reasonEl = document.createElement('details');
       reasonEl.className = 'msg-reasoning';
-      const summary = document.createElement('summary');
-      summary.textContent = '思考过程';
-      const preview = document.createElement('span');
-      preview.className = 'wb-reason-preview';
-      summary.appendChild(preview);
-      const body = document.createElement('div');
-      body.className = 'reason-body';
+      render(h(Reasoning, { text: reasonBuffer, expanded: true }), reasonEl);
+      const body = reasonEl.querySelector('.reason-body');
       // 贴底跟随：只有「用户主动滚动」才停（wheel/触摸/按住），滚回底部自动恢复。
       // 不能用 scroll 事件置位 —— 限高生效、内容增长等布局变化也会触发 scroll，
       // 那样一超过 10 行就会误判成「用户上翻」，从此不再自动滚动（历史 BUG）。
@@ -2864,8 +2431,6 @@
       body.addEventListener('scroll', function () {
         if (body.scrollHeight - body.scrollTop - body.clientHeight <= 24) reasonPinned = false;
       }, { passive: true });
-      reasonEl.appendChild(summary);
-      reasonEl.appendChild(body);
       ensureCol().appendChild(reasonEl);
       reasonPinned = false;
     }
@@ -2874,10 +2439,7 @@
   function appendReason(delta) {
     reasonBuffer += delta;
     const body = ensureReason();
-    body.textContent = reasonBuffer;
-    reasonEl.querySelector('.wb-reason-preview').textContent = reasonBuffer.trim().slice(-140);
-    // 思考过程过长（>10 行）时收进「页内页」：限高 + 内部滚动，不撑长聊天列。
-    body.classList.toggle('scroll', countLines(reasonBuffer) > 10);
+    render(h(Reasoning, { text: reasonBuffer, expanded: true }), reasonEl);
     // 限高后必须让「页内页」自己贴底，否则新内容都在视口下方，看起来像卡住不动。
     if (!reasonPinned) body.scrollTop = body.scrollHeight;
     scrollBottom();
@@ -2893,7 +2455,7 @@
   // 只折叠一次：折叠后 reasonEl 置空，后续调用为 no-op，因此不会覆盖用户手动展开的结果。
   function foldReason() {
     if (reasonEl) {
-      reasonEl.querySelector('.wb-reason-preview').remove();
+      render(h(Reasoning, { text: reasonBuffer, expanded: false }), reasonEl);
       reasonEl = null;
     }
     reasonBuffer = '';
@@ -2909,70 +2471,6 @@
     pre.appendChild(code);
     image.closest('.md-figure')?.replaceWith(pre);
   }, true);
-  function releaseMarkdown() {
-    const active = liveMarkdown;
-    liveMarkdown = null;
-    try { active?.dispose(); } catch (_) { /* WASM trap: keep the JS fallback usable. */ }
-  }
-  function resetText() {
-    releaseMarkdown();
-    currentTextEl = null; textBuffer = '';
-  }
-  function closeText() {
-    // 结束时按回放规则定稿一次，确保重新打开会话后格式一致。
-    try {
-      if (currentTextEl && (liveMarkdown || currentTextEl.querySelector('.md-drawing'))) {
-        paintMarkdown(renderMD(textBuffer));
-      }
-    } finally {
-      resetText();
-    }
-  }
-  function appendText(delta, live = false) {
-    if (!delta) return;
-    textBuffer += delta;
-    lastReply += delta;
-    if (!currentTextEl) {
-      currentTextEl = document.createElement('div');
-      currentTextEl.className = 'msg-assistant md';
-      ensureCol().appendChild(currentTextEl);
-      if (live && window.CFGOpenRender) {
-        try { liveMarkdown = window.CFGOpenRender(currentTextEl); } catch (_) { releaseMarkdown(); }
-      }
-    }
-    if (liveMarkdown) {
-      let applied = false;
-      try { applied = liveMarkdown.append(delta); } catch (_) { /* fall through */ }
-      if (applied) {
-        scrollBottom();
-        return;
-      }
-      releaseMarkdown();
-    }
-    paintMarkdown(renderMD(textBuffer, true));
-    scrollBottom();
-  }
-  function paintMarkdown(html) {
-    // 保留已经完成的图片节点和宽表滚动位置，仅替换发生变化的尾部。
-    if (currentTextEl.querySelector('.md-figure, .md-table, .md-drawing')) {
-      const next = document.createElement('template');
-      next.innerHTML = html;
-      let old = currentTextEl.firstChild;
-      while (old && old.isEqualNode(next.content.firstChild)) {
-        old = old.nextSibling;
-        next.content.firstChild.remove();
-      }
-      while (old) {
-        const after = old.nextSibling;
-        old.remove();
-        old = after;
-      }
-      currentTextEl.appendChild(next.content);
-    } else {
-      currentTextEl.innerHTML = html;
-    }
-  }
-
   // ---------- 项目 / 会话侧栏（SQLite 持久化）----------
   // 术语统一：左栏分组叫「项目」（键 = 会话的 workspace），分组内的条目叫「会话」。
   const sessionListEl = document.getElementById('session-list');
@@ -3020,27 +2518,22 @@
     if (openMenu && !openMenu.contains(e.target)) closeInlineMenu();
   });
   // anchor: 触发元素（按钮/行）；items: [{label, danger, fn}]
+  class MenuAction extends Component {
+    render({ it }, { confirmed }) {
+      return h('button', { type: 'button', class: it.danger ? 'danger' : '',
+        onClick: () => {
+          if (it.confirmDelete && !confirmed) return this.setState({ confirmed: true });
+          closeInlineMenu();
+          it.fn();
+        } }, confirmed ? '确认删除' : it.label);
+    }
+  }
+
   function showInlineMenu(anchor, items) {
     closeInlineMenu();
     const menu = document.createElement('div');
     menu.className = 'inline-menu';
-    items.forEach(function (it) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = it.label;
-      if (it.danger) b.className = 'danger';
-      let confirmed = false;
-      b.addEventListener('click', function () {
-        if (it.confirmDelete && !confirmed) {
-          confirmed = true;
-          b.textContent = '确认删除';
-          return;
-        }
-        closeInlineMenu();
-        it.fn();
-      });
-      menu.appendChild(b);
-    });
+    render(items.map(it => h(MenuAction, { key: it.label, it })), menu);
     anchor.closest('#app, body').appendChild(menu);
     // 定位到锚点右上角
     const r = anchor.getBoundingClientRect();
@@ -3066,7 +2559,7 @@
 
   // 渲染侧栏：项目 = 按工作区分组；项目行 = 折叠箭头 + 项目名 + ＋（新建会话）+ ⋯（项目操作）
   const wsFolded = {}; // workspace → 是否折叠（内存态，刷新重置）
-  const { h, render, Component } = window.preact;
+
 
   function SidebarIcon({ path, size, dots }) {
     return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
@@ -3259,29 +2752,7 @@
     npOverlay = document.createElement('div');
     npOverlay.id = 'newproj-overlay';
     npOverlay.className = 'overlay hidden';
-    npOverlay.innerHTML =
-      '<div class="modal newproj-modal">' +
-      '<h2>新建项目</h2>' +
-      '<label class="np-field"><span class="np-label">项目名</span>' +
-      '<input id="np-name" type="text" placeholder="默认取文件夹名，未选目录则为「新项目」" maxlength="60"></label>' +
-      '<div class="np-field"><span class="np-label">工作区</span>' +
-      '<div class="np-ws-row">' +
-      '<span id="np-ws-path"></span>' +
-      '<button type="button" id="np-ws-pick" class="np-btn">选择文件夹…</button>' +
-      '<button type="button" id="np-ws-clear" class="np-btn" hidden>清除</button>' +
-      '</div></div>' +
-      '<div class="np-field"><span class="np-label">默认权限</span>' +
-      '<div class="np-seg" id="np-perm-seg">' +
-      '<button type="button" data-perm="readonly">只读</button>' +
-      '<button type="button" data-perm="ask">请求</button>' +
-      '<button type="button" data-perm="accept_edits">编辑自动</button>' +
-      '<button type="button" data-perm="auto">自主</button>' +
-      '</div></div>' +
-      '<div class="modal-actions">' +
-      '<span id="np-error" class="np-error"></span>' +
-      '<button type="button" id="np-cancel" class="np-btn">取消</button>' +
-      '<button type="button" id="np-create" class="np-btn primary">创建</button>' +
-      '</div></div>';
+    CFGApp.mountDialog(npOverlay, 'newproj');
     document.body.appendChild(npOverlay);
 
     // 选工作区：与左上角工作区标签同一套入口（Windows 系统对话框 / 其他平台内置选择器），
@@ -3424,20 +2895,7 @@
     thOverlay = document.createElement('div');
     thOverlay.id = 'termux-overlay';
     thOverlay.className = 'overlay hidden';
-    thOverlay.innerHTML =
-      '<div class="modal termux-modal">' +
-      '<div class="th-top">' +
-      '<button type="button" id="th-skip" class="th-link">跳过</button>' +
-      '<button type="button" id="th-never" class="th-link">不再提示</button>' +
-      '</div>' +
-      '<h2>建议安装工具</h2>' +
-      '<div class="th-body">为了更好地使用 CodeForge，建议您安装以下工具：<b>termux-tools</b>' +
-      '<div class="th-desc">提供 termux-open-url（自动打开浏览器）与 termux-setup-storage（授权访问手机存储）。' +
-      '安装完成后会自动运行一次存储授权，请在弹出的系统对话框中允许；安装过程在后台进行，不影响当前使用。</div></div>' +
-      '<div class="modal-actions">' +
-      '<span id="th-error" class="np-error"></span>' +
-      '<button type="button" id="th-install" class="np-btn primary">安装</button>' +
-      '</div></div>';
+    CFGApp.mountDialog(thOverlay, 'termux');
     document.body.appendChild(thOverlay);
 
     thEl('th-skip').addEventListener('click', function () { closeTermuxHint(); });
@@ -3733,33 +3191,19 @@
   // 的 title —— 悬停即可，不占垂直空间。
   function renderMcpList() {
     const list = document.getElementById('mcp-list');
-    list.innerHTML = '';
+    const empty = message => render(h('li', { class: 'mcp-empty', style: { cursor: 'default' } }, message), list);
     fetch('/api/plugins').then(function (r) { return r.json(); }).then(function (d) {
       const items = (d.items || []).filter(function (p) {
         return (p.type === 'mcp' || p.type === 'mcp-http') && p.configured;
       });
-      if (!items.length) {
-        list.innerHTML = '<li class="mcp-empty" style="cursor:default">尚未添加，见 设置 → MCP 服务</li>';
-        return;
-      }
+      if (!items.length) return empty('尚未添加，见 设置 → MCP 服务');
       const on = items.filter(function (p) { return p.enabled; });
-      const li = document.createElement('li');
-      // on/off 复用 .mcp-list 既有圆点配色：全绿=都在跑，全灰=一个都没起来。
-      li.className = 'mcp-count ' + (on.length ? 'on' : 'off');
-      const dot = document.createElement('span');
-      dot.className = 'dot';
-      const nm = document.createElement('span');
-      nm.className = 'mcp-n';
-      nm.textContent = '已启用 ' + on.length + ' 个';
-      li.title = '共 ' + items.length + ' 个 · 运行中 ' + on.length + ' 个 · 加载失败 ' + (items.length - on.length) + ' 个\n' +
+      const title = '共 ' + items.length + ' 个 · 运行中 ' + on.length + ' 个 · 加载失败 ' + (items.length - on.length) + ' 个\n' +
         items.map(function (p) { return (p.enabled ? '● ' : '○ ') + mcpTitle(p); }).join('\n') +
         '\n新增 / 启停 / 删除：设置 → MCP 服务';
-      li.appendChild(dot);
-      li.appendChild(nm);
-      list.appendChild(li);
-    }).catch(function () {
-      list.innerHTML = '<li class="mcp-empty" style="cursor:default">MCP 服务加载失败</li>';
-    });
+      render(h('li', { title, class: 'mcp-count ' + (on.length ? 'on' : 'off') },
+        h('span', { class: 'dot' }), h('span', { class: 'mcp-n' }, '已启用 ' + on.length + ' 个')), list);
+    }).catch(() => empty('MCP 服务加载失败'));
   }
   function togglePlugin(name, enabled) {
     fetch('/api/plugins', {
@@ -3772,7 +3216,7 @@
     });
   }
   function deletePlugin(name) {
-    fetch('/api/plugins?name=' + encodeURIComponent(name), { method: 'DELETE' })
+    return fetch('/api/plugins?name=' + encodeURIComponent(name), { method: 'DELETE' })
       .then(function (r) { return r.json(); })
       .then(function (d) {
         // 查 d.ok：删除失败时静默重绘会让界面显示「已删」而条目其实还在，
@@ -3785,86 +3229,16 @@
   renderMcpList();
 
   // ---------- 设置 → MCP 服务：列表管理 + 新增表单 ----------
-  function renderMcpSettings() {
-    const box = document.getElementById('mcp-items');
-    if (!box) return;
-    box.innerHTML = '<div class="mi-empty">加载中…</div>';
-    fetch('/api/plugins').then(function (r) { return r.json(); }).then(function (d) {
-      const items = d.items || [];
-      box.innerHTML = '';
-      if (!items.length) {
-        box.innerHTML = '<div class="mi-empty">还没有 MCP 服务，切到「添加服务」新建一个</div>';
-        return;
-      }
-      items.forEach(function (p) {
-        const row = document.createElement('div');
-        row.className = 'model-item';
-        // 三态：enabled=运行中（配置启用且进程已加载）；configured-only=启用但加载失败；
-        // 都不是=已停用。按钮跟随配置态（configured），保证启用后一定出现「停用」。
-        const icon = p.configured ? '⚡ ' : '⏸ ';
-        const main = document.createElement('div');
-        main.className = 'mi-main';
-        const nm = document.createElement('div');
-        nm.className = 'mi-name';
-        // 显示名（中文别名）当主文案，英文标识退到小字行 —— 用户看到的是
-        // 「并行搜索」而不是 parallel_search。真要定位/改配置时标识仍在一眼可见处。
-        const label = p.display_name || p.name;
-        nm.textContent = icon + label + '　' + p.type;
-        if (p.display_name && p.display_name !== p.name) {
-          const alias = document.createElement('span');
-          alias.className = 'mi-alias';
-          alias.textContent = p.name;
-          nm.appendChild(alias);
-        }
-        const meta = document.createElement('div');
-        meta.className = 'mi-id';
-        const detail = p.command
-          ? p.command + ' ' + (p.args || []).join(' ')
-          : (p.endpoint || p.path || '');
-        meta.textContent = detail + (p.description ? ' — ' + p.description : '');
-        if (p.configured && !p.enabled) {
-          meta.textContent += ' · 进程未运行。请检查启动命令、参数与依赖';
-        }
-        main.appendChild(nm);
-        main.appendChild(meta);
-        const badge = document.createElement('span');
-        badge.className = 'mi-badge' + (p.enabled ? ' ok' : (p.configured ? ' err' : ''));
-        badge.textContent = p.enabled ? '运行中' : (p.configured ? '加载失败' : '已停用');
-        const acts = document.createElement('div');
-        acts.className = 'mi-actions';
-        function mkBtn(text, cls, fn) {
-          const b = document.createElement('button');
-          b.type = 'button'; b.textContent = text;
-          if (cls) b.className = cls;
-          b.addEventListener('click', fn);
-          return b;
-        }
-        acts.appendChild(mkBtn(p.configured ? '停用' : '启用', 'apply', function () {
-          togglePlugin(p.name, !p.configured);
-        }));
-        // 删除插件会从配置里移除该条目并停掉进程，原来配的能力就没了 ——
-        // 与模型/供应商删除同级，必须原位二次确认（2026-09 审计：此处曾一点即删）。
-        // 语义与 modelRowEl / 供应商详情一致：原位换成「确认删除 + 取消」。
-        const delBtn = mkBtn('删除', '', function () {
-          const confirmBtn = mkBtn('确认删除', 'confirming', function () {
-            confirmBtn.disabled = true;   // 防连点：重复 DELETE
-            deletePlugin(p.name);
-          });
-          const cancelBtn = mkBtn('取消', '', function () {
-            acts.removeChild(confirmBtn);
-            acts.removeChild(cancelBtn);
-            acts.appendChild(delBtn);
-          });
-          acts.replaceChild(confirmBtn, delBtn);
-          acts.appendChild(cancelBtn);
-        });
-        acts.appendChild(delBtn);
-        row.appendChild(main); row.appendChild(badge); row.appendChild(acts);
-        box.appendChild(row);
-      });
-    }).catch(function () {
-      box.innerHTML = '<div class="mi-empty">插件列表加载失败，请确认服务正在运行</div>';
-    });
+  async function renderMcpSettings() {
+    const box = $('#mcp-items');
+    const empty = text => h('div', { class: 'mi-empty' }, text);
+    render(empty('加载中…'), box);
+    const res = await api('/api/plugins');
+    const items = res.data?.items || [];
+    render(!res.ok ? empty('插件列表加载失败，请确认服务正在运行') :
+      items.length ? items.map(p => h(CFGSettings.Mcp, { key: p.name, plugin: p,
+        toggle: () => togglePlugin(p.name, !p.configured), remove: () => deletePlugin(p.name) })) :
+        empty('还没有 MCP 服务，切到「添加服务」新建一个'), box);
   }
   // 新增表单
   // 类型切换：stdio 要「启动命令 + 参数 + 环境变量」，远程只要「端点 URL」。
@@ -3986,60 +3360,23 @@
 
   // 重建导航条（内容变化后防抖调用）
   function mmRebuild() {
-    mmRail.innerHTML = '';
-    mmRounds = [];
     const rounds = mmCollectRounds();
-    if (!rounds.length) { mmRail.style.display = 'none'; return; }
-    mmRail.style.display = '';
-
-    // 紧凑排列：所有横条以轨道垂直中点为基准、均匀间距堆在一起（不按滚动
-    // 位置分散），从中心向上/向下扩展；点击仍跳到对应问题。
-    const railH = mmRail.clientHeight || 1;
-    const n = rounds.length;
-    const step = 10; // 条间垂直间距
-    const blockH = n * step;
-    const top0 = Math.max(0, (railH - blockH) / 2); // 整组上下居中
-    rounds.forEach(function (r, i) {
-      const bar = document.createElement('div');
-      bar.className = 'mm-bar';
-      bar.style.top = (top0 + i * step) + 'px';
-
-      // 预览卡：悬停/按住时右侧展开
-      const card = document.createElement('div');
-      card.className = 'mm-card';
-      const q = document.createElement('div');
-      q.className = 'mm-q';
-      q.textContent = (r.userEl.textContent || '（无文字）').slice(0, 120);
-      const a = document.createElement('div');
-      a.className = 'mm-a';
-      const lines = r.replyText.split('\n').filter(Boolean).slice(0, 3);
-      a.textContent = lines.join('\n') + (lines.length ? '\n…' : '');
-      if (!lines.length) a.textContent = '（AI 暂未回复）';
-      card.appendChild(q);
-      card.appendChild(a);
-      bar.appendChild(card);
-
-      // 交互：桌面 hover、触屏按住 → 拉长 + 显示预览卡；点击 → 平滑滚动
-      bar.addEventListener('pointerenter', function () { bar.classList.add('open'); });
-      bar.addEventListener('pointerleave', function () { bar.classList.remove('open'); });
-      bar.addEventListener('pointerdown', function (e) {
-        bar.classList.add('open'); // 安卓按住
-        bar.setPointerCapture(e.pointerId);
-        function up() {
-          bar.classList.remove('open');
-          bar.removeEventListener('pointerup', up);
-          bar.removeEventListener('pointercancel', up);
-        }
-        bar.addEventListener('pointerup', up);
-        bar.addEventListener('pointercancel', up);
-      });
-      bar.addEventListener('click', function (e) {
-        e.stopPropagation();
-        mmScrollTo(r.userEl);
-      });
-      mmRail.appendChild(bar);
-      mmRounds.push({ el: bar, userEl: r.userEl });
-    });
+    mmRounds = [];
+    mmRail.style.display = rounds.length ? '' : 'none';
+    const top = Math.max(0, (mmRail.clientHeight - rounds.length * 10) / 2);
+    const open = e => e.currentTarget.classList.add('open');
+    const close = e => e.currentTarget.classList.remove('open');
+    render(rounds.map(({ userEl, replyText }, i) => {
+      const lines = replyText.split('\n').filter(Boolean).slice(0, 3);
+      return h('div', { class: 'mm-bar', style: { top: top + i * 10 },
+        ref: el => { if (el) mmRounds[i] = { el, userEl }; },
+        onPointerEnter: open, onPointerLeave: close, onPointerUp: close, onPointerCancel: close,
+        onPointerDown: e => { open(e); e.currentTarget.setPointerCapture(e.pointerId); },
+        onClick: e => { e.stopPropagation(); mmScrollTo(userEl); } },
+        h('div', { class: 'mm-card' },
+          h('div', { class: 'mm-q' }, (userEl.textContent || '（无文字）').slice(0, 120)),
+          h('div', { class: 'mm-a' }, lines.length ? lines.join('\n') + '\n…' : '（AI 暂未回复）')));
+    }), mmRail);
   }
 
   // 轨道定位：贴分栏拖动条，整体垂直居中于对话面板
@@ -4130,18 +3467,12 @@
       let ev;
       try { ev = JSON.parse(e.data); } catch (_) { return; }
       if (ev.session_id && typeof ev.event_seq === 'number' && ev.event_seq > 0) {
-        const prev = lastSeqBySession.get(ev.session_id) || 0;
-        if (ev.event_seq > prev) lastSeqBySession.set(ev.session_id, ev.event_seq);
+        sessionState.observe(ev.session_id, ev.event_seq);
       }
       switch (ev.type) {
         case 'ready':
-          runningSessions.clear();
-          (ev.running_sessions || []).forEach(function (rid) { if (rid) runningSessions.add(rid); });
-          for (const id of streams.keys()) {
-            if (!runningSessions.has(id)) streams.delete(id);
-          }
+          sessionState.ready(ev.running_sessions);
           syncSendBtn();
-          syncRunBadges();
           renderSessions(ev.sessions || []);
           // ready 帧带着各会话最近一轮的耗时：刷新页面后前端是空的，
           // 没有它就显示不出「工作了 X 时间」。
@@ -4270,8 +3601,7 @@
         case 'busy':
           // 运行态先无条件登记：这是「有会话在跑」的权威来源，侧栏转圈与
           // 发送键形态都读它，**与当前视图是哪一屏无关**。
-          if (ev.session_id) { runningSessions.add(ev.session_id); }
-          else if (sessionID) { runningSessions.add(sessionID); }
+          sessionState.begin(ev.session_id || sessionID);
           taskStatuses.delete(ev.session_id || sessionID);
           syncRunBadges();
           // ⚠️ 下面开始的一切都只属于**当前视图**，别的会话的 busy 一行都不许碰。
@@ -4286,7 +3616,6 @@
           // 工作计时开始：起点由服务端给（内核计时），前端只负责显示。
           startWorkTimer(ev.started_at);
           sending = false;
-          const bs = streamOf(ev.session_id); bs.reason = ''; bs.text = '';
           lastReply = '';
           hasModelReplied = false; // 新一轮开始：重置回复标记
           // busy 到达 = 服务端已把用户消息追加进历史 → 乐观气泡不再是幻影，清掉引用
@@ -4520,9 +3849,7 @@
           // 原来是一句 `if (ev.session_id !== sessionID) break;` 把两者一起挡掉，
           // 于是别的会话跑完后 running 永远清不掉 —— 单槽被一个已结束的会话占住，
           // 侧栏转圈与发送键形态从此失真。
-          if (ev.session_id) { runningSessions.delete(ev.session_id); }
-          else { runningSessions.clear(); }
-          if (ev.session_id) { streams.delete(ev.session_id); }
+          sessionState.finish(ev.session_id);
           if (ev.reason === 'cancelled' && (ev.session_id || sessionID)) taskStatuses.set(ev.session_id || sessionID, 'cancelled');
           if (!frameIsMine(ev)) {
             // 后台会话跑完：只刷侧栏与按钮，不碰当前这一屏的任何节点。
@@ -4633,14 +3960,7 @@
     if (!picker) {
       picker = document.createElement('div');
       picker.id = 'picker-overlay';
-      picker.innerHTML =
-        '<div class="picker-modal">' +
-        '<div class="picker-head"><span id="picker-path"></span></div>' +
-        '<div id="picker-list" class="picker-list"></div>' +
-        '<div class="picker-actions">' +
-        '<button type="button" id="picker-cancel">取消</button>' +
-        '<button type="button" id="picker-ok" class="primary">选择当前目录</button>' +
-        '</div></div>';
+      CFGApp.mountDialog(picker, 'picker');
       document.body.appendChild(picker);
       picker.querySelector('#picker-cancel').addEventListener('click', function () {
         pickerSel = '';
@@ -4690,7 +4010,8 @@
     // 列举期间先给一条「读取中」。安卓上列目录经常要几百毫秒到几秒
     // （FUSE 层 + 存储分区），一片空白的列表会被当成「没弹出 / 弹了个空的」，
     // 用户于是连点几下 —— 每次点击又发一次请求，正好是「点好几次」的成因。
-    list.innerHTML = '<div class="picker-empty">读取中…</div>';
+    const message = (text, warn = false) => h('div', { class: warn ? 'picker-empty picker-warn' : 'picker-empty' }, text);
+    render(message('读取中…'), list);
     // 每次列举领一个序号：响应回来时若序号已不是最新的，说明用户又点了别处，
     // 这次结果作废。没有它，慢响应会把列表拉回用户早已离开的目录。
     const seq = (Number(picker.dataset.seq) || 0) + 1;
@@ -4706,7 +4027,7 @@
         // 只认最后一次请求的序号，早到的旧响应直接丢弃。
         if (picker.dataset.seq !== String(seq)) return;
         if (data.error) { // 出错明确显示，不再静默渲染成「无子目录」
-          list.innerHTML = '<div class="picker-empty">' + (data.error || '浏览失败') + '</div>';
+          render(message(data.error || '浏览失败'), list);
           return;
         }
         // read_error：目录存在但读不出内容（安卓未授权时的 /storage/emulated/0、
@@ -4714,7 +4035,7 @@
         // 一模一样，用户会以为目录本来就是空的，于是反复点、反复看到空列表，
         // 完全不知道缺的是 termux-setup-storage（安卓 2026-10 反馈：弹出来一个空挂载）。
         if (data.read_error) {
-          list.innerHTML = '<div class="picker-empty picker-warn">' + data.read_error + '</div>';
+          render(message(data.read_error, true), list);
           picker.dataset.current = data.path || '';
           picker.querySelector('#picker-path').textContent = data.path || '';
           // 读不出内容时「选择当前目录」在 dir 模式下仍有意义（用户要的往往正是
@@ -4724,65 +4045,30 @@
         }
         picker.dataset.current = data.path || '';
         picker.querySelector('#picker-path').textContent = data.path || '';
-        list.innerHTML = '';
         const items = data.items || [];
-        // 「.. 返回上一级」置顶。
-        //
-        // 为什么由服务端给 parent 而不是前端切字符串：根目录（/ 与 C:\）、
-        // UNC 前缀、结尾分隔符这些规则各平台不同，前端自己拼会在 Termux /
-        // Windows 上错位。parent 为空串表示已在根上，此时不显示这一行。
-        //
-        // 少了它的话，选择器只能一路往下钻 —— 起点在 ~/storage/shared 之类的
-        // 深层目录时，想回到 ~ 或 / 就只能关掉重开（2026-09-27 反馈）。
+        const dirs = items.filter(it => it.is_dir);
+        const files = pickerMode === 'file' ? items.filter(it => !it.is_dir &&
+          (!pickerFileFilter || /\.(png|jpe?g|webp|gif|bmp)$/i.test(it.name || it.path || ''))) : [];
         const parent = data.parent || '';
-        if (parent && parent !== (data.path || '')) {
-          const up = document.createElement('div');
-          up.className = 'picker-item picker-up';
-          up.textContent = '📂 .. 返回上一级';
-          up.title = parent;
-          up.addEventListener('click', function () { fetchTreeInto(picker, parent); });
-          list.appendChild(up);
+        function draw() {
+          const rows = [];
+          if (parent && parent !== (data.path || '')) {
+            rows.push(h('div', { class: 'picker-item picker-up', title: parent,
+              onClick: () => fetchTreeInto(picker, parent) }, '📂 .. 返回上一级'));
+          }
+          for (const it of dirs) rows.push(h('div', { key: it.path, class: 'picker-item',
+            onClick: () => fetchTreeInto(picker, it.path) }, '📁 ' + it.name));
+          for (const it of files) rows.push(h('div', { key: it.path, title: it.path,
+            class: 'picker-item' + (pickerSel === it.path ? ' sel' : ''),
+            onClick: () => { pickerSel = it.path; okBtn.disabled = false; draw(); } }, '📄 ' + it.name));
+          if (!dirs.length && !files.length) rows.push(message(pickerMode === 'file' ?
+            (pickerFileFilter === 'image' ? '此目录没有图片文件' : '此目录为空') : '无子目录'));
+          render(rows, list);
         }
-        items.filter(function (it) { return it.is_dir; }).forEach(function (it) {
-          const d = document.createElement('div');
-          d.className = 'picker-item';
-          d.textContent = '📁 ' + it.name;
-          d.addEventListener('click', function () { fetchTreeInto(picker, it.path); });
-          list.appendChild(d);
-        });
-        if (pickerMode === 'file') {
-          const files = items.filter(function (it) {
-            if (it.is_dir) return false;
-            return !pickerFileFilter || /\.(png|jpe?g|webp|gif|bmp)$/i.test(it.name || it.path || '');
-          });
-          files.forEach(function (it) {
-            const d = document.createElement('div');
-            d.className = 'picker-item';
-            d.textContent = '📄 ' + it.name;
-            d.title = it.path;
-            d.addEventListener('click', function () {
-              pickerSel = it.path;
-              list.querySelectorAll('.picker-item.sel').forEach(function (x) { x.classList.remove('sel'); });
-              d.classList.add('sel');
-              okBtn.disabled = false;
-            });
-            list.appendChild(d);
-          });
-        }
-        // 空态提示要**排除「.. 返回上一级」**：它不是目录内容。
-        // 否则一个空目录会因为多了这一行而不再显示「无子目录」，
-        // 用户会以为列表漏了东西。
-        const real = list.querySelectorAll('.picker-item:not(.picker-up)');
-        if (!real.length) {
-          list.insertAdjacentHTML('beforeend',
-            '<div class="picker-empty">' +
-            (pickerMode === 'file' ? (pickerFileFilter === 'image' ? '此目录没有图片文件' : '此目录为空') : '无子目录') + '</div>');
-        }
-      })
-      .catch(function (err) {
+        draw();
+      }).catch(function (err) {
         if (picker.dataset.seq !== String(seq)) return;
-        list.innerHTML = '<div class="picker-empty picker-warn">读取失败：' +
-          ((err && err.message) || '无法连接服务') + '</div>';
+        render(message('读取失败：' + (err?.message || '无法连接服务'), true), list);
       });
   }
 
@@ -4798,10 +4084,8 @@
   // 早先只看「在跑没在跑」，于是「运行中打了字」显示的是停止方块、点下去却是转向。
   // 单一出口 syncSendBtn()：改运行态或改 input.value 都调它，不各自改 class。
   const form = $('#composer');
-  const sendBtn = $('#send-btn');
   const input = $('#input');
   const stopBtn = $('#wb-stop');
-  const steerLabel = $('#wb-steer-label');
   const workbenchDesktop = window.matchMedia('(min-width: 821px) and (min-height: 521px)');
   workbenchDesktop.addEventListener('change', syncSendBtn);
 
@@ -4819,11 +4103,6 @@
     const stop = viewRunning() && !hasText;   // 打断
     const dim = !viewRunning() && !hasText;   // 无事可做
     const desktop = workbenchDesktop.matches;
-    sendBtn.classList.toggle('running', stop && !desktop);
-    sendBtn.classList.toggle('dim', dim || (desktop && stop));
-    sendBtn.disabled = desktop && !hasText;
-    stopBtn.hidden = !desktop || !viewRunning();
-    steerLabel.hidden = !desktop || !viewRunning();
     let tip;
     if (stop && !desktop) {
       tip = '点击打断';
@@ -4832,8 +4111,7 @@
     } else {
       tip = '发送' + (hasText ? (anyRunning() ? '（另一个会话在跑，这是新消息）' : '') : '（还没有内容）');
     }
-    sendBtn.title = tip;
-    sendBtn.setAttribute('aria-label', tip);
+    CFGApp.composer({ desktop, running: viewRunning(), stop, dim, hasText, tip });
   }
 
   // 输入框写值的唯一出口：内容、@提及高亮、发送按钮三态一起更新。
@@ -4858,36 +4136,18 @@
   function openInlineEditor(row, text, back) {
     const bubble = row.querySelector('.bubble');
     if (!bubble) return false;
-    const editor = document.createElement('div');
-    editor.className = 'wb-inline-edit';
-    const area = document.createElement('textarea');
-    area.className = 'wb-inline-input';
-    area.rows = 2;
-    area.value = text;
-    area.setAttribute('aria-label', '编辑任务目标');
-    const actions = document.createElement('div');
-    actions.className = 'wb-inline-actions';
-    const cancelBtn = document.createElement('button');
-    cancelBtn.type = 'button';
-    cancelBtn.className = 'wb-inline-btn';
-    cancelBtn.textContent = '取消';
-    const sendBtn = document.createElement('button');
-    sendBtn.type = 'button';
-    sendBtn.className = 'wb-inline-btn primary';
-    sendBtn.textContent = '发送';
-    sendBtn.title = '发送将丢弃其后的对话与文件改动';
-    actions.appendChild(cancelBtn);
-    actions.appendChild(sendBtn);
-    editor.appendChild(area);
-    editor.appendChild(actions);
-
-    // 原气泡内容（@提及高亮后的节点）先存下来，退出编辑时原样放回。
-    const nodes = Array.prototype.slice.call(bubble.childNodes);
-    bubble.textContent = '';
-    bubble.appendChild(editor);
+    render(h('div', { class: 'wb-inline-edit' },
+      h('textarea', { class: 'wb-inline-input', rows: 2, defaultValue: text, 'aria-label': '编辑任务目标' }),
+      h('div', { class: 'wb-inline-actions' },
+        h('button', { type: 'button', class: 'wb-inline-btn', onClick: () => exitEditMode(true) }, '取消'),
+        h('button', { type: 'button', class: 'wb-inline-btn primary', onClick: submitEdit,
+          title: '发送将丢弃其后的对话与文件改动' }, '发送'))), bubble);
+    const editor = bubble.querySelector('.wb-inline-edit');
+    const area = editor.querySelector('textarea');
+    const sendBtn = editor.querySelector('.primary');
     bubble.classList.add('wb-editing');
     row.classList.add('wb-editing');
-    editing = { back: back, original: text, row: row, bubble: bubble, area: area, nodes: nodes };
+    editing = { back: back, original: text, row: row, bubble: bubble, area: area };
     // 编辑期间收起底部输入区：同一句话不在两个地方同时出现。
     document.body.classList.add('wb-editing-message');
 
@@ -4901,8 +4161,6 @@
     }
     syncEditor();
     area.addEventListener('input', syncEditor);
-    cancelBtn.addEventListener('click', function () { exitEditMode(true); });
-    sendBtn.addEventListener('click', submitEdit);
     area.addEventListener('keydown', function (event) {
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); if (!sendBtn.disabled) submitEdit(); return; }
@@ -4940,8 +4198,7 @@
     editing = null;
     if (state.bubble) {
       state.bubble.classList.remove('wb-editing');
-      state.bubble.textContent = '';
-      state.nodes.forEach(function (node) { state.bubble.appendChild(node); });
+      renderUserText(state.bubble, state.original);
     }
     if (state.row) state.row.classList.remove('wb-editing');
     document.body.classList.remove('wb-editing-message');
@@ -5039,9 +4296,6 @@
     }
     const bubble = row.querySelector('.bubble');
     if (bubble) {
-      // 先清空：renderUserText 是**追加**渲染（保留 @提及高亮节点），
-      // 不清空的话旧话和新话会叠在同一张气泡里。
-      bubble.textContent = '';
       bubble.dataset.rawText = text;
       renderUserText(bubble, text);
     }
@@ -5180,11 +4434,8 @@
     // 先按当前内容清理「@文件名」别名表（放在最前面：即使镜像层缺失也要保持别名与输入一致）
     pruneFileAliases(input.value);
     if (!inputMirror) return;
-    inputMirror.innerHTML = '';
     // 原样渲染（不把路径缩成文件名）：这里就是用户正在编辑的文字
     renderUserText(inputMirror, input.value, { shortenPath: false });
-    // 末尾补零宽字符：value 以换行结尾时，保证镜像层也保留那个空行
-    inputMirror.appendChild(document.createTextNode('\u200b'));
     inputMirror.scrollTop = input.scrollTop;
   }
   input.addEventListener('scroll', syncInputMirror);
@@ -5342,9 +4593,9 @@
   }
 
   function markSteerMerged() {
-    const tags = document.querySelectorAll('.msg-steer .steer-tag');
-    const last = tags[tags.length - 1];
-    if (last) last.textContent = '转向 · 已并入上下文，本步起生效';
+    const rows = messagesEl.querySelectorAll('.msg-steer');
+    const last = rows[rows.length - 1];
+    if (last) render(h(Steer, { text: last.querySelector('.bubble').dataset.rawText, merged: true }), last);
   }
 
   // 转向气泡：与普通用户消息同一角色（模型看到的就是用户插话），
@@ -5355,19 +4606,7 @@
   function addSteer(text, merged) {
     const row = document.createElement('div');
     row.className = 'msg-user msg-steer';
-    const b = document.createElement('div');
-    b.className = 'bubble';
-    b.dataset.rawText = text;
-    const tag = document.createElement('span');
-    tag.className = 'steer-tag';
-    tag.textContent = merged
-      ? '转向 · 已并入上下文，本步起生效'
-      : '转向 · 下一步生效，不打断当前任务';
-    b.appendChild(tag);
-    const body = document.createElement('div');
-    renderUserText(body, text);
-    b.appendChild(body);
-    row.appendChild(b);
+    render(h(Steer, { text, merged }), row);
     ensureCol().appendChild(row);
     scrollBottom();
   }
@@ -5515,59 +4754,28 @@
       // 一条都没有：给提示（否则用户会以为 @ 坏了）
       atPop = document.createElement('div');
       atPop.className = 'at-skill-pop';
-      const hint = document.createElement('div');
-      hint.className = 'at-empty';
-      hint.textContent = '当前没有可引用的技能、文件或任务。';
-      atPop.appendChild(hint);
+      render(h('div', { class: 'at-empty' }, '当前没有可引用的技能、文件或任务。'), atPop);
       atAnchor().appendChild(atPop);
       return;
     }
     atItems = [];
     atIdx = 0;
-    if (atPop) atPop.remove();
-    atPop = document.createElement('div');
-    atPop.className = 'at-skill-pop';
-    const title = document.createElement('div');
-    title.className = 'at-title';
-    title.textContent = '引用项目内容（↑↓ 选择，Enter 确认）';
-    atPop.appendChild(title);
-    function addGroup(text) {
-      const g = document.createElement('div');
-      g.className = 'at-group';
-      g.textContent = text;
-      atPop.appendChild(g);
+    if (!atPop) {
+      atPop = document.createElement('div');
+      atPop.className = 'at-skill-pop';
+      atAnchor().appendChild(atPop);
     }
-    // 一条可选行；dataset.idx 指向 atItems 下标，供点击与高亮对齐（分组标题不参与选择）
-    function addRow(display, desc, note, meta) {
-      const b = document.createElement('button');
-      b.type = 'button';
+    const rows = [h('div', { class: 'at-title' }, '引用项目内容（↑↓ 选择，Enter 确认）')];
+    function addGroup(text) {
+      rows.push(h('div', { class: 'at-group' }, text));
+    }
+    function addRow(display, desc, meta) {
       const idx = atItems.length;
-      const item = { name: display || '' };
-      // 插入 @ 提及用的 token：内置插件用 id（@plan），技能用 slug（@codeforge-build）
-      if (meta) {
-        item.type = meta.type;
-        item.sessionID = meta.sessionID;
-        if (meta.kind === 'builtin') { item.builtin = true; item.id = meta.id; }
-        else { item.token = meta.token || display || ''; }
-      }
-      atItems.push(item);
-      b.dataset.idx = String(idx);
-      b.textContent = display;
-      if (desc) {
-        const d = document.createElement('span');
-        d.className = 'sk-desc-inline';
-        d.textContent = desc;
-        b.appendChild(d);
-      }
-      if (meta && meta.note) {
-        const t = document.createElement('span');
-        t.className = 'at-tools';
-        t.textContent = meta.note;
-        b.appendChild(t);
-      }
-      if (meta && meta.disabled) b.classList.add('at-disabled');
-      b.addEventListener('click', function () { pickAtItem(idx); });
-      atPop.appendChild(b);
+      atItems.push({ ...meta, name: display, builtin: meta.kind === 'builtin' });
+      rows.push(h('button', { type: 'button', 'data-idx': idx,
+        class: meta.disabled ? 'at-disabled' : '', onClick: () => pickAtItem(idx) },
+        display, desc && h('span', { class: 'sk-desc-inline' }, desc),
+        meta.note && h('span', { class: 'at-tools' }, meta.note)));
     }
     if (canBrowse) {
       addGroup('文件');
@@ -5576,7 +4784,7 @@
     if (skills.length) {
       addGroup('技能');
       skills.forEach(function (sk) {
-        addRow(sk.display_name, sk.description, { kind: 'skill', token: sk.name, display: sk.display_name });
+        addRow(sk.display_name || sk.name, sk.description, { kind: 'skill', token: sk.name, display: sk.display_name });
       });
     }
     if (plugins.length) {
@@ -5591,7 +4799,7 @@
         addRow(task.title || '未命名任务', '', { type: 'task', sessionID: task.id, note: '引用最近结论' });
       });
     }
-    atAnchor().appendChild(atPop);
+    render(rows, atPop);
     highlightAt();
   }
   // 面板锚定到输入框上方（composer 内）
@@ -5841,54 +5049,15 @@
           const tok = (Array.isArray(p.triggers) && p.triggers.length) ? p.triggers[0] : ('@' + p.id);
           return { name: p.name, desc: p.purpose || p.when_to_use || '', at: tok };
         });
-      moreSkillsPop.innerHTML = '';
-      if (!skills.length && !builtins.length) {
-        const e = document.createElement('div');
-        e.className = 'more-sub-empty';
-        e.textContent = '还没有已加载的技能或内置插件';
-        moreSkillsPop.appendChild(e);
-        return;
-      }
-      skills.forEach(function (sk) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'pop-opt more-sub-item';
-        b.textContent = sk.display_name || sk.name; // 显示名优先，缺省回退 slug
-        if (sk.description) {
-          const s = document.createElement('span');
-          s.className = 'sk-desc-inline';
-          s.textContent = sk.description;
-          b.appendChild(s);
-        }
-        b.addEventListener('click', function (e) {
-          e.stopPropagation();
-          setMoreOpen(false);
-          const reqArgs = Array.isArray(sk.args)
-            ? sk.args.filter(function (a) { return a && a.required && a.name; }).map(function (a) { return a.name + '='; })
-            : [];
-          if (reqArgs.length) insertIntoInput('@' + sk.name + ' ' + reqArgs.join(' '));
-          else insertIntoInput('@' + sk.name); // 插入用 slug，确保后端命中
-        });
-        moreSkillsPop.appendChild(b);
-      });
-      builtins.forEach(function (bp) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'pop-opt more-sub-item';
-        b.textContent = bp.name;
-        if (bp.desc) {
-          const s = document.createElement('span');
-          s.className = 'sk-desc-inline';
-          s.textContent = bp.desc;
-          b.appendChild(s);
-        }
-        b.addEventListener('click', function (e) {
-          e.stopPropagation();
-          setMoreOpen(false);
-          insertIntoInput(bp.at);
-        });
-        moreSkillsPop.appendChild(b);
-      });
+      const choices = skills.map(sk => {
+        const reqArgs = (sk.args || []).filter(a => a?.required && a.name).map(a => a.name + '=');
+        return { name: sk.display_name || sk.name, desc: sk.description, at: ['@' + sk.name, ...reqArgs].join(' ') };
+      }).concat(builtins);
+      render(choices.length ? choices.map(item => h('button', {
+        type: 'button', class: 'pop-opt more-sub-item',
+        onClick: e => { e.stopPropagation(); setMoreOpen(false); insertIntoInput(item.at); }
+      }, item.name, item.desc && h('span', { class: 'sk-desc-inline' }, item.desc))) :
+        h('div', { class: 'more-sub-empty' }, '还没有已加载的技能或内置插件'), moreSkillsPop);
     }).catch(function () {});
   }
   moreSkillsBtn.addEventListener('click', function (e) {
@@ -6029,60 +5198,32 @@
     { value: 'max', label: 'Max' },
     { value: 'ultra', label: 'Ultra' }
   ];
-  function buildThinkingLevelsPicker(initialLevels, opts) {
-    opts = opts || {};
+  function buildThinkingLevelsPicker(initialLevels, opts = {}) {
     const selected = new Set(Array.isArray(initialLevels) ? initialLevels : []);
-    const wrap = document.createElement('div');
-    wrap.className = 'thinking-levels-bar';
-    const btns = [];
-    const hint = opts.allowInherit ? document.createElement('div') : null;
-    if (hint) hint.className = 'tl-hint';
-    const resetBtn = opts.allowInherit ? document.createElement('button') : null;
-    if (resetBtn) {
-      resetBtn.type = 'button';
-      resetBtn.className = 'tl-reset';
-      resetBtn.textContent = '恢复跟随全局';
-      resetBtn.addEventListener('click', function () {
-        selected.clear();
-        sync();
-        if (opts.onChange) opts.onChange(get());
-      });
-    }
-    function get() {
-      return ALL_THINKING_STEPS.filter(function (s) { return selected.has(s.value); }).map(function (s) { return s.value; });
+    const node = document.createElement('div');
+    node.className = 'thinking-levels-bar';
+    const get = () => ALL_THINKING_STEPS.map(s => s.value).filter(v => selected.has(v));
+    function change(value) {
+      if (value === undefined) selected.clear();
+      else if (selected.has(value)) selected.delete(value);
+      else selected.add(value);
+      sync();
+      opts.onChange?.(get());
     }
     function sync() {
-      btns.forEach(function (item) {
-        const on = selected.has(item.value);
-        item.btn.classList.toggle('active', on);
-        item.btn.setAttribute('aria-pressed', String(on));
-      });
-      if (resetBtn) resetBtn.hidden = selected.size === 0;
-      if (hint) {
-        hint.textContent = selected.size
-          ? ('当前模型独立覆盖：仅显示已选 ' + selected.size + ' 档')
-          : '当前跟随全局默认档位（勾选任意档位即可为本模型单独覆盖）';
-      }
+      render(h(preact.Fragment, null,
+        ALL_THINKING_STEPS.map(({ value, label }) => h('button', {
+          type: 'button', key: value, class: 'tl-chip' + (selected.has(value) ? ' active' : ''),
+          'data-level': value, 'aria-pressed': String(selected.has(value)), onClick: () => change(value)
+        }, label)),
+        opts.allowInherit && h('button', { type: 'button', class: 'tl-reset', hidden: !selected.size,
+          onClick: () => change() }, '恢复跟随全局'),
+        opts.allowInherit && h('div', { class: 'tl-hint' }, selected.size ?
+          '当前模型独立覆盖：仅显示已选 ' + selected.size + ' 档' :
+          '当前跟随全局默认档位（勾选任意档位即可为本模型单独覆盖）')), node);
     }
-    ALL_THINKING_STEPS.forEach(function (st) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'tl-chip';
-      b.dataset.level = st.value;
-      b.textContent = st.label;
-      b.addEventListener('click', function () {
-        if (selected.has(st.value)) selected.delete(st.value);
-        else selected.add(st.value);
-        sync();
-        if (opts.onChange) opts.onChange(get());
-      });
-      btns.push({ value: st.value, btn: b });
-      wrap.appendChild(b);
-    });
-    if (resetBtn) wrap.appendChild(resetBtn);
-    if (hint) wrap.appendChild(hint);
     sync();
-    return { node: wrap, get: get };
+    return { node, get };
   }
   function refreshThinkingLevelsForm() {
     const bar = document.getElementById('thinking-levels-bar');
@@ -6264,15 +5405,8 @@
     e.preventDefault();
     stopCurrentTask();
   });
-  // 左侧分类导航（nav-back / nav-models 无 data-page，各自单独绑定）
-  settingsOverlay.querySelectorAll('.nav-item[data-page]').forEach(function (item) {
-    item.addEventListener('click', function () {
-      settingsOverlay.querySelectorAll('.nav-item').forEach(function (n) { n.classList.remove('active'); });
-      item.classList.add('active');
-      settingsOverlay.querySelectorAll('.settings-page').forEach(function (p) {
-        p.classList.toggle('active', p.id === 'page-' + item.dataset.page);
-      });
-    });
+  settingsOverlay.querySelectorAll('.nav-item[data-page]').forEach(item => {
+    item.addEventListener('click', () => CFGApp.navigate(item.dataset.page));
   });
   // ---------- 输入框外观：黑 / 白 / 透明（显式选择保存在 localStorage） ----------
   //
@@ -6552,65 +5686,21 @@
 
   // ---------- 记忆管理页（当前工作区） ----------
   function renderMemories(items) {
-    const box = document.getElementById('mem-items');
-    box.innerHTML = '';
-    if (!items || !items.length) {
-      box.innerHTML = '<div class="mem-empty">还没有记忆。对话中让 AI「记住…」，或用上方输入框手动添加。</div>';
-      return;
+    async function edit(item) {
+      const content = prompt('编辑记忆：', item.content)?.trim();
+      if (!content || content === item.content) return;
+      const res = await api('/api/memory', { method: 'PATCH', body: { id: item.id, content } });
+      if (res.ok && res.data.ok) renderMemories(res.data.items);
+      else addError('编辑失败：' + (res.data?.error || '未知错误'));
     }
-    items.forEach(function (m) {
-      const row = document.createElement('div');
-      row.className = 'mem-item';
-      const text = document.createElement('span');
-      text.className = 'mem-text';
-      text.textContent = m.content;
-      const time = document.createElement('span');
-      time.className = 'mem-time';
-      time.textContent = new Date(m.updated_at || m.created_at).toLocaleDateString();
-      const edit = document.createElement('button');
-      edit.type = 'button'; edit.className = 'label-btn'; edit.textContent = '✎'; edit.title = '编辑';
-      edit.addEventListener('click', function () {
-        const v = prompt('编辑记忆：', m.content);
-        if (v == null || !v.trim() || v.trim() === m.content) return;
-        fetch('/api/memory', {
-          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: m.id, content: v.trim() })
-        }).then(function (r) { return r.json(); }).then(function (d) { if (d.ok) renderMemories(d.items); });
-      });
-      // 删除记忆也走**原位**二次确认，不再用浏览器 confirm() 弹窗 ——
-      // 会话、项目、模型、供应商、MCP 都已经统一成「按钮原位变「确认删除」+ 取消」，
-      // 只有这里还弹窗，同一套操作两种交互（2026-09 审计发现）。
-      const del = document.createElement('button');
-      del.type = 'button'; del.className = 'label-btn'; del.textContent = '✕'; del.title = '删除';
-      del.addEventListener('click', function () {
-        const confirmBtn = document.createElement('button');
-        confirmBtn.type = 'button';
-        confirmBtn.className = 'label-btn confirming';
-        confirmBtn.textContent = '确认删除';
-        const cancelBtn = document.createElement('button');
-        cancelBtn.type = 'button'; cancelBtn.className = 'label-btn';
-        cancelBtn.textContent = '取消';
-        function back() {
-          row.removeChild(confirmBtn);
-          row.removeChild(cancelBtn);
-          row.appendChild(del);
-        }
-        confirmBtn.addEventListener('click', function () {
-          confirmBtn.disabled = true;   // 防连点
-          fetch('/api/memory?id=' + encodeURIComponent(m.id), { method: 'DELETE' })
-            .then(function (r) { return r.json(); })
-            .then(function (d) {
-              if (d && d.ok === false) { addError('删除失败：' + (d.error || '未知错误')); return; }
-              loadMemories();
-            }).catch(function (e) { addError('删除失败：' + e); });
-        });
-        cancelBtn.addEventListener('click', back);
-        row.replaceChild(confirmBtn, del);
-        row.appendChild(cancelBtn);
-      });
-      row.appendChild(text); row.appendChild(time); row.appendChild(edit); row.appendChild(del);
-      box.appendChild(row);
-    });
+    async function remove(item) {
+      const res = await api('/api/memory?id=' + encodeURIComponent(item.id), { method: 'DELETE' });
+      if (!res.ok || res.data.ok === false) addError('删除失败：' + (res.data?.error || '未知错误'));
+      else loadMemories();
+    }
+    render(items?.length ? items.map(item => h(CFGSettings.Memory, { key: item.id, item,
+      edit: () => edit(item), remove: () => remove(item) })) :
+      h('div', { class: 'mem-empty' }, '还没有记忆。对话中让 AI「记住…」，或用上方输入框手动添加。'), $('#mem-items'));
   }
   function loadMemories() {
     fetch('/api/memory').then(function (r) { return r.json(); })
@@ -6638,145 +5728,32 @@
   // ---------- 技能管理页 v2（分层展示 / 启停 / 导入导出 .zip / 删除） ----------
   const skillScopeLabels = { workspace: '工作区', global: '全局', compat: '兼容', builtin: '内置' };
   function renderSkills(items) {
-    const box = document.getElementById('skill-items');
-    box.innerHTML = '';
-    if (!items || !items.length) {
-      box.innerHTML = '<div class="mem-empty">当前还没有可用技能。可通过对话创建技能、点击右上角导入 .zip，或在工作区 .codeforge/skills/&lt;名称&gt;/SKILL.md 新增。</div>';
-      return;
-    }
-    items.forEach(function (sk) {
-      const row = document.createElement('div');
-      row.className = 'skill-item';
-      const head = document.createElement('div');
-      head.className = 'sk-head';
-
-      const dot = document.createElement('span');
-      dot.className = 'sk-dot' + (sk.enabled ? ' on' : '');
-      dot.title = sk.enabled ? '已启用' : '已停用';
-      head.appendChild(dot);
-
-      const nm = document.createElement('div');
-      nm.className = 'sk-name';
-      nm.textContent = sk.display_name && sk.display_name !== sk.name
-        ? (sk.display_name + '（' + sk.name + '）')
-        : sk.name;
-      head.appendChild(nm);
-
-      const scope = sk.scope || 'workspace';
-      const badge = document.createElement('span');
-      badge.className = 'sk-scope ' + scope;
-      badge.textContent = skillScopeLabels[scope] || scope;
-      head.appendChild(badge);
-
-      const actions = document.createElement('div');
-      actions.className = 'sk-actions';
-
-      const writable = scope === 'workspace' || scope === 'global';
-      if (writable) {
-        const sw = document.createElement('label');
-        sw.className = 'bp-switch';
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = !!sk.enabled;
-        cb.addEventListener('change', function () {
-          api('/api/skills', {
-            method: 'PATCH',
-            body: { name: sk.name, scope: scope, enabled: cb.checked }
-          }).then(function (r) {
-            const d = r.data || {};
-            if (!r.ok || !d.ok) { cb.checked = !cb.checked; showBanner('切换技能状态失败：' + (d.error || '未知错误'), 'error'); }
-            else { dot.classList.toggle('on', cb.checked); }
-          });
-        });
-        const trk = document.createElement('span');
-        trk.className = 'track';
-        sw.appendChild(cb); sw.appendChild(trk);
-        actions.appendChild(sw);
-
-        const editBtn = document.createElement('button');
-        editBtn.type = 'button';
-        editBtn.className = 'sk-btn';
-        editBtn.textContent = '编辑';
-        editBtn.addEventListener('click', function () { openSkillEditor(sk); });
-        actions.appendChild(editBtn);
-      }
-
-      const expBtn = document.createElement('a');
-      expBtn.className = 'sk-btn';
-      expBtn.href = '/api/skills/export?name=' + encodeURIComponent(sk.name);
-      expBtn.download = sk.name + '.zip';
-      expBtn.textContent = '导出';
-      actions.appendChild(expBtn);
-
-      if (writable) {
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'sk-btn danger';
-        delBtn.textContent = '删除';
-        let armed = false;
-        delBtn.addEventListener('click', function () {
-          if (!armed) {
-            armed = true;
-            delBtn.textContent = '确认删除?';
-            setTimeout(function () { armed = false; delBtn.textContent = '删除'; }, 3000);
-            return;
-          }
-          api('/api/skills?name=' + encodeURIComponent(sk.name) + '&scope=' + encodeURIComponent(scope), {
-            method: 'DELETE'
-          }).then(function (r) {
-            const d = r.data || {};
-            if (r.ok && d.ok) loadSkillsPage();
-            else showBanner('删除技能失败：' + (d.error || '未知错误'), 'error');
-          });
-        });
-        actions.appendChild(delBtn);
-      }
-
-      head.appendChild(actions);
-      row.appendChild(head);
-
-      if (sk.description) {
-        const d = document.createElement('div');
-        d.className = 'sk-desc';
-        d.textContent = sk.description;
-        row.appendChild(d);
-      }
-      if (sk.triggers && sk.triggers.length) {
-        const tg = document.createElement('div');
-        tg.className = 'sk-triggers';
-        tg.textContent = '触发词：' + sk.triggers.join('、');
-        row.appendChild(tg);
-      }
-      const metaParts = [];
-      if (sk.args && sk.args.length) {
-        metaParts.push('参数：' + sk.args.map(function (a) { return a.name + (a.required ? '*' : ''); }).join(', '));
-      }
-      if (sk.resources && sk.resources.length) {
-        metaParts.push('附属文档：' + sk.resources.length + ' 份');
-      }
-      if (sk.model_hint) {
-        metaParts.push('建议模型：' + sk.model_hint);
-      }
-      if (metaParts.length) {
-        const mt = document.createElement('div');
-        mt.className = 'sk-meta';
-        mt.textContent = metaParts.join(' · ');
-        row.appendChild(mt);
-      }
-      if (sk.path) {
-        const p = document.createElement('div');
-        p.className = 'sk-path';
-        p.textContent = sk.path;
-        row.appendChild(p);
-      }
-      box.appendChild(row);
-    });
+    render(items?.length ? items.map(skill => {
+      const scope = skill.scope || 'workspace';
+      const name = skill.name;
+      return h(CFGSettings.Skill, { key: scope + '/' + name, skill, scopeLabel: skillScopeLabels[scope] || scope,
+        edit: () => openSkillEditor(skill),
+        async toggle(enabled) {
+          const r = await api('/api/skills', { method: 'PATCH', body: { name, scope, enabled } });
+          if (r.ok && r.data.ok) return true;
+          showBanner('切换技能状态失败：' + (r.data.error || '未知错误'), 'error');
+          return false;
+        },
+        async remove() {
+          const r = await api('/api/skills?name=' + encodeURIComponent(name) + '&scope=' + encodeURIComponent(scope),
+            { method: 'DELETE' });
+          if (r.ok && r.data.ok) loadSkillsPage();
+          else showBanner('删除技能失败：' + (r.data.error || '未知错误'), 'error');
+        }
+      });
+    }) : h('div', { class: 'mem-empty' }, '当前还没有可用技能。可通过对话创建技能、点击右上角导入 .zip，或在工作区 .codeforge/skills/<名称>/SKILL.md 新增。'), $('#skill-items'));
   }
+
   function closeSkillEditor() {
     const ed = document.getElementById('skill-editor');
     if (!ed) return;
     ed.classList.add('hidden');
-    ed.innerHTML = '';
+    render(null, ed);
   }
   function openSkillEditor(existing) {
     const ed = document.getElementById('skill-editor');
@@ -6785,78 +5762,31 @@
     const scopeEl = document.getElementById('skill-import-scope');
     const defScope = (existing && existing.scope) || (scopeEl && scopeEl.value) || 'workspace';
     ed.classList.remove('hidden');
-    ed.innerHTML = '';
-
-    const grid = document.createElement('div');
-    grid.className = 'skill-editor-grid';
-
-    function makeField(label, el) {
-      const f = document.createElement('label');
-      f.className = 'skill-editor-field';
-      const s = document.createElement('span');
-      s.textContent = label;
-      f.appendChild(s);
-      f.appendChild(el);
-      return f;
-    }
-
-    const nameInp = document.createElement('input');
-    nameInp.type = 'text';
-    nameInp.placeholder = '例如 code-review（仅字母/数字/连字符）';
-    nameInp.value = isEdit ? existing.name : '';
-    if (isEdit) nameInp.disabled = true;
-
-    const scopeSel = document.createElement('select');
-    scopeSel.innerHTML = '<option value="workspace">工作区（workspace）</option><option value="global">全局（global）</option>';
-    scopeSel.value = (defScope === 'global') ? 'global' : 'workspace';
-    if (isEdit) scopeSel.disabled = true;
-
-    const dispInp = document.createElement('input');
-    dispInp.type = 'text';
-    dispInp.placeholder = '可选中文显示名';
-    dispInp.value = (existing && existing.display_name && existing.display_name !== existing.name) ? existing.display_name : '';
-
-    const trigInp = document.createElement('input');
-    trigInp.type = 'text';
-    trigInp.placeholder = '逗号分隔，如 审查, review';
-    trigInp.value = (existing && Array.isArray(existing.triggers)) ? existing.triggers.join(', ') : '';
-
-    const hintInp = document.createElement('input');
-    hintInp.type = 'text';
-    hintInp.placeholder = '可选建议模型 ID';
-    hintInp.value = (existing && existing.model_hint) || '';
-
-    const descInp = document.createElement('input');
-    descInp.type = 'text';
-    descInp.placeholder = '一句话说明技能用途';
-    descInp.value = (existing && existing.description) || '';
-
-    grid.appendChild(makeField('技能标识（name）', nameInp));
-    grid.appendChild(makeField('保存层级', scopeSel));
-    grid.appendChild(makeField('显示名', dispInp));
-    grid.appendChild(makeField('触发词', trigInp));
-    grid.appendChild(makeField('建议模型', hintInp));
-    grid.appendChild(makeField('描述', descInp));
-    ed.appendChild(grid);
-
-    const bodyTa = document.createElement('textarea');
-    bodyTa.placeholder = '编写技能正文（Markdown 指导步骤，支持 {{参数名}} 占位符）';
-    bodyTa.value = (existing && existing.body) || '';
-    ed.appendChild(makeField('技能正文（SKILL.md）', bodyTa));
-
-    const acts = document.createElement('div');
-    acts.className = 'skill-editor-actions';
-    const cancelBtn = document.createElement('button');
-    cancelBtn.type = 'button';
-    cancelBtn.className = 'btn';
-    cancelBtn.textContent = '取消';
-    cancelBtn.addEventListener('click', closeSkillEditor);
-
-    const saveBtn = document.createElement('button');
-    saveBtn.type = 'button';
-    saveBtn.className = 'btn btn-primary';
-    saveBtn.textContent = isEdit ? '保存修改' : '创建技能';
-    saveBtn.addEventListener('click', function () {
+    render(null, ed);
+    const refs = {};
+    const bind = key => el => { refs[key] = el; };
+    const field = (label, control) => h('label', { class: 'skill-editor-field' }, h('span', null, label), control);
+    const item = existing || {};
+    const input = (key, label, placeholder, value) => field(label, h('input', {
+      type: 'text', ref: bind(key), placeholder, value: value || '', disabled: key === 'nameInp' && isEdit
+    }));
+    render(h(preact.Fragment, null,
+      h('div', { class: 'skill-editor-grid' },
+        input('nameInp', '技能标识（name）', '例如 code-review（仅字母/数字/连字符）', item.name),
+        field('保存层级', h('select', { ref: bind('scopeSel'), disabled: isEdit, value: defScope === 'global' ? 'global' : 'workspace' },
+          h('option', { value: 'workspace' }, '工作区（workspace）'), h('option', { value: 'global' }, '全局（global）'))),
+        input('dispInp', '显示名', '可选中文显示名', item.display_name !== item.name ? item.display_name : ''),
+        input('trigInp', '触发词', '逗号分隔，如 审查, review', item.triggers?.join(', ')),
+        input('hintInp', '建议模型', '可选建议模型 ID', item.model_hint),
+        input('descInp', '描述', '一句话说明技能用途', item.description)),
+      field('技能正文（SKILL.md）', h('textarea', { ref: bind('bodyTa'), value: item.body || '',
+        placeholder: '编写技能正文（Markdown 指导步骤，支持 {{参数名}} 占位符）' })),
+      h('div', { class: 'skill-editor-actions' },
+        h('button', { type: 'button', class: 'btn', onClick: closeSkillEditor }, '取消'),
+        h('button', { type: 'button', class: 'btn btn-primary', ref: bind('saveBtn'), onClick: save },
+          isEdit ? '保存修改' : '创建技能'))), ed);
+    const { nameInp, scopeSel, dispInp, trigInp, hintInp, descInp, bodyTa, saveBtn } = refs;
+    function save() {
       const name = nameInp.value.trim();
       if (!name) { showBanner('请填写技能标识（name）', 'error'); nameInp.focus(); return; }
       const triggers = trigInp.value.split(/[,，]/).map(function (x) { return x.trim(); }).filter(Boolean);
@@ -6883,10 +5813,7 @@
           showBanner('保存技能失败：' + (d.error || '未知错误'), 'error');
         }
       }).then(function () { saveBtn.disabled = false; });
-    });
-    acts.appendChild(cancelBtn);
-    acts.appendChild(saveBtn);
-    ed.appendChild(acts);
+    }
     if (!isEdit) nameInp.focus(); else bodyTa.focus();
   }
   function loadSkillsPage() {
@@ -6926,95 +5853,43 @@
 
   // ---------- 常规页：模型用量统计（/api/cost）与系统运行自检（/api/doctor） ----------
   function buildCostTable(title, bucket) {
-    const models = (bucket && bucket.models) || [];
-    if (!models.length) return null;
-    const frag = document.createDocumentFragment();
-    if (title) {
-      const h = document.createElement('div');
-      h.className = 'cost-section-title';
-      h.textContent = title;
-      frag.appendChild(h);
+    if (!bucket?.models?.length) return null;
+    function row(m, name) {
+      const cells = [name, Number(m.requests || 0), fmtTokens(m.input_tokens), fmtTokens(m.cached_tokens),
+        fmtTokens(m.output_tokens), Number(m.cache_hit_percent || 0).toFixed(1) + '%'];
+      return h('tr', { key: name }, cells.map(value => h('td', null, value)));
     }
-    const wrap = document.createElement('div');
-    wrap.className = 'cost-table-wrap';
-    const tbl = document.createElement('table');
-    tbl.className = 'cost-table';
-    tbl.innerHTML = '<thead><tr><th>模型</th><th>请求</th><th>输入</th><th>缓存命中</th><th>输出</th><th>命中率</th></tr></thead><tbody></tbody>';
-    const tbody = tbl.querySelector('tbody');
-    models.forEach(function (m) {
-      const tr = document.createElement('tr');
-      tr.innerHTML = '<td>' + escapeHtml(m.model_id || '-') + '</td>' +
-        '<td>' + Number(m.requests || 0) + '</td>' +
-        '<td>' + fmtTokens(m.input_tokens) + '</td>' +
-        '<td>' + fmtTokens(m.cached_tokens) + '</td>' +
-        '<td>' + fmtTokens(m.output_tokens) + '</td>' +
-        '<td>' + Number(m.cache_hit_percent || 0).toFixed(1) + '%</td>';
-      tbody.appendChild(tr);
-    });
-    if (bucket && bucket.summary && models.length > 0) {
-      const s = bucket.summary;
-      const tfoot = document.createElement('tfoot');
-      tfoot.innerHTML = '<tr><td>合计</td>' +
-        '<td>' + Number(s.requests || 0) + '</td>' +
-        '<td>' + fmtTokens(s.input_tokens) + '</td>' +
-        '<td>' + fmtTokens(s.cached_tokens) + '</td>' +
-        '<td>' + fmtTokens(s.output_tokens) + '</td>' +
-        '<td>' + Number(s.cache_hit_percent || 0).toFixed(1) + '%</td></tr>';
-      tbl.appendChild(tfoot);
-    }
-    wrap.appendChild(tbl);
-    frag.appendChild(wrap);
-    return frag;
+    return h(preact.Fragment, null,
+      title && h('div', { class: 'cost-section-title' }, title),
+      h('div', { class: 'cost-table-wrap' }, h('table', { class: 'cost-table' },
+        h('thead', null, h('tr', null, ['模型', '请求', '输入', '缓存命中', '输出', '命中率'].map(t => h('th', null, t)))),
+        h('tbody', null, bucket.models.map(m => row(m, m.model_id || '-'))),
+        bucket.summary && h('tfoot', null, row(bucket.summary, '合计')))));
   }
-  function loadCostPanel() {
-    const box = document.getElementById('cost-summary');
+  async function loadCostPanel() {
+    const box = $('#cost-summary');
     if (!box) return;
-    box.innerHTML = '<div class="cost-empty">统计加载中…</div>';
+    const empty = text => h('div', { class: 'cost-empty' }, text);
+    render(empty('统计加载中…'), box);
     const qs = sessionID ? ('?session_id=' + encodeURIComponent(sessionID)) : '';
-    api('/api/cost' + qs).then(function (r) {
-      if (!r.ok) {
-        box.innerHTML = '<div class="cost-empty">用量统计加载失败</div>';
-        return;
-      }
-      const d = r.data || {};
-      box.innerHTML = '';
-      const sessNode = buildCostTable('当前会话', d.session);
-      const globNode = buildCostTable(sessNode ? '全局累计' : '', d.global);
-      if (sessNode) box.appendChild(sessNode);
-      if (globNode) box.appendChild(globNode);
-      if (!sessNode && !globNode) {
-        box.innerHTML = '<div class="cost-empty">暂无持久化模型用量记录（完成一轮对话后自动记录）</div>';
-      }
-    });
+    const r = await api('/api/cost' + qs);
+    if (!r.ok) return render(empty('用量统计加载失败'), box);
+    const d = r.data || {};
+    const session = buildCostTable('当前会话', d.session);
+    const global = buildCostTable(session ? '全局累计' : '', d.global);
+    render(session || global ? [session, global] : empty('暂无持久化模型用量记录（完成一轮对话后自动记录）'), box);
   }
 
-  function runDoctorCheck() {
-    const box = document.getElementById('doctor-items');
+  async function runDoctorCheck() {
+    const box = $('#doctor-items');
     if (!box) return;
-    box.innerHTML = '<div class="cost-empty">正在执行系统自检…</div>';
-    api('/api/doctor').then(function (r) {
-      if (!r.ok) {
-        box.innerHTML = '<div class="cost-empty">自检请求失败，请确认服务正在运行</div>';
-        return;
-      }
-      const d = r.data || {};
-      box.innerHTML = '';
-      const checks = d.checks || [];
-      checks.forEach(function (c) {
-        const row = document.createElement('div');
-        row.className = 'diag-item';
-        const dot = document.createElement('span');
-        dot.className = 'diag-dot ' + (c.status || 'ok');
-        const nm = document.createElement('span');
-        nm.className = 'diag-name';
-        nm.textContent = c.name;
-        const det = document.createElement('span');
-        det.className = 'diag-detail';
-        det.textContent = c.detail || '';
-        row.appendChild(dot); row.appendChild(nm); row.appendChild(det);
-        box.appendChild(row);
-      });
-    });
+    const message = text => h('div', { class: 'cost-empty' }, text);
+    render(message('正在执行系统自检…'), box);
+    const r = await api('/api/doctor');
+    render(!r.ok ? message('自检请求失败，请确认服务正在运行') :
+      (r.data.checks || []).map(c => h('div', { key: c.name, class: 'diag-item' },
+        h('span', { class: 'diag-dot ' + (c.status || 'ok') }),
+        h('span', { class: 'diag-name' }, c.name), h('span', { class: 'diag-detail' }, c.detail))), box);
   }
 
   const costRefreshBtn = document.getElementById('cost-refresh');
@@ -7032,193 +5907,22 @@
   // ---------- 内置插件页：列表 + 滑块开关 ----------
   // 只列一个列表：名称 / 用途 / 调用时机 + 滑块；拨动立即生效（注册/注销工具
   // + 同步提示词注入）并持久化到 local.yaml。
-  function renderBuiltinPlugins() {
-    const box = document.getElementById('builtin-items');
-    if (!box) return;
-    box.innerHTML = '<div class="mi-empty">加载中…</div>';
-    const readyChoices = modelChoices.length ? Promise.resolve() : fetchModelChoices();
-    Promise.all([api('/api/builtin-plugins'), readyChoices]).then(function (res) {
-      const r = res[0];
-      if (!r.ok) {
-        box.innerHTML = '<div class="mi-empty">插件列表加载失败，请确认服务正在运行</div>';
-        return;
-      }
-      const d = r.data || {};
-      const items = d.items || [];
-      box.innerHTML = '';
-      if (!items.length) {
-        box.innerHTML = '<div class="mi-empty">没有可用的内置插件</div>';
-        return;
-      }
-      items.forEach(function (p) {
-        const row = document.createElement('div');
-        row.className = 'bp-item';
-        const main = document.createElement('div');
-        main.className = 'bp-main';
-        const nm = document.createElement('div');
-        nm.className = 'bp-name';
-        nm.textContent = p.name;
-        const purpose = document.createElement('div');
-        purpose.className = 'bp-purpose';
-        purpose.textContent = p.purpose || '';
-        main.appendChild(nm);
-        if (p.purpose) main.appendChild(purpose);
-        if (p.when_to_use) {
-          const when = document.createElement('div');
-          when.className = 'bp-when';
-          when.textContent = '调用时机：' + p.when_to_use;
-          main.appendChild(when);
+  async function renderBuiltinPlugins() {
+    const box = $('#builtin-items');
+    const empty = text => h('div', { class: 'mi-empty' }, text);
+    render(empty('加载中…'), box);
+    const [res] = await Promise.all([api('/api/builtin-plugins'), modelChoices.length || fetchModelChoices()]);
+    const items = res.data?.items || [];
+    render(!res.ok ? empty('插件列表加载失败，请确认服务正在运行') :
+      items.length ? items.map(plugin => h(CFGSettings.Builtin, {
+        key: plugin.id, plugin, choices: modelChoices || [],
+        async save(patch) {
+          const r = await api('/api/builtin-plugins', { method: 'PATCH', body: { id: plugin.id, ...patch } });
+          if (r.ok && r.data.ok) return true;
+          showBanner('保存插件设置失败：' + (r.data.error || '未知原因'), 'error');
+          return false;
         }
-        if (p.activation || (p.triggers && p.triggers.length)) {
-          const tags = document.createElement('div');
-          tags.className = 'bp-tags';
-          const actLabels = { always: '常驻', trigger_once: '按次触发', session_engaged: '多轮会话态' };
-          if (p.activation) {
-            const t = document.createElement('span');
-            t.className = 'bp-tag';
-            t.textContent = actLabels[p.activation] || p.activation;
-            tags.appendChild(t);
-          }
-          (p.triggers || []).forEach(function (tr) {
-            const t = document.createElement('span');
-            t.className = 'bp-tag';
-            t.textContent = tr;
-            tags.appendChild(t);
-          });
-          main.appendChild(tags);
-        }
-        // 滑块开关
-        const sw = document.createElement('label');
-        sw.className = 'bp-switch';
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = !!p.enabled;
-        cb.addEventListener('change', function () {
-          api('/api/builtin-plugins', {
-            method: 'PATCH',
-            body: { id: p.id, enabled: cb.checked }
-          }).then(function (r2) {
-            const d2 = r2.data || {};
-            if (!r2.ok || !d2.ok) {
-              cb.checked = !cb.checked; // 失败回弹
-              showBanner('切换插件失败：' + (d2.error || '未知错误'), 'error');
-            }
-          });
-        });
-        const track = document.createElement('span');
-        track.className = 'track';
-        track.title = (p.enabled ? '已启用' : '已停用');
-        sw.appendChild(cb);
-        sw.appendChild(track);
-        row.appendChild(main);
-        row.appendChild(sw);
-        // 内置插件内核 v2 动态设置表单（按 settings_schema 通用渲染 bool/int/enum/model_picker/string/string_list）
-        if (Array.isArray(p.settings_schema) && p.settings_schema.length) {
-          const schemaBox = document.createElement('div');
-          schemaBox.className = 'bp-schema-list';
-          const curSettings = p.settings || {};
-          p.settings_schema.forEach(function (f) {
-            const fld = document.createElement('div');
-            fld.className = 'bp-field';
-            const lab = document.createElement('span');
-            lab.className = 'bp-field-label';
-            lab.textContent = f.label || f.key;
-            fld.appendChild(lab);
-            const curVal = curSettings[f.key] !== undefined ? curSettings[f.key] : f.default;
-            const patchSetting = function (nextVal, onFail) {
-              const patch = {};
-              patch[f.key] = nextVal;
-              api('/api/builtin-plugins', {
-                method: 'PATCH',
-                body: { id: p.id, settings: patch }
-              }).then(function (r2) {
-                const d2 = r2.data || {};
-                if (r2.ok && d2.ok) { curSettings[f.key] = nextVal; }
-                else { if (onFail) onFail(); showBanner('保存插件设置失败：' + (d2.error || '未知原因'), 'error'); }
-              });
-            };
-            if (f.type === 'bool') {
-              const c = document.createElement('input');
-              c.type = 'checkbox';
-              c.checked = !!curVal;
-              c.addEventListener('change', function () {
-                const prev = !c.checked;
-                patchSetting(c.checked, function () { c.checked = prev; });
-              });
-              fld.appendChild(c);
-            } else if (f.type === 'int') {
-              const num = document.createElement('input');
-              num.type = 'number';
-              if (typeof f.min === 'number') num.min = String(f.min);
-              if (typeof f.max === 'number') num.max = String(f.max);
-              num.step = '1';
-              num.value = String(curVal != null ? curVal : 0);
-              num.addEventListener('change', function () {
-                const prev = curSettings[f.key] !== undefined ? curSettings[f.key] : f.default;
-                let v = parseInt(num.value, 10);
-                if (isNaN(v)) { num.value = String(prev); return; }
-                if (typeof f.min === 'number') v = Math.max(f.min, v);
-                if (typeof f.max === 'number') v = Math.min(f.max, v);
-                num.value = String(v);
-                patchSetting(v, function () { num.value = String(prev); });
-              });
-              fld.appendChild(num);
-              if (f.unit) {
-                const u = document.createElement('span');
-                u.className = 'bp-setting-unit';
-                u.textContent = f.unit;
-                fld.appendChild(u);
-              }
-            } else if (f.type === 'enum' || f.type === 'model_picker') {
-              const sel = document.createElement('select');
-              if (f.type === 'model_picker') {
-                const opt0 = document.createElement('option');
-                opt0.value = ''; opt0.textContent = '跟随默认模型';
-                sel.appendChild(opt0);
-                (modelChoices || []).forEach(function (m) {
-                  const o = document.createElement('option');
-                  o.value = m.id; o.textContent = m.name || m.id;
-                  sel.appendChild(o);
-                });
-              } else {
-                (f.options || []).forEach(function (op) {
-                  const o = document.createElement('option');
-                  o.value = op; o.textContent = op;
-                  sel.appendChild(o);
-                });
-              }
-              sel.value = curVal != null ? String(curVal) : '';
-              sel.addEventListener('change', function () {
-                const prev = curSettings[f.key] !== undefined ? curSettings[f.key] : (f.default || '');
-                patchSetting(sel.value, function () { sel.value = String(prev); });
-              });
-              fld.appendChild(sel);
-            } else {
-              const inp = document.createElement('input');
-              inp.type = 'text';
-              inp.value = Array.isArray(curVal) ? curVal.join(', ') : (curVal != null ? String(curVal) : '');
-              inp.addEventListener('change', function () {
-                const prev = curSettings[f.key] !== undefined ? curSettings[f.key] : f.default;
-                const val = f.type === 'string_list'
-                  ? inp.value.split(',').map(function (x) { return x.trim(); }).filter(Boolean)
-                  : inp.value.trim();
-                patchSetting(val, function () { inp.value = Array.isArray(prev) ? prev.join(', ') : String(prev || ''); });
-              });
-              fld.appendChild(inp);
-            }
-            if (f.description) {
-              const desc = document.createElement('span');
-              desc.className = 'bp-field-desc';
-              desc.textContent = f.description;
-              fld.appendChild(desc);
-            }
-            schemaBox.appendChild(fld);
-          });
-          row.appendChild(schemaBox);
-        }
-        box.appendChild(row);
-      });
-    });
+      })) : empty('没有可用的内置插件'), box);
   }
   settingsOverlay.querySelectorAll('.nav-item[data-page="builtin"]').forEach(function (n) {
     n.addEventListener('click', renderBuiltinPlugins);
@@ -7375,29 +6079,7 @@
   }
   // 单条已归档会话的行（三点：恢复到侧栏 / 永久删除）
   function archSessionRow(s) {
-    const row = document.createElement('div');
-    row.className = 'arch-item';
-    const main = document.createElement('div');
-    main.className = 'arch-main';
-    const t = document.createElement('div');
-    t.className = 'arch-title';
-    t.textContent = s.title || '未命名会话';
-    const meta = document.createElement('div');
-    meta.className = 'arch-meta';
-    meta.textContent = (s.message_count || 0) + ' 条消息'; // 项目名在组头上，这里不重复
-    main.appendChild(t);
-    main.appendChild(meta);
-    const days = document.createElement('span');
-    days.className = 'arch-days';
-    days.textContent = fmtArchDays(s.archived_at);
-    // 三点：恢复 / 永久删除（内联菜单，无浏览器弹窗）
-    const dots = document.createElement('button');
-    dots.type = 'button';
-    dots.className = 'dots-btn';
-    dots.textContent = '⋯';
-    dots.title = '操作';
-    dots.addEventListener('click', function (e) {
-      e.stopPropagation();
+    function menu(dots) {
       showInlineMenu(dots, [
         { label: '恢复到侧栏', fn: function () {
           fetch('/api/sessions', {
@@ -7413,11 +6095,12 @@
             .then(function () { loadArchived(); loadSessionList(); });
         } },
       ]);
-    });
-    row.appendChild(main);
-    row.appendChild(days);
-    row.appendChild(dots);
-    return row;
+    }
+    return h('div', { class: 'arch-item', key: s.id },
+      h('div', { class: 'arch-main' }, h('div', { class: 'arch-title' }, s.title || '未命名会话'),
+        h('div', { class: 'arch-meta' }, (s.message_count || 0) + ' 条消息')),
+      h('span', { class: 'arch-days' }, fmtArchDays(s.archived_at)),
+      h(SidebarButton, { title: '操作', dots: true, onClick: menu }));
   }
   // 恢复整个项目：把该项目下全部已归档会话一次性恢复。
   // 与侧栏 ⋯ 的「归档」（一次点掉整组）对称 —— 否则归档是一步、恢复是 N 步。
@@ -7435,42 +6118,20 @@
   // 归档页：按项目分组渲染，组头带「恢复整个项目」
   function renderArchived(items) {
     const box = document.getElementById('archived-items');
-    box.innerHTML = '';
-    if (!items || !items.length) {
-      box.innerHTML = '<div class="arch-empty">没有已归档的会话。</div>';
-      return;
-    }
+    if (!items?.length) return render(h('div', { class: 'arch-empty' }, '没有已归档的会话。'), box);
     const groups = new Map();
     items.forEach(function (s) {
       const k = s.workspace || '';
       if (!groups.has(k)) groups.set(k, []);
       groups.get(k).push(s);
     });
-    groups.forEach(function (list, ws) {
-      const group = document.createElement('div');
-      group.className = 'arch-group';
-      const head = document.createElement('div');
-      head.className = 'arch-group-head';
-      const nameEl = document.createElement('span');
-      nameEl.className = 'arch-group-name';
-      nameEl.textContent = wsDisplayName(ws, list[0] && list[0].workspace_name);
-      nameEl.title = ws || '新项目';
-      const countEl = document.createElement('span');
-      countEl.className = 'arch-group-count';
-      countEl.textContent = list.length + ' 条会话';
-      const restore = document.createElement('button');
-      restore.type = 'button';
-      restore.className = 'arch-group-restore';
-      restore.textContent = '恢复整个项目';
-      restore.title = '把该项目下全部已归档会话一次性恢复到侧栏';
-      restore.addEventListener('click', function () { restoreWorkspace(ws, list.length); });
-      head.appendChild(nameEl);
-      head.appendChild(countEl);
-      head.appendChild(restore);
-      group.appendChild(head);
-      list.forEach(function (s) { group.appendChild(archSessionRow(s)); });
-      box.appendChild(group);
-    });
+    render(Array.from(groups, ([ws, list]) => h('div', { key: ws, class: 'arch-group' },
+      h('div', { class: 'arch-group-head' },
+        h('span', { class: 'arch-group-name', title: ws || '新项目' }, wsDisplayName(ws, list[0] && list[0].workspace_name)),
+        h('span', { class: 'arch-group-count' }, list.length + ' 条会话'),
+        h('button', { type: 'button', class: 'arch-group-restore', title: '把该项目下全部已归档会话一次性恢复到侧栏',
+          onClick: () => restoreWorkspace(ws, list.length) }, '恢复整个项目')),
+      list.map(archSessionRow))), box);
   }
   function loadArchived() {
     fetch('/api/sessions?archived=1').then(function (r) { return r.json(); })
@@ -7509,12 +6170,30 @@
     if (placeholder) i.placeholder = placeholder;
     return i;
   }
-  function field(label, control, wide) {
-    var w = el('label', 'f-field' + (wide ? ' wide' : ''));
-    w.appendChild(el('span', null, label));
-    w.appendChild(control);
-    return w;
+  function field(label, control, wide = false, ref) {
+    return h('label', { class: 'f-field' + (wide ? ' wide' : ''), ref }, h('span', null, label), control);
   }
+
+  // Dedicated host for controls with an independent lifecycle (keys, preset buttons, context).
+  function controlHost(node) {
+    return h('span', { style: { display: 'contents' }, ref: host => { if (host) host.appendChild(node); } });
+  }
+
+  function protocolSelect(ref, current) {
+    return h('select', { ref, value: current === 'anthropic' ? 'anthropic' : 'openai' },
+      h('option', { value: 'openai' }, 'OpenAI'), h('option', { value: 'anthropic' }, 'Anthropic'));
+  }
+
+  function modelLimits(ctxIn, ctxOut, vision, video, rpm, ref) {
+    return h(preact.Fragment, null,
+      h('div', { class: 'ctx-pair' }, field('上下文 · 输入', controlHost(ctxIn.node)),
+        field('上下文 · 输出', controlHost(ctxOut.node))),
+      field('图片能力', controlHost(vision.node)), field('视频能力', controlHost(video.node)),
+      field('每分钟请求上限（RPM）', h('input', {
+        type: 'number', ref, value: rpm > 0 ? String(rpm) : '', placeholder: '留空或 0 = 不限制'
+      })));
+  }
+
   function fmtCtx(n) {
     n = Number(n) || 0;
     if (n >= 1000000) return (n / 1000000).toFixed(2).replace(/\.?0+$/, '') + 'M';
@@ -7605,113 +6284,81 @@
 
   /* ---------- 上下文档位选择器 ---------- */
   function buildCtxPicker(current, presets, fallback) {
-    var wrap = el('span', 'ctx-pick');
-    var num = mkInput('number');
-    num.className = 'ctx-num';
-    var chips = el('span', 'ctx-chips');
-    var btns = [];
-    function sync() {
-      var v = Number(num.value);
-      btns.forEach(function (b) { b.classList.toggle('on', Number(b.dataset.v) === v); });
+    const node = el('span', 'ctx-pick');
+    let value = String(Number(current) || fallback);
+    function update(next) {
+      value = next;
+      render(h(preact.Fragment, null,
+        h('input', { type: 'number', class: 'ctx-num', value, onInput: e => update(e.currentTarget.value) }),
+        h('span', { class: 'ctx-chips' }, presets.map(v => h('button', {
+          key: v, type: 'button', class: 'ctx-chip' + (Number(value) === v ? ' on' : ''),
+          'data-v': v, title: fmtCtxSlot(v) + ' = ' + v + ' tokens', onClick: () => update(String(v))
+        }, fmtCtxSlot(v))))), node);
     }
-    presets.forEach(function (v) {
-      var b = el('button', 'ctx-chip', fmtCtxSlot(v));
-      b.type = 'button';
-      b.dataset.v = String(v);
-      b.title = fmtCtxSlot(v) + ' = ' + v + ' tokens';
-      b.addEventListener('click', function () { num.value = String(v); sync(); });
-      btns.push(b);
-      chips.appendChild(b);
-    });
-    num.addEventListener('input', sync);
-    num.value = String(Number(current) || fallback);
-    sync();
-    wrap.appendChild(num);
-    wrap.appendChild(chips);
-    return {
-      node: wrap,
-      value: function () { return Number(num.value) || fallback; },
-      set: function (v) { num.value = String(Number(v) || fallback); sync(); }
-    };
+    update(value);
+    return { node, value: () => Number(value) || fallback, set: v => update(String(Number(v) || fallback)) };
   }
 
   /* ---------- 多模态三态分段 ---------- */
-  function buildCapSeg(which, value) {
-    var wrap = el('div', 'key-seg cap');
-    var state = value === true ? 'yes' : value === false ? 'no' : 'unset';
-    [['unset', '不声明'], ['yes', '支持'], ['no', '不支持']].forEach(function (pair) {
-      var b = el('button', null, pair[1]);
-      b.type = 'button';
-      b.dataset.cap = pair[0];
-      if (pair[0] === state) b.classList.add('active');
-      b.addEventListener('click', function () {
-        state = pair[0];
-        $$('button', wrap).forEach(function (x) { x.classList.toggle('active', x.dataset.cap === state); });
-      });
-      wrap.appendChild(b);
-    });
-    return {
-      node: wrap,
-      get: function () {
-        if (state === 'yes') return true;
-        if (state === 'no') return false;
-        return null; // 不声明
-      }
-    };
+  function buildCapSeg(which, value, batch = false) {
+    const node = el('div', 'key-seg cap');
+    const choices = [['unset', '不声明', null], ['yes', '支持', true], ['no', '不支持', false]];
+    if (batch) choices.unshift(['keep', '不修改', undefined]);
+    let state = batch ? undefined : value ?? null;
+    function select(next) {
+      state = next;
+      render(choices.map(([id, text, option]) => h('button', {
+        key: id, type: 'button', 'data-cap': id, 'aria-pressed': String(state === option),
+        class: state === option ? 'active' : '', onClick: () => select(option)
+      }, text)), node);
+    }
+    select(state);
+    return { node, get: () => state };
   }
 
   /* ---------- 密钥控件（供应商表单 / 未归属条目） ---------- */
   function buildKeyControl(p) {
-    var wrap = el('div', 'key-row');
-    var seg = el('div', 'key-seg');
-    var envBtn = el('button', 'active', '环境变量');
-    var plainBtn = el('button', null, '明文密钥');
-    envBtn.type = 'button'; plainBtn.type = 'button';
-    seg.appendChild(envBtn); seg.appendChild(plainBtn);
-    var envIn = mkInput('text', p ? p.key_name : '', '变量名，如 CODEFORGE_API_KEY');
-    var eyeWrap = el('span', 'key-eye-wrap');
-    var plainIn = mkInput('password', (p && p.key_plain) ? p.key_plain : '',
-      (p && p.key_set && !p.key_plain) ? '已保存（留空保持不变）' : 'sk-... 或 ${VAR}');
-    var eye = el('button', 'key-eye', '显示');
-    eye.type = 'button';
-    eyeWrap.appendChild(plainIn); eyeWrap.appendChild(eye);
-    wrap.appendChild(seg); wrap.appendChild(envIn); wrap.appendChild(eyeWrap);
-
-    var src = (p && p.key_source === 'plain') ? 'plain' : 'env';
-    var touched = false;
-    function apply() {
-      envBtn.classList.toggle('active', src === 'env');
-      plainBtn.classList.toggle('active', src === 'plain');
-      envBtn.setAttribute('aria-pressed', String(src === 'env'));
-      plainBtn.setAttribute('aria-pressed', String(src === 'plain'));
-      envIn.hidden = src !== 'env';
-      eyeWrap.hidden = src !== 'plain';
-      eye.hidden = !plainIn.value;
-      if (eyeWrap.hidden || eye.hidden) plainIn.type = 'password';
-      eye.textContent = plainIn.type === 'password' ? '显示' : '隐藏';
+    const node = el('div', 'key-row');
+    let src = p?.key_source === 'plain' ? 'plain' : 'env';
+    let envIn, plainIn, visible = false, touched = false;
+    function mode(id, label) {
+      return h('button', { type: 'button', class: src === id ? 'active' : '', 'aria-pressed': String(src === id),
+        onClick: () => {
+          if (id === src) return;
+          src = id;
+          touched = true;
+          visible = false;
+          draw();
+        } }, label);
     }
-    envBtn.addEventListener('click', function () { if (src !== 'env') touched = true; src = 'env'; apply(); });
-    plainBtn.addEventListener('click', function () { if (src !== 'plain') touched = true; src = 'plain'; apply(); });
-    envIn.addEventListener('input', function () { touched = true; });
-    plainIn.addEventListener('input', function () { touched = true; apply(); });
-    eye.addEventListener('click', function () {
-      var show = plainIn.type === 'password';
-      plainIn.type = show ? 'text' : 'password';
-      apply();
-    });
-    apply();
+    function draw() {
+      const hasKey = !!(plainIn ? plainIn.value : p?.key_plain);
+      if (!hasKey) visible = false;
+      render([
+        h('div', { class: 'key-seg' }, mode('env', '环境变量'), mode('plain', '明文密钥')),
+        h('input', { type: 'text', hidden: src !== 'env', ref: e => { envIn = e; },
+          placeholder: '变量名，如 CODEFORGE_API_KEY', onInput: () => { touched = true; } }),
+        h('span', { class: 'key-eye-wrap', hidden: src !== 'plain' },
+          h('input', { type: visible ? 'text' : 'password', ref: e => { plainIn = e; }, autoComplete: 'off',
+            placeholder: p?.key_set && !p.key_plain ? '已保存（留空保持不变）' : 'sk-... 或 ${VAR}',
+            onInput: () => { touched = true; draw(); } }),
+          h('button', { type: 'button', class: 'key-eye', hidden: !hasKey,
+            onClick: () => { visible = !visible; draw(); } }, visible ? '隐藏' : '显示'))
+      ], node);
+    }
+    draw();
+    envIn.value = p?.key_name || '';
+    plainIn.value = p?.key_plain || '';
     return {
-      node: wrap,
-      resetForProvider: function (variable) {
+      node,
+      resetForProvider(variable) {
         plainIn.value = '';
         envIn.value = variable;
         touched = true;
-        apply();
+        visible = false;
+        draw();
       },
-      source: function () { return src; },
-      name: function () { return envIn.value.trim(); },
-      value: function () { return plainIn.value; },
-      touched: function () { return touched; }
+      source: () => src, name: () => envIn.value.trim(), value: () => plainIn.value, touched: () => touched
     };
   }
 
@@ -7847,6 +6494,7 @@
     });
   }
   function batchSyncBar() {
+    if (batchPanelKind === 'del') renderBatchDelete($('#m-batch-panel'));
     var ids = batchSelectedIds();
     var cnt = $('#m-batch-count');
     if (cnt) cnt.textContent = '已选 ' + ids.length + ' 项';
@@ -7862,7 +6510,7 @@
     btn.textContent = on ? '退出批量' : '批量管理';
     $('#m-batch-bar').classList.toggle('hidden', !on);
     $('#m-batch-panel').classList.add('hidden');
-    $('#m-batch-panel').innerHTML = '';
+    render(null, $('#m-batch-panel'));
     renderModelList();
     batchSyncBar();
   }
@@ -7956,148 +6604,72 @@
 
   /* 四态能力分段（批量用：默认「不修改」） */
   function buildCapSeg4() {
-    var wrap = el('div', 'key-seg cap');
-    var state = 'keep';
-    [['keep', '不修改'], ['unset', '不声明'], ['yes', '支持'], ['no', '不支持']].forEach(function (pair) {
-      var b = el('button', null, pair[1]);
-      b.type = 'button';
-      b.dataset.cap = pair[0];
-      if (pair[0] === state) b.classList.add('active');
-      b.addEventListener('click', function () {
-        state = pair[0];
-        $$('button', wrap).forEach(function (x) { x.classList.toggle('active', x.dataset.cap === state); });
-      });
-      wrap.appendChild(b);
-    });
-    return {
-      node: wrap,
-      get: function () {
-        if (state === 'keep') return undefined;
-        if (state === 'unset') return null;
-        return state === 'yes';
-      }
-    };
+    return buildCapSeg('batch', undefined, true);
   }
 
   function batchChips(presets, target) {
-    var box = el('span', 'bp-chips');
-    presets.forEach(function (v) {
-      var b = el('button', 'ctx-chip', fmtCtxSlot(v));
-      b.type = 'button';
-      b.title = v + ' tokens';
-      b.addEventListener('click', function () { target.value = String(v); });
-      box.appendChild(b);
-    });
-    return box;
+    return h('span', { class: 'bp-chips' }, presets.map(v => h('button', {
+      type: 'button', class: 'ctx-chip', title: v + ' tokens', onClick: () => { target().value = String(v); }
+    }, fmtCtxSlot(v))));
   }
 
   function toggleBatchPanel(kind) {
-    var panel = $('#m-batch-panel');
-    if (batchPanelKind === kind) {
-      batchPanelKind = '';
-      panel.classList.add('hidden');
-      panel.innerHTML = '';
-      return;
-    }
-    batchPanelKind = kind;
-    panel.classList.remove('hidden');
-    panel.innerHTML = '';
-    var note = el('span', 'note');
+    const panel = $('#m-batch-panel');
+    batchPanelKind = batchPanelKind === kind ? '' : kind;
+    panel.classList.toggle('hidden', !batchPanelKind);
+    render(null, panel);
+    if (!batchPanelKind) return;
 
+    let note, rpmIn;
+    const controls = [];
+    const row = (label, ...children) => h('div', { class: 'bp-row' }, h('span', { class: 'bp-label' }, label), children);
+    const number = (ref, placeholder) => h('input', { type: 'number', ref, placeholder });
+    let apply;
     if (kind === 'ctx') {
-      var inIn = mkInput('number', '', '留空 = 不改');
-      var outIn = mkInput('number', '', '留空 = 不改');
-      var r1 = el('div', 'bp-row');
-      r1.appendChild(el('span', 'bp-label', '输入上下文'));
-      r1.appendChild(inIn);
-      r1.appendChild(batchChips(CTX_PRESETS_IN, inIn));
-      var r2 = el('div', 'bp-row');
-      r2.appendChild(el('span', 'bp-label', '输出上下文'));
-      r2.appendChild(outIn);
-      r2.appendChild(batchChips(CTX_PRESETS_OUT, outIn));
-      var acts = el('div', 'bp-actions');
-      acts.appendChild(button('应用到选中', 'btn primary small', function () {
-        var patch = {};
-        if (inIn.value.trim() !== '') patch.ctx_in = Math.max(1, parseInt(inIn.value, 10) || 0);
-        if (outIn.value.trim() !== '') patch.ctx_out = Math.max(1, parseInt(outIn.value, 10) || 0);
-        if (patch.ctx_in === undefined && patch.ctx_out === undefined) {
-          setNote(note, false, '两项都为空 = 没有要改的内容');
-          return;
-        }
+      let input, output;
+      controls.push(row('输入上下文', number(e => { input = e; }, '留空 = 不改'), batchChips(CTX_PRESETS_IN, () => input)),
+        row('输出上下文', number(e => { output = e; }, '留空 = 不改'), batchChips(CTX_PRESETS_OUT, () => output)));
+      apply = () => {
+        const patch = {};
+        if (input.value.trim()) patch.ctx_in = Math.max(1, parseInt(input.value, 10) || 0);
+        if (output.value.trim()) patch.ctx_out = Math.max(1, parseInt(output.value, 10) || 0);
+        if (!Object.keys(patch).length) return setNote(note, false, '请填写输入或输出上下文');
         batchApply(patch, note);
-      }));
-      acts.appendChild(note);
-      panel.appendChild(r1);
-      panel.appendChild(r2);
-      panel.appendChild(acts);
-      return;
-    }
-
-    if (kind === 'rpm') {
-      var rpmIn = mkInput('number', '', '留空 = 不改；0 = 取消限制');
-      var rr = el('div', 'bp-row');
-      rr.appendChild(el('span', 'bp-label', '每分钟上限'));
-      rr.appendChild(rpmIn);
-      var acts2 = el('div', 'bp-actions');
-      acts2.appendChild(button('应用到选中', 'btn primary small', function () {
-        if (rpmIn.value.trim() === '') { setNote(note, false, '填一个数值再应用（0 = 取消限制）'); return; }
+      };
+    } else if (kind === 'rpm') {
+      controls.push(row('每分钟上限', number(e => { rpmIn = e; }, '留空 = 不改；0 = 取消限制')));
+      apply = () => {
+        if (!rpmIn.value.trim()) return setNote(note, false, '填一个数值再应用（0 = 取消限制）');
         batchApply({ rpm: Math.max(0, parseInt(rpmIn.value, 10) || 0) }, note);
-      }));
-      acts2.appendChild(note);
-      panel.appendChild(rr);
-      panel.appendChild(acts2);
-      return;
-    }
-
-    if (kind === 'del') {
-      var ids = batchSelectedIds();
-      var hasActive = ids.indexOf(activeModelId) >= 0;
-      var tip = el('div', 'bp-row');
-      tip.textContent = ids.length
-        ? ('将删除选中的 ' + ids.length + ' 个模型，不可撤销。' +
-          (hasActive ? '其中包含当前生效模型：只从列表移除，当前对话不受影响。' : ''))
-        : '还没有勾选任何模型。';
-      var actsD = el('div', 'bp-actions');
-      var delConfirm = button('确认删除 ' + ids.length + ' 个', 'btn danger-ghost small', function () {
-        delConfirm.disabled = true;
-        batchDelete(note);
-      });
-      delConfirm.disabled = !ids.length;
-      actsD.appendChild(delConfirm);
-      actsD.appendChild(note);
-      panel.appendChild(tip);
-      panel.appendChild(actsD);
-      return;
-    }
-
-    if (kind === 'cap') {
-      var vis = buildCapSeg4();
-      var vid = buildCapSeg4();
-      var rv = el('div', 'bp-row');
-      rv.appendChild(el('span', 'bp-label', '图片能力'));
-      rv.appendChild(vis.node);
-      var rvd = el('div', 'bp-row');
-      rvd.appendChild(el('span', 'bp-label', '视频能力'));
-      rvd.appendChild(vid.node);
-      var acts3 = el('div', 'bp-actions');
-      acts3.appendChild(button('应用到选中', 'btn primary small', function () {
-        var patch = {};
-        var v = vis.get();
-        var d = vid.get();
-        if (v !== undefined) patch.vision = v;
-        if (d !== undefined) patch.video = d;
-        if (patch.vision === undefined && patch.video === undefined) {
-          setNote(note, false, '两项都是「不修改」= 没有要改的内容');
-          return;
-        }
+      };
+    } else if (kind === 'cap') {
+      const vis = buildCapSeg4(), vid = buildCapSeg4();
+      controls.push(row('图片能力', controlHost(vis.node)), row('视频能力', controlHost(vid.node)));
+      apply = () => {
+        const patch = {};
+        if (vis.get() !== undefined) patch.vision = vis.get();
+        if (vid.get() !== undefined) patch.video = vid.get();
+        if (!Object.keys(patch).length) return setNote(note, false, '两项均为「不修改」');
         batchApply(patch, note);
-      }));
-      acts3.appendChild(note);
-      panel.appendChild(rv);
-      panel.appendChild(rvd);
-      panel.appendChild(acts3);
-      return;
-    }
+      };
+    } else if (kind === 'del') {
+      return renderBatchDelete(panel);
+    } else return;
+    render([...controls, h('div', { class: 'bp-actions' },
+      h('button', { class: 'btn primary small', type: 'button', onClick: apply }, '应用到选中'),
+      h('span', { class: 'note', ref: e => { note = e; } }))], panel);
+  }
+
+  function renderBatchDelete(panel) {
+    const ids = batchSelectedIds();
+    let note;
+    const tip = !ids.length ? '还没有勾选任何模型。' : '将删除选中的 ' + ids.length + ' 个模型，不可撤销。' +
+      (ids.includes(activeModelId) ? '其中包含当前生效模型：只从列表移除，当前对话不受影响。' : '');
+    render(h(preact.Fragment, null, h('div', { class: 'bp-row' }, tip),
+      h('div', { class: 'bp-actions' },
+        h('button', { type: 'button', class: 'btn danger-ghost small', disabled: !ids.length,
+          onClick: e => { e.currentTarget.disabled = true; batchDelete(note); } }, '确认删除 ' + ids.length + ' 个'),
+        h('span', { class: 'note', ref: e => { note = e; } }))), panel);
   }
 
   /* ---------- 视图刷新：模型库变更后的**唯一出口** ---------- */
@@ -8151,6 +6723,22 @@
   }
 
   /* ---------- 栏 3：模型详情 / 编辑器 ---------- */
+  function renderDiscovery(node, filter, items, selected, sync) {
+    const query = filter.trim().toLowerCase();
+    const shown = items.filter(m => !query || m.id.toLowerCase().includes(query) || m.name?.toLowerCase().includes(query));
+    render(shown.length ? shown.map(m => h('label', { key: m.id, class: 'disc-item' + (m.in_library ? ' added' : '') },
+      h('input', { type: 'checkbox', checked: !!selected[m.id], disabled: !!m.in_library, onChange: e => {
+        if (e.currentTarget.checked) selected[m.id] = true;
+        else delete selected[m.id];
+        sync();
+      } }),
+      h('span', { class: 'disc-id' }, m.id),
+      m.name && m.name !== m.id && h('span', { class: 'disc-name' }, m.name),
+      m.in_library && h('span', { class: 'disc-badge' }, '已在库'))) :
+      h('div', { class: 'disc-empty' }, items.length ? '没有匹配的模型' : '没有可添加的模型'), node);
+    sync();
+  }
+
   function renderDetailEmpty() {
     detailMode = '';
     modelSel = '';
@@ -8183,40 +6771,24 @@
     var prov = m.provider_id ? findProvider(m.provider_id) : null;
     detailHead(box, m.name || m.id, m.id + (prov ? ' · 供应商：' + (prov.name || prov.id) : ' · 未归属供应商'));
 
-    var form = el('div', 'd-form');
-    var nameIn = mkInput('text', m.name || '', '界面显示的名称');
-    var idIn = mkInput('text', m.id || '', '如 gpt-4o');
-    form.appendChild(field('显示名称', nameIn));
-    form.appendChild(field('模型 id', idIn));
-
+    const form = el('div', 'd-form');
+    let nameIn, idIn, rpmIn;
     var ctxIn = buildCtxPicker(m.ctx_in, CTX_PRESETS_IN, 262144);
     var ctxOut = buildCtxPicker(m.ctx_out, CTX_PRESETS_OUT, 131072);
-    var pair = el('div', 'ctx-pair');
-    pair.appendChild(field('上下文 · 输入', ctxIn.node));
-    pair.appendChild(field('上下文 · 输出', ctxOut.node));
-    form.appendChild(pair);
-
-    var vision = buildCapSeg('vision', m.vision);
-    var video = buildCapSeg('video', m.video);
-    form.appendChild(field('图片能力', vision.node));
-    form.appendChild(field('视频能力', video.node));
-
-    var rpmIn = mkInput('number', m.rpm > 0 ? String(m.rpm) : '', '留空或 0 = 不限制');
-    form.appendChild(field('每分钟请求上限（RPM）', rpmIn));
-
-    var thinkCtl = buildThinkingLevelsPicker(m.thinking_levels || [], { allowInherit: true });
-    form.appendChild(field('思考强度档位（可选覆盖）', thinkCtl.node, true));
-
-    // 密钥可改：挂供应商时改的是供应商共享密钥（作用于其下所有模型），
-    // 未归属时改的是本条目自己的密钥。
-    var keyCtl = buildKeyControl(prov || m);
-    form.appendChild(field(
-      prov ? ('API Key / 环境变量（供应商「' + (prov.name || prov.id) + '」共享，修改影响其下所有模型）')
-           : 'API Key / 环境变量（写在本模型条目上）',
-      keyCtl.node, true));
-
-    var box2 = $('#m-detail');
-    box2.appendChild(form);
+    const vision = buildCapSeg('vision', m.vision);
+    const video = buildCapSeg('video', m.video);
+    const thinkCtl = buildThinkingLevelsPicker(m.thinking_levels || [], { allowInherit: true });
+    const keyCtl = buildKeyControl(prov || m);
+    const keyLabel = prov ? 'API Key / 环境变量（供应商「' + (prov.name || prov.id) + '」共享，修改影响其下所有模型）'
+      : 'API Key / 环境变量（写在本模型条目上）';
+    render(h(preact.Fragment, null,
+      field('显示名称', h('input', { type: 'text', ref: e => { nameIn = e; }, value: m.name || '', placeholder: '界面显示的名称' })),
+      field('模型 id', h('input', { type: 'text', ref: e => { idIn = e; }, value: m.id, placeholder: '如 gpt-4o' })),
+      modelLimits(ctxIn, ctxOut, vision, video, m.rpm, e => { rpmIn = e; }),
+      field('思考强度档位（可选覆盖）', controlHost(thinkCtl.node), true),
+      field(keyLabel, controlHost(keyCtl.node), true)), form);
+    const box2 = box;
+    box.appendChild(form);
 
     var inherit = el('div', 'me-inherit',
       prov ? ('连接信息继承自「' + (prov.name || prov.id) + '」\n' + prov.base_url)
@@ -8361,60 +6933,28 @@
     box.innerHTML = '';
     detailHead(box, '添加模型', '选定供应商后只需填模型 id —— 地址与密钥继承自供应商');
 
-    var form = el('div', 'd-form');
-    var provSelEl = el('select');
-    var optNew = el('option', null, '＋ 新建供应商（在本表单填地址与密钥）');
-    optNew.value = '';
-    provSelEl.appendChild(optNew);
-    providersCache.forEach(function (p) {
-      var o = el('option', null, (p.name || p.id) + (p.disabled ? '（已停用）' : ''));
-      o.value = p.id;
-      provSelEl.appendChild(o);
-    });
-    if (presetProviderId && findProvider(presetProviderId)) provSelEl.value = presetProviderId;
-    form.appendChild(field('归属供应商', provSelEl));
-
-    var inherit = el('div', 'me-inherit hidden');
-    form.appendChild(inherit);
-
-    var nameIn = mkInput('text', '', '界面显示的名称');
-    form.appendChild(field('显示名称', nameIn));
-
-    var idRow = el('div', 'key-row');
-    var idIn = mkInput('text', '', '如 gpt-4o / claude-sonnet-4');
-    idRow.appendChild(idIn);
-    idRow.appendChild(button('获取模型列表', 'btn ghost', function () { discoverForNew(); }));
-    form.appendChild(field('模型 id', idRow, true));
-
-    var urlIn = mkInput('text', '', 'https://api.openai.com/v1');
-    var urlField = field('请求地址', urlIn, true);
-    form.appendChild(urlField);
-    var protoSel = el('select');
-    ['openai', 'anthropic'].forEach(function (v) {
-      var o = el('option', null, v === 'anthropic' ? 'Anthropic' : 'OpenAI');
-      o.value = v;
-      protoSel.appendChild(o);
-    });
-    var protoField = field('兼容协议', protoSel);
-    form.appendChild(protoField);
-
-    var keyCtl = buildKeyControl(null);
-    var keyField = field('密钥', keyCtl.node, true);
-    form.appendChild(keyField);
-
-    var ctxIn = buildCtxPicker(262144, CTX_PRESETS_IN, 262144);
-    var ctxOut = buildCtxPicker(131072, CTX_PRESETS_OUT, 131072);
-    var pair = el('div', 'ctx-pair');
-    pair.appendChild(field('上下文 · 输入', ctxIn.node));
-    pair.appendChild(field('上下文 · 输出', ctxOut.node));
-    form.appendChild(pair);
-
-    var vision = buildCapSeg('vision', null);
-    var video = buildCapSeg('video', null);
-    form.appendChild(field('图片能力', vision.node));
-    form.appendChild(field('视频能力', video.node));
-    var rpmIn = mkInput('number', '', '留空 = 不限制');
-    form.appendChild(field('每分钟请求上限（RPM）', rpmIn));
+    const form = el('div', 'd-form');
+    let provSelEl, inherit, nameIn, idIn, urlIn, urlField, protoSel, protoField, keyField, rpmIn;
+    const keyCtl = buildKeyControl(null);
+    const ctxIn = buildCtxPicker(262144, CTX_PRESETS_IN, 262144);
+    const ctxOut = buildCtxPicker(131072, CTX_PRESETS_OUT, 131072);
+    const vision = buildCapSeg('vision', null);
+    const video = buildCapSeg('video', null);
+    render(h(preact.Fragment, null,
+      field('归属供应商', h('select', { ref: e => { provSelEl = e; },
+        value: presetProviderId && findProvider(presetProviderId) ? presetProviderId : '' },
+        h('option', { value: '' }, '＋ 新建供应商（在本表单填地址与密钥）'),
+        providersCache.map(p => h('option', { key: p.id, value: p.id }, (p.name || p.id) + (p.disabled ? '（已停用）' : ''))))),
+      h('div', { class: 'me-inherit hidden', ref: e => { inherit = e; } }),
+      field('显示名称', h('input', { type: 'text', ref: e => { nameIn = e; }, placeholder: '界面显示的名称' })),
+      field('模型 id', h('div', { class: 'key-row' },
+        h('input', { type: 'text', ref: e => { idIn = e; }, placeholder: '如 gpt-4o / claude-sonnet-4' }),
+        h('button', { type: 'button', class: 'btn ghost', onClick: discoverForNew }, '获取模型列表')), true),
+      field('请求地址', h('input', { type: 'text', ref: e => { urlIn = e; }, placeholder: 'https://api.openai.com/v1' }),
+        true, e => { urlField = e; }),
+      field('兼容协议', protocolSelect(e => { protoSel = e; }), false, e => { protoField = e; }),
+      field('密钥', controlHost(keyCtl.node), true, e => { keyField = e; }),
+      modelLimits(ctxIn, ctxOut, vision, video, 0, e => { rpmIn = e; })), form);
     box.appendChild(form);
 
     // 上游模型勾选面板
@@ -8452,32 +6992,7 @@
       discAddBtn.textContent = provSelEl.value ? ('批量添加选中（' + n + ' 个）') : '填入表单';
     }
     function discRender() {
-      var q = discFilter.value.trim().toLowerCase();
-      var shown = discItems.filter(function (m) {
-        return !q || m.id.toLowerCase().indexOf(q) >= 0 || (m.name || '').toLowerCase().indexOf(q) >= 0;
-      });
-      discListEl.innerHTML = '';
-      if (!shown.length) {
-        discListEl.appendChild(el('div', 'disc-empty', discItems.length ? '没有匹配的模型' : '没有可添加的模型'));
-        discSync();
-        return;
-      }
-      shown.forEach(function (m) {
-        var row = el('label', 'disc-item' + (m.in_library ? ' added' : ''));
-        var cb = mkInput('checkbox');
-        cb.checked = !!discPick[m.id];
-        cb.disabled = !!m.in_library;
-        cb.addEventListener('change', function () {
-          if (cb.checked) discPick[m.id] = true; else delete discPick[m.id];
-          discSync();
-        });
-        row.appendChild(cb);
-        row.appendChild(el('span', 'disc-id', m.id));
-        if (m.name && m.name !== m.id) row.appendChild(el('span', 'disc-name', m.name));
-        if (m.in_library) row.appendChild(el('span', 'disc-badge', '已在库'));
-        discListEl.appendChild(row);
-      });
-      discSync();
+      renderDiscovery(discListEl, discFilter.value, discItems, discPick, discSync);
     }
     discFilter.addEventListener('input', discRender);
     discAddBtn.addEventListener('click', function () {
@@ -8535,7 +7050,7 @@
         var d = res.data || {};
         if (!d.ok) {
           discItems = []; discPick = {};
-          discListEl.innerHTML = '';
+          render(null, discListEl);
           discSync();
           setNote(discNote, false, '获取失败：' + (d.error || '未知错误'));
           return;
@@ -8670,25 +7185,18 @@
     detailHead(box, isNew ? '新建供应商' : (p.name || p.id),
       isNew ? '选择预设可自动填写连接信息，也可自定义。切换预设会清空明文密钥。' : (p.base_url + (p.disabled ? ' · 已停用' : '')));
 
-    var form = el('div', 'd-form');
-    var nameIn = mkInput('text', p ? p.name : '', '如 上海模型实验室 / SiliconFlow');
-    var urlIn = mkInput('text', p ? p.base_url : '', 'https://api.example.com/v1');
-    var protoSel = el('select');
-    ['openai', 'anthropic'].forEach(function (v) {
-      var o = el('option', null, v === 'anthropic' ? 'Anthropic' : 'OpenAI');
-      o.value = v;
-      protoSel.appendChild(o);
-    });
-    protoSel.value = (p && p.protocol === 'anthropic') ? 'anthropic' : 'openai';
-    var keyCtl = buildKeyControl(p);
-
-    if (isNew) {
-      form.appendChild(field('供应商预设', providerPresetSelect(nameIn, urlIn, protoSel, keyCtl), true));
-    }
-    form.appendChild(field('名称', nameIn));
-    form.appendChild(field('兼容协议', protoSel));
-    form.appendChild(field('Base URL', urlIn, true));
-    form.appendChild(field('密钥', keyCtl.node, true));
+    const form = el('div', 'd-form');
+    const keyCtl = buildKeyControl(p);
+    let nameIn, urlIn, protoSel, preset;
+    render(h(preact.Fragment, null,
+      isNew && field('供应商预设', h('span', { style: { display: 'contents' }, ref: e => { preset = e; } }), true),
+      field('名称', h('input', { type: 'text', value: p?.name || '', placeholder: '如 上海模型实验室 / SiliconFlow',
+        ref: e => { nameIn = e; } })),
+      field('兼容协议', protocolSelect(e => { protoSel = e; }, p?.protocol)),
+      field('Base URL', h('input', { type: 'text', value: p?.base_url || '', placeholder: 'https://api.example.com/v1',
+        ref: e => { urlIn = e; } }), true),
+      field('密钥', controlHost(keyCtl.node), true)), form);
+    if (isNew) preset.appendChild(providerPresetSelect(nameIn, urlIn, protoSel, keyCtl));
     box.appendChild(form);
 
     var discPanel = null, discItems = [], discPick = {};
@@ -8723,33 +7231,9 @@
         discAddBtn.disabled = n === 0;
         discAddBtn.textContent = n ? ('批量添加选中（' + n + ' 个）') : '批量添加选中';
       };
-      var renderDisc = function () {
-        var q = discFilter.value.trim().toLowerCase();
-        var shown = discItems.filter(function (m) {
-          return !q || m.id.toLowerCase().indexOf(q) >= 0 || (m.name || '').toLowerCase().indexOf(q) >= 0;
-        });
-        discListEl.innerHTML = '';
-        if (!shown.length) {
-          discListEl.appendChild(el('div', 'disc-empty', discItems.length ? '没有匹配的模型' : '没有可添加的模型'));
-          sync(); return;
-        }
-        shown.forEach(function (m) {
-          var row = el('label', 'disc-item' + (m.in_library ? ' added' : ''));
-          var cb = mkInput('checkbox');
-          cb.checked = !!discPick[m.id];
-          cb.disabled = !!m.in_library;
-          cb.addEventListener('change', function () {
-            if (cb.checked) discPick[m.id] = true; else delete discPick[m.id];
-            sync();
-          });
-          row.appendChild(cb);
-          row.appendChild(el('span', 'disc-id', m.id));
-          if (m.name && m.name !== m.id) row.appendChild(el('span', 'disc-name', m.name));
-          if (m.in_library) row.appendChild(el('span', 'disc-badge', '已在库'));
-          discListEl.appendChild(row);
-        });
-        sync();
-      };
+      function renderDisc() {
+        renderDiscovery(discListEl, discFilter.value, discItems, discPick, sync);
+      }
       discFilter.addEventListener('input', renderDisc);
       discAddBtn.addEventListener('click', function () {
         var ids = Object.keys(discPick);
@@ -8784,7 +7268,7 @@
           var d = res.data || {};
           if (!d.ok) {
             discItems = []; discPick = {};
-            discListEl.innerHTML = '';
+            render(null, discListEl);
             sync();
             setNote(discNote, false, '获取失败：' + (d.error || '未知错误'));
             return;
@@ -8906,14 +7390,8 @@
   $('#m-disc').addEventListener('click', function () {
     if (provSel && provSel !== ALL && findProvider(provSel)) openProviderDetail(provSel);
   });
-  // 「模型」导航项 → 模型管理页（三栏）。data-page 的通用绑定不覆盖它
-  // （这个 nav-item 没有 data-page），页面切换与高亮在这里自己做一遍。
   $('#nav-models').addEventListener('click', function () {
-    settingsOverlay.querySelectorAll('.nav-item').forEach(function (n) { n.classList.remove('active'); });
-    this.classList.add('active');
-    settingsOverlay.querySelectorAll('.settings-page').forEach(function (p) {
-      p.classList.toggle('active', p.id === 'page-models');
-    });
+    CFGApp.navigate('models');
     loadModelViews();
   });
 

@@ -1,0 +1,204 @@
+// node web/test/browser.test.js [path-to-chromium]
+// Serve the embedded files locally and inject fixtures only into the test response.
+const fs = require('node:fs');
+const path = require('node:path');
+const http = require('node:http');
+const { execFile } = require('node:child_process');
+const os = require('node:os');
+const browser = process.argv[2] || (process.platform === 'win32'
+  ? 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe' : 'chromium');
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cfg-browser-'));
+const base = path.join(__dirname, '../dist');
+
+function setup() {
+  window.onerror = msg => { document.title = 'FAIL ' + msg; };
+  window.onunhandledrejection = e => { document.title = 'FAIL ' + e.reason; };
+  window.fetch = () => new Promise(() => {});
+  window.WebSocket = class extends EventTarget {
+    static OPEN = 1;
+    readyState = 0;
+  };
+}
+
+async function exercise() {
+  const q = selector => document.querySelector(selector);
+  let count = 0;
+  function check(value, label) {
+    if (!value) throw Error(label);
+    count++;
+  }
+  renderSessions([{ id: 'a', title: 'Alpha', workspace: 'Demo' }]);
+  q('.fold-btn').click();
+  check(!q('.session-item'), 'collapse');
+  q('.fold-btn').click();
+  check(q('.session-item'), 'expand');
+  setInputValue('Draft @file');
+  check(!q('#send-btn').disabled && q('#wb-steer-label').hidden, 'send');
+  thinkingSpec = { mode: 'steps', steps: [{ value: 'low' }, { value: 'high' }] };
+  buildSlider();
+  check(q('#wb-effort') && q('.wb-effort-stops button'), 'stepped effort');
+  thinkingSpec = { mode: 'range', min: 0, max: 10, step: 1 };
+  buildSlider();
+  check(q('.fs-thumb') && !q('#wb-effort'), 'range effort');
+  thinkingSpec = { mode: 'none' };
+  buildSlider();
+  check(!q('.fs-thumb'), 'no effort');
+  const ctx = buildCtxPicker(12345, [131072], 262144);
+  check(ctx.value() === 12345, 'custom context');
+  ctx.node.querySelector('button').click();
+  check(ctx.value() === 131072 && ctx.node.querySelector('.on'), 'preset');
+  const cap = buildCapSeg4();
+  check(cap.get() === undefined, 'keep');
+  for (const [id, value] of [['unset', null], ['yes', true], ['no', false]]) {
+    cap.node.querySelector('[data-cap=' + id + ']').click();
+    check(cap.get() === value, 'cap ' + id);
+  }
+  atData = { skills: [{ display_name: 'Example', name: 'slug' }], plugins: [] };
+  atStart = 6;
+  drawAtPop('');
+  q('.at-skill-pop button:last-child').click();
+  check(q('#input').value === 'Draft @slug ', 'skill slug');
+  setInputValue('Draft @file');
+  const row = addUser('Hello @file');
+  check(row.querySelector('.at-mention'), 'mention');
+  openInlineEditor(row, 'Hello @file', 1);
+  check(q('.wb-inline-input').value === 'Hello @file', 'prefill');
+  q('.wb-inline-input').value = 'edited';
+  q('.wb-inline-btn').click();
+  check(row.querySelector('.at-mention') && q('#input').value === 'Draft @file', 'cancel');
+  appendText('**test**');
+  closeText();
+  check(q('.msg-assistant strong'), 'markdown');
+  addTool('test', { id: 'test', name: 'read_file', stats: { added: 2 } });
+  settleToolResult('test', { success: false, error: 'failed' });
+  check(q('.tool-denied') && !q('.diffstat'), 'tool result');
+  addApproval({ session_id: sessionID, approval_id: 'a', tool: 'test' });
+  check(q('.approval-btn'), 'approval');
+  expireApprovals();
+  check(!q('.approval-btn'), 'expire');
+  renderTodoBar([{ content: 'Test', status: 'completed' }]);
+  check(q('.todo-row'), 'plan');
+  showActionPanel({ pages: [{ options: [] }, { options: [{ label: 'OK', value: 1 }] }] });
+  q('.ap-dot:last-child').click();
+  check(q('.ap-opt').textContent === 'OK', 'page');
+  hideActionPanel();
+  modelChoices = [{ id: 'a', provider_id: 'p' }, { id: 'b', provider_id: 'q' }];
+  renderModelPop();
+  q('.pop-prov-row').click();
+  q('.pop-prov-item:last-child').click();
+  check(q('.pop-opt-row .pop-opt').dataset.model === 'b', 'filter');
+  q('#nav-models').click();
+  await Promise.resolve();
+  check(q('#page-models.active'), 'navigation');
+  providersCache = [{ id: 'p', name: 'P' }];
+  modelsCache = [{ id: 'm', provider_id: 'p' }];
+  provSel = ALL;
+  batchMode = true;
+  renderProvSide();
+  renderModelList();
+  q('.row-check').click();
+  check(batchSel.m, 'batch');
+  toggleBatchPanel('del');
+  check(!q('#m-batch-panel button').disabled, 'selected item');
+  q('.row-check').click();
+  check(q('#m-batch-panel button').disabled, 'empty selection');
+  toggleBatchPanel('ctx');
+  q('#m-batch-panel .ctx-chip').click();
+  check(q('#m-batch-panel input').value === '1048576', 'batch preset');
+  setBatchMode(false);
+  renderMemories([{ id: 1, content: '<img>' }]);
+  q('#mem-items button:last-child').click();
+  await Promise.resolve();
+  check(q('#mem-items .confirming') && !q('#mem-items img'), 'memory confirmation');
+  openSkillEditor({ name: 'demo', scope: 'global', body: 'sample' });
+  check(q('#skill-editor textarea').value === 'sample' && q('#skill-editor select').value === 'global', 'skill');
+  closeSkillEditor();
+  render(h(CFGSettings.Builtin, { plugin: { id: 'demo', settings_schema: [
+    { key: 'n', type: 'int', default: 2 }, { key: 'b', type: 'bool', default: false }
+  ] }, choices: [], save: async () => false }), q('#builtin-items'));
+  const num = q('.bp-field input[type=number]');
+  num.value = '5';
+  num.dispatchEvent(new Event('change'));
+  await Promise.resolve();
+  await Promise.resolve();
+  check(num.value === '2' && !num.disabled, 'rollback');
+  const emit = data => ws.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(data) }));
+  replayHistory({ session_id: 'a', messages: [] });
+  emit({ type: 'busy', session_id: 'a' });
+  emit({ type: 'reasoning', session_id: 'a', text: 'reason' });
+  check(q('.reason-body')?.textContent === 'reason', 'reason');
+  emit({ type: 'text', session_id: 'a', text: 'first' });
+  emit({ type: 'busy', session_id: 'b' });
+  emit({ type: 'text', session_id: 'b', text: 'second' });
+  check(q('.msg-assistant')?.textContent === 'first', 'background isolation');
+  replayHistory({ session_id: 'b', messages: [] });
+  check(q('.msg-assistant')?.textContent === 'second', 'restore stream');
+  emit({ type: 'idle', session_id: 'a' });
+  check(viewRunning() && !runningSessions.has('a'), 'background idle');
+  emit({ type: 'idle', session_id: 'b' });
+  check(!anyRunning() && q('.msg-actions .act-btn'), 'reply actions');
+  addSteer('next', false);
+  markSteerMerged();
+  check(q('.msg-steer .bubble').dataset.rawText === 'next', 'steer');
+  addRetry('timeout', 1, 2);
+  q('.retry-more').click();
+  await Promise.resolve();
+  check(q('.retry-reason.show'), 'retry');
+  removeRetry();
+  buildNewProjectDialog();
+  buildTermuxHint();
+  check(q('#np-name') && q('#th-install'), 'dialog templates');
+  window.fetch = async () => ({ json: async () => ({ path: '/demo', parent: '/',
+    items: [{ name: 'file.txt', path: '/demo/file.txt' }] }) });
+  let picked;
+  openBuiltinPicker('/demo', 'file', path => { picked = path; });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  q('.picker-item:not(.picker-up)').click();
+  q('#picker-ok').click();
+  check(picked === '/demo/file.txt', 'file picker');
+  openModelDetail('m');
+  check(q('#m-detail .ctx-chip'), 'model detail');
+  openNewModel('p');
+  check(q('#m-detail .d-form'), 'new model');
+  openProviderDetail('p');
+  check(q('#m-detail .d-form'), 'provider');
+  openProviderDetail('');
+  const preset = q('#m-prov-preset');
+  check(preset?.options.length === 7, 'provider presets');
+  q('#m-detail .key-seg button:last-child').click();
+  const secret = q('#m-detail .key-eye-wrap input');
+  secret.value = 'example';
+  secret.dispatchEvent(new Event('input'));
+  q('#m-detail .key-eye').click();
+  check(secret.type === 'text' && secret.value === 'example', 'reveal');
+  preset.value = 'DeepSeek';
+  preset.dispatchEvent(new Event('change'));
+  check(secret.value === '' && secret.type === 'password', 'clear on provider change');
+  check(document.querySelectorAll('.settings-page.active').length === 1, 'single page');
+  if (!document.title.startsWith('FAIL')) document.title = 'PASS ' + count;
+}
+
+const server = http.createServer((req, res) => {
+  const file = req.url === '/' ? 'index.html' : req.url.slice(1);
+  if (!/^[\w.-]+\.(js|css|html)$/.test(file) || !fs.existsSync(path.join(base, file))) {
+    res.writeHead(404).end();
+    return;
+  }
+  let src = fs.readFileSync(path.join(base, file), 'utf8');
+  if (file === 'index.html') src = src.replace('<head>', '<head><script>(' + setup + ')()</script>');
+  if (file === 'ui.js') src = src.slice(0, src.lastIndexOf('})();')) +
+    '\n;(' + exercise + ')().catch(e => document.title = "FAIL " + e.stack.slice(0, 300));})();';
+  const type = { js: 'application/javascript', css: 'text/css', html: 'text/html' }[file.split('.').pop()];
+  res.setHeader('Content-Type', type + '; charset=utf-8');
+  res.end(src);
+}).listen(0, '127.0.0.1', () => {
+  execFile(browser, ['--headless', '--disable-gpu', '--disable-background-networking', '--no-first-run',
+    '--user-data-dir=' + profile, '--dump-dom', 'http://127.0.0.1:' + server.address().port + '/'],
+  { windowsHide: true, timeout: 30000, maxBuffer: 4000000 }, (error, out) => {
+    const result = out.match(/<title>([\s\S]*?)<\/title>/)?.[1];
+    console.log(error?.message || result || 'Missing title');
+    if (error || !result?.startsWith('PASS ')) process.exitCode = 1;
+    server.close();
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  });
+});

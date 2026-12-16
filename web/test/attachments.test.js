@@ -84,15 +84,16 @@ function harness() {
     thinkingVal: 'high', composerSnap: false, lastUserText: '', lastReply: '',
     pendingToolEl: null
   });
-  const state = src.slice(src.indexOf('  let ws = null;'), src.indexOf('  let currentTextEl = null;'));
+  const state = src.slice(src.indexOf('  let ws = null;'), src.indexOf('  let lastReply = '));
   const names = ['mentionBody', 'mentionToken', 'pruneFileAliases', 'expandFileAliases',
     'insideWorkspace', 'attachmentKey', 'composerSnapshot', 'sameComposer', 'fileMentions',
     'prepareMentions', 'syncInputMirror', 'setInputValue', 'insertIntoInput', 'insertUploadedFile', 'pasteFiles',
     'submitMessage', 'wsSend', 'viewRunning', 'anyRunning', 'streamOf', 'setWorkspace', 'loadSession', 'doNewSession',
     'deleteWorkspace', 'connectWS'];
+  c.sessionState = require('../dist/sessions.js')();
   vm.runInContext(state + '\n' + src.match(/  const MENTION_SPLIT = .*;/)[0] + '\n' +
     'const fileAlias = new Map(); let workspaceRoot = "C:/work";\n' +
-    'const runningSessions = new Set(); const streams = new Map();\n' +
+    'const {runningSessions, streams, lastSeqBySession} = sessionState;\n' +
     names.map(extract).join('\n') + '\n' +
     src.match(/  input.addEventListener\('paste', pasteFiles\);/)[0] + '\n' +
     src.match(/  form.addEventListener\('submit', submitMessage\);/)[0] + '\n' +

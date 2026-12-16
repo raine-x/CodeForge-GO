@@ -1647,6 +1647,7 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
 }
 /* 「详情」小标签：让「可点击展开」这件事本身可见（原先只有悬停才猜得到） */
 .retry-more {
+  border: 0; padding: 0; background: transparent; cursor: pointer;
   margin-left: 6px;
   font-size: 11px;
   padding: 0 5px;
@@ -2362,6 +2363,7 @@ body.has-bg #messages {
 .ap-pages { display: none; justify-content: center; gap: 6px; margin-top: 2px; }
 #action-panel.multi-page .ap-pages { display: flex; }
 .ap-dot {
+  border: 0; padding: 0; cursor: pointer;
   width: 6px; height: 6px; border-radius: 50%;
   background: var(--border); transition: background .15s;
 }
