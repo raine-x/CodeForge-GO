@@ -99,7 +99,7 @@ Web 端通过同源静态资源 `/openrender.wasm`（application/wasm）加载 O
 | 路径 | 方法 | 鉴权 | 说明 | 请求参数 / Body | 响应核心字段 |
 |---|---|---|---|---|---|
 | `/api/workspace` | `GET` | Cookie | 获取当前生效工作区根路径 | — | `{root}` |
-| `/api/workspace` | `POST` | Cookie | 切换默认工作区视图（须为存在的绝对路径；空串仅清空默认运行态不落盘；同目录幂等返回 200，且不阻断后台运行中的其它会话） | `{path}` | `{ok: true, root}` |
+| `/api/workspace` | `POST` | Cookie | 切换默认工作区视图（须为存在的绝对路径；空串仅清空默认运行态不落盘；普通切换同目录幂等返回 200）。传入 project_name（含空字符串）则创建项目及首个会话，同目录或已有空工作区含归档返回 409 | `{path, project_name?}` | `{ok: true, root, session_id?}` |
 | `/api/workspaces` | `GET` | Cookie | 列出全部项目（工作区）分组及其显示名 | — | `{items}` |
 | `/api/workspaces` | `PATCH` | Cookie | 修改项目显示名，或归档/恢复该项目下全部会话 | `{workspace, new_name?(*string), archive?(*bool)}` | `{ok: true}` |
 | `/api/workspaces` | `DELETE` | Cookie | 删除整个项目及其全部会话（仅当该目标工作区有运行中会话时返回 409；如为当前默认工作区则清空运行态） | Query: `workspace` | `{ok: true}` |

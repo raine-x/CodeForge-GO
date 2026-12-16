@@ -114,7 +114,8 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPost:
 		var body struct {
-			Path string `json:"path"`
+			Path        string  `json:"path"`
+			ProjectName *string `json:"project_name"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体解析失败"})
@@ -157,12 +158,29 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 			}
 			target = filepath.Clean(target)
 		}
+		response := map[string]any{"ok": true, "root": target}
+		if body.ProjectName != nil {
+			id, err := s.agent.History().CreateProject(target, *body.ProjectName)
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, "创建项目", err)
+				return
+			}
+			if id == "" {
+				msg := "该目录已有项目，请在侧栏新建会话。已归档的项目可在设置中恢复。"
+				if target == "" {
+					msg = "已有未选择目录的项目，请选择其他目录，或在原项目中新建会话。若已归档，请先恢复。"
+				}
+				writeJSON(w, http.StatusConflict, map[string]any{"error": msg})
+				return
+			}
+			response["session_id"] = id
+		}
 		// 幂等短路：目标目录与当前默认工作区一致时直接放行，避免重复切换与无谓写盘。
 		if cur := s.fs.Root(); cur == target && s.agent.WorkDir() == target {
 			if target != "" && s.cfgSnapshot().Agent.WorkDir != target {
 				s.persistWorkDir(target)
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "root": cur})
+			writeJSON(w, http.StatusOK, response)
 			return
 		}
 		setter.SetRoot(path)
@@ -176,7 +194,8 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 			// local.yaml 里抹掉，重启后找不回来。
 			s.persistWorkDir(wd)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "root": s.fs.Root()})
+		response["root"] = wd
+		writeJSON(w, http.StatusOK, response)
 
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)

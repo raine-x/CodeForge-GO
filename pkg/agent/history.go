@@ -496,6 +496,16 @@ func (h *History) Create(workspace, title string) (*Session, error) {
 	return s, nil
 }
 
+// CreateProject returns an empty id on a workspace conflict.
+func (h *History) CreateProject(workspace, name string) (string, error) {
+	id := newID()
+	created, err := h.st.CreateProject(id, workspace, name)
+	if !created || err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
 // Get 读取一个会话（优先命中缓存）。
 func (h *History) Get(id string) (*Session, bool) {
 	h.mu.RLock()

@@ -2729,7 +2729,9 @@
   let npPermTouched = false; // 用户是否已手动选过权限（回显晚到时不覆盖）
   function npEl(id) { return npOverlay.querySelector('#' + id); }
 
+  let npCreating = false;
   function openNewProjectDialog() {
+    if (npCreating) return;
     if (!npOverlay) buildNewProjectDialog();
     // 每次打开都复位：不挂目录 + 空项目名；权限回显服务端当前值（打开时拉取）
     npWs = '';
@@ -2812,54 +2814,36 @@
   }
   function setNpError(msg) { npEl('np-error').textContent = msg || ''; }
 
-  function confirmNewProject() {
-    if (npEl('np-create').disabled) return;
+  async function confirmNewProject() {
+    const button = npEl('np-create');
+    if (button.disabled || npCreating) return;
+    if (!wsReady) return setNpError('未连接到服务，请稍后重试');
     if (pendingUploads || sending || workspaceChanging || sessionChanging) {
-      setNpError('文件上传、发送或切换尚未完成，请稍候');
-      return;
+      return setNpError('文件上传、发送或切换尚未完成，请稍候');
     }
     const name = npEl('np-name').value.trim();
-    npEl('np-create').disabled = true;
+    const mode = npPerm;
+    const changeMode = npPermTouched && mode !== npPermInit;
+    npCreating = true;
+    button.disabled = true;
     setNpError('');
-    // ⚠️ 先清 sessionID 再切工作区：setWorkspace 会把「无工作区的当前会话」挂到新工作区下
-    //（见其内部逻辑），旧会话会被错误吸进新项目组。失败时再回滚，会话区保持原样。
-    const prevSession = sessionID;
-    sessionID = '';
-    setWorkspace(npWs).then(function (res) {
-      if (!res.ok) {
-        sessionID = prevSession; // 切换失败：只在弹窗里报错，不破坏当前对话
-        npEl('np-create').disabled = false;
-        setNpError(res.error || '切换工作区失败');
-        loadSessionList2(); // workspaceRoot 回滚成服务端真实状态
-        return;
+    try {
+      const res = await setWorkspace(npWs, name);
+      if (!res.ok) return setNpError(res.error || '创建项目失败');
+      if (!res.sessionID) return setNpError('服务端未返回新会话，请刷新页面');
+      hideWithAnim(npOverlay);
+      loadSessionList();
+      if (wsReady) loadSession(res.sessionID);
+      else showBanner('项目已创建，重新连接后请从侧栏打开。', 'info');
+      if (changeMode) {
+        const result = await api('/api/perm', { method: 'POST', body: { mode } });
+        if (result.ok) window.CodeForgePerm?.refresh();
+        else showBanner('项目已创建，默认权限设置失败。', 'error');
       }
-      const jobs = [];
-      // 项目显示名（可选）：写入 workspace_names 表，侧栏分组即显示该名
-      if (name) {
-        jobs.push(fetch('/api/workspaces', {
-          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ workspace: npWs, new_name: name })
-        }).catch(function () {}));
-      }
-      // 默认权限：只在用户改了打开时的值才提交（服务端权威，改完同步输入区的权限按钮）
-      if (npPerm !== npPermInit) {
-        jobs.push(fetch('/api/perm', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ mode: npPerm })
-        }).then(function () {
-          if (window.CodeForgePerm) window.CodeForgePerm.refresh();
-        }).catch(function () {}));
-      }
-      Promise.all(jobs).then(function () {
-        doNewSession(); // 清空对话区 + WS new_session（挂在刚切好的工作区下；sessions 事件会带出新分组名）
-        hideWithAnim(npOverlay);
-      });
-    }).catch(function () { // 网络断开等：fetch 本身失败
-      sessionID = prevSession;
-      npEl('np-create').disabled = false;
-      setNpError('无法连接服务端，请重试');
-      loadSessionList2();
-    });
+    } finally {
+      npCreating = false;
+      button.disabled = false;
+    }
   }
 
   // ---------- Termux 工具安装建议弹窗（安卓平台） ----------
@@ -3894,7 +3878,7 @@
   // 初始化：回读后端当前工作区（发消息、侧栏归属都以它为准）
   loadSessionList2();
 
-  function setWorkspace(path) {
+  function setWorkspace(path, projectName) {
     if (pendingUploads || sending || workspaceChanging || sessionChanging) {
       return Promise.resolve({ ok: false, error: '文件上传、发送或切换尚未完成，请稍候再切换工作区' });
     }
@@ -3909,16 +3893,16 @@
     const done = fetch('/api/workspace', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: path })
+      body: JSON.stringify({ path, project_name: projectName })
     }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (d) {
-        return { ok: r.ok, error: (d && d.error) || '' };
+        return { ok: r.ok, sessionID: d?.session_id, error: (d && d.error) || '' };
       });
     }).then(function (res) {
       // 新建的空工作区会话选中工作区后，把该会话归属到新工作区
       // （否则它会一直留在「未选择工作区」分组，名字不更新）。
       // ⚠️ 只在**切换成功**时做：失败时这个路径是坏的，写进会话键又是一次损坏。
-      if (res.ok && path && sessionID) {
+      if (projectName === undefined && res.ok && path && sessionID) {
         const cur = sessionsCache.find(function (s) { return s.id === sessionID; });
         if (cur && !cur.workspace) {
           fetch('/api/sessions', {

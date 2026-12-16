@@ -475,7 +475,7 @@ check('重命名输入框留空仍是「取消」（不会误清显示名）',
 // 悄悄落进上一个项目下。所以这条链路必须显式检查状态码。
 group('工作区切换的失败处理');
 check('setWorkspace 把状态码暴露成 {ok, error}',
-  /return \{ ok: r\.ok, error: \(d && d\.error\) \|\| '' \};/.test(uiSrc));
+  /return \{ ok: r\.ok, sessionID: d\?\.session_id, error: \(d && d\.error\) \|\| '' \};/.test(uiSrc));
 check('newSessionInWorkspace 先看 res.ok 再建会话',
   /setWorkspace\(ws\)\.then\(function \(res\) \{\s*\n\s*if \(!res\.ok\)/.test(uiSrc));
 check('切换失败时报错并回滚 workspaceRoot',
@@ -485,7 +485,7 @@ check('选择器目录模式只回传路径，切不切由调用方决定（新�
   /if \(pickerOnPick\) pickerOnPick\(cur\);/.test(uiSrc) &&
   !uiSrc.includes('switchWorkspace'));
 check('空工作区会话只在切换成功时挂到新工作区（失败时路径是坏的）',
-  /if \(res\.ok && path && sessionID\)/.test(uiSrc));
+  /if \(projectName === undefined && res\.ok && path && sessionID\)/.test(uiSrc));
 
 // ---------- 6.2 上下文占用进度条（底部栏右侧） ----------
 // 放在设置按钮右侧的空位里：条宽 = 已用 token / 压缩预算，点击向上弹明细。
@@ -604,9 +604,9 @@ check('「新建项目」先弹窗（工作区/项目名/默认权限），确�
   /openNewProjectDialog\(\);/.test(uiSrc) &&
   /function openNewProjectDialog\(\)/.test(uiSrc) &&
   /id="np-name"/.test(htmlSrc) && /id="np-ws-pick"/.test(htmlSrc) && /id="np-perm-seg"/.test(htmlSrc));
-check('确认创建：先等服务端切好工作区，再新建会话',
-  /setWorkspace\(npWs\)\.then\(function \(res\)/.test(uiSrc) &&
-  /doNewSession\(\); \/\/ 清空对话区 \+ WS new_session/.test(uiSrc));
+check('创建项目使用服务端返回的首个会话，不重复发送 new_session',
+  uiSrc.includes('await setWorkspace(npWs, name)') &&
+  uiSrc.includes('loadSession(res.sessionID)') && !extractFunction(uiSrc, 'confirmNewProject').includes('doNewSession('));
 
 // ---------- 6.6 Termux 工具安装建议弹窗（安卓平台） ----------
 // 服务端报告「Termux 且未装」时弹窗；安装走后台 + 轮询；「不再提示」持久化。

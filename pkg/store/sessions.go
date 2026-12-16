@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -63,6 +64,55 @@ func (s *Store) CreateSession(id, workspace, title string, now time.Time) error 
 		`INSERT INTO sessions (id, workspace, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
 		id, workspace, title, now.Unix(), now.Unix())
 	return err
+}
+
+// CreateProject inserts the first session and optional display name together.
+// The caller serializes workspace changes. Existing archived groups also own their path.
+func (s *Store) CreateProject(id, workspace, name string) (bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var target os.FileInfo
+	if workspace != "" {
+		target, err = os.Stat(workspace)
+		if err != nil {
+			return false, err
+		}
+	}
+	rows, err := tx.Query("SELECT DISTINCT workspace FROM sessions")
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return false, err
+		}
+		if path == workspace {
+			return false, nil
+		}
+		if path != "" && target != nil {
+			if info, e := os.Stat(path); e == nil && os.SameFile(target, info) {
+				return false, nil
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	now := time.Now().Unix()
+	if _, err := tx.Exec("INSERT INTO sessions (id, workspace, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)", id, workspace, "新会话", now, now); err != nil {
+		return false, err
+	}
+	if name = strings.TrimSpace(name); name != "" {
+		if _, err := tx.Exec("INSERT OR REPLACE INTO workspace_names (workspace, name, updated_at) VALUES (?, ?, ?)", workspace, name, now); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit()
 }
 
 // GetSession 读取会话元信息（不含消息）。

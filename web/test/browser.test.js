@@ -146,6 +146,33 @@ async function exercise() {
   check(q('.retry-reason.show'), 'retry');
   removeRetry();
   buildNewProjectDialog();
+  const previous = sessionID;
+  wsReady = true;
+  let posts = 0;
+  let payload;
+  window.fetch = async (url, opts) => {
+    if (opts?.method === 'POST') {
+      posts++;
+      payload = JSON.parse(opts.body);
+      return { ok: false, status: 409, json: async () => ({ error: 'duplicate' }) };
+    }
+    return { ok: true, text: async () => '{}' };
+  };
+  npWs = '/existing';
+  q('#np-name').value = 'another';
+  await Promise.all([confirmNewProject(), confirmNewProject()]);
+  check(posts === 1 && payload.project_name === 'another', 'double submit');
+  check(q('#np-error').textContent === 'duplicate' && !q('#np-create').disabled, 'conflict');
+  check(sessionID === previous && !!q('.msg-actions'), 'keep current conversation');
+  const sent = [];
+  ws.readyState = WebSocket.OPEN;
+  ws.send = text => sent.push(JSON.parse(text));
+  window.fetch = async () => ({ ok: true, json: async () => ({ session_id: 'created', items: [] }),
+    text: async () => '{}' });
+  await confirmNewProject();
+  check(sent.length === 1 && sent[0].type === 'load_session' && sent[0].session_id === 'created', 'reuse first session');
+  wsReady = false;
+  ws.readyState = 0;
   buildTermuxHint();
   check(q('#np-name') && q('#th-install'), 'dialog templates');
   window.fetch = async () => ({ json: async () => ({ path: '/demo', parent: '/',

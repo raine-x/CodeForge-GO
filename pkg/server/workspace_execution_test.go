@@ -356,3 +356,42 @@ func TestCrossProjectConcurrentWSSessionsAndUploads(t *testing.T) {
 		t.Fatalf("dirB 记忆隔离异常: %+v", memB)
 	}
 }
+
+func TestNewProjectDedup(t *testing.T) {
+	d := newTestDepsAtProvider(t, "", &textProvider{})
+	s := d.newServer()
+	dir := t.TempDir()
+	post := func(path, name string) int {
+		b, _ := json.Marshal(map[string]string{"path": path, "project_name": name})
+		w := httptest.NewRecorder()
+		s.handleWorkspace(w, httptest.NewRequest("POST", "/api/workspace", bytes.NewReader(b)))
+		return w.Code
+	}
+	results := make(chan int, 2)
+	for i := 0; i < 2; i++ {
+		go func() { results <- post(dir, "original") }()
+	}
+	a, b := <-results, <-results
+	if !(a == 200 && b == 409 || a == 409 && b == 200) {
+		t.Fatalf("concurrent: %d %d", a, b)
+	}
+	if post(dir+string(os.PathSeparator)+".", "renamed") != 409 {
+		t.Fatal("alias accepted")
+	}
+	hist := d.agent.History()
+	if len(hist.List(dir, false)) != 1 || hist.WorkspaceName(dir) != "original" {
+		t.Fatal("duplicate changed project")
+	}
+	if err := hist.ArchiveWorkspace(dir); err != nil {
+		t.Fatal(err)
+	}
+	if post(dir, "other") != 409 {
+		t.Fatal("archived duplicate")
+	}
+	if post(t.TempDir(), "original") != 200 {
+		t.Fatal("different directory")
+	}
+	if post("", "") != 200 || post("", "another") != 409 {
+		t.Fatal("empty project")
+	}
+}
