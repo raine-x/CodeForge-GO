@@ -2630,8 +2630,16 @@
     }
   }
 
+  function blankSession(s) {
+    return s.title === '新会话' && s.message_count === 0 && !s.worked_ms && !s.model_id &&
+      !s.archived_at && !runningSessions.has(s.id);
+  }
+
   class ProjectGroup extends Component {
-    render({ ws, list }, { editing }) {
+    render({ ws, list }, { editing, expanded }) {
+      const blanks = list.filter(blankSession);
+      const keep = blanks.find(s => s.id === sessionID) || blanks[0];
+      const visible = expanded || blanks.length < 2 ? list : list.filter(s => s === keep || !blankSession(s));
       const groupName = wsDisplayName(ws, list[0].workspace_name);
       const folded = !!wsFolded[ws];
       const toggle = () => {
@@ -2659,7 +2667,11 @@
               } }, groupName),
           h(SidebarButton, { title: '在此项目新建会话', onClick: () => newSessionInWorkspace(ws) }, '＋'),
           h(SidebarButton, { title: '项目操作', dots: true, onClick: menu })),
-        !folded && h('ul', { class: 'session-list' }, list.map(s => h(SessionRow, { key: s.id, session: s }))));
+        !folded && h('ul', { class: 'session-list' }, visible.map(s => h(SessionRow, { key: s.id, session: s })),
+          blanks.length > 1 && h('li', { class: 'blank-history' },
+            h('button', { type: 'button', class: 'label-btn', 'aria-expanded': String(!!expanded),
+              onClick: () => this.setState({ expanded: !expanded }) },
+              expanded ? '收起其他空会话' : '其他空会话（' + (blanks.length - 1) + '）'))));
     }
   }
 
@@ -2684,25 +2696,35 @@
   // 在指定工作区新建会话：该工作区成为当前工作区（发消息时挂在它下面）
   function newSessionInWorkspace(ws) {
     if (anyRunning()) return;
-    if (ws && ws !== workspaceRoot) {
+    if (ws !== workspaceRoot) {
       // 先切换工作区，再新建会话（服务端 Create 挂当前工作区）。
       // ⚠️ 必须看 res.ok：目录已被删除时服务端会拒绝，若照样往下走，
       // 新会话会带着**没切换成功**的旧工作区落进上一个项目下（静默错位）。
-      setWorkspace(ws).then(function (res) {
+      setWorkspace(ws, undefined, false).then(function (res) {
         if (!res.ok) {
           addError(res.error || ('无法切换到该项目的目录：' + ws));
           loadSessionList2(); // workspaceRoot 回滚成服务端真实状态
           return;
         }
-        doNewSession();
+        doNewSession(ws);
       });
     } else {
-      doNewSession();
+      doNewSession(ws);
     }
   }
-  function doNewSession() {
+  function doNewSession(target = workspaceRoot) {
     if (sending || workspaceChanging || sessionChanging) { addInfo('正在发送或切换，请稍候'); return; }
-    if (!wsSend({ type: 'new_session', title: '' })) return;
+    const blanks = sessionsCache.filter(s => (s.workspace || '') === target && blankSession(s));
+    if (blanks.some(s => s.id === sessionID) && !messagesEl.querySelector('.msg-user, .msg-assistant')) {
+      input.focus();
+      return;
+    }
+    const existing = blanks.find(s => s.id !== sessionID);
+    if (existing) {
+      loadSession(existing.id);
+      return;
+    }
+    if (!wsSend({ type: 'new_session', title: '', workspace: target })) return;
     composerEpoch++;
     sessionChanging = true;
     clearViewState(); // 新会话：连 lastUserText 一起清
@@ -3878,7 +3900,7 @@
   // 初始化：回读后端当前工作区（发消息、侧栏归属都以它为准）
   loadSessionList2();
 
-  function setWorkspace(path, projectName) {
+  function setWorkspace(path, projectName, attachCurrent = true) {
     if (pendingUploads || sending || workspaceChanging || sessionChanging) {
       return Promise.resolve({ ok: false, error: '文件上传、发送或切换尚未完成，请稍候再切换工作区' });
     }
@@ -3902,7 +3924,7 @@
       // 新建的空工作区会话选中工作区后，把该会话归属到新工作区
       // （否则它会一直留在「未选择工作区」分组，名字不更新）。
       // ⚠️ 只在**切换成功**时做：失败时这个路径是坏的，写进会话键又是一次损坏。
-      if (projectName === undefined && res.ok && path && sessionID) {
+      if (attachCurrent && projectName === undefined && res.ok && path && sessionID) {
         const cur = sessionsCache.find(function (s) { return s.id === sessionID; });
         if (cur && !cur.workspace) {
           fetch('/api/sessions', {
@@ -7498,7 +7520,7 @@
       const root = (active && active.workspace) || workspaceRoot;
       const empty = messagesEl.childElementCount === 0;
       workbench.updateView({
-        id: sessionID, root, activeRoot: workspaceRoot, sessions: sessionsCache, empty,
+        id: sessionID, root, activeRoot: workspaceRoot, sessions: sessionsCache.filter(s => !blankSession(s)), empty,
         title: empty ? '' : (active && active.title) || '当前任务',
         workspaceName: root ? wsDisplayName(root, active?.workspace_name || wsNameOf(root)) : '',
         ready: wsReady, busy: anyRunning(),

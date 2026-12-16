@@ -460,7 +460,7 @@ func (c *wsClient) dispatch(msg wsMessage) {
 				}
 			}
 		}
-		sess, err := c.srv.agent.History().Create(targetWS, msg.Title)
+		sess, err := c.srv.openBlankSession(targetWS, msg.Title)
 		if err != nil {
 			c.sendErr("创建会话", err)
 			return
@@ -1010,3 +1010,22 @@ func clipText(s string, max int) string {
 //
 // HITL 审批器已迁移至服务端 ApprovalBroker（见 approval_broker.go），
 // 刷新页面或多标签页切换不再丢失未决审批。
+
+// openBlankSession serializes the lookup and creation with workspace reservations.
+// Explicitly named sessions and sessions with work or model settings are independent.
+func (s *Server) openBlankSession(workspace, title string) (*agent.Session, error) {
+	s.workspaceMu.Lock()
+	defer s.workspaceMu.Unlock()
+	hist := s.agent.History()
+	if strings.TrimSpace(title) == "" || strings.TrimSpace(title) == "新会话" {
+		for _, m := range hist.List(workspace, false) {
+			if m.Workspace != workspace || m.Title != "新会话" || m.MessageCount != 0 || m.ModelID != "" || m.WorkedMS != 0 || s.workspaceUsers[m.ID] != 0 {
+				continue
+			}
+			if session, ok := hist.Get(m.ID); ok {
+				return session, nil
+			}
+		}
+	}
+	return hist.Create(workspace, title)
+}

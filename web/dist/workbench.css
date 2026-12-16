@@ -646,3 +646,12 @@ body.wb-editing-message #composer-wrap { display: none; }
   border: 1px solid var(--accent); border-radius: var(--r-sm);
   background: var(--bg); color: var(--text); font: inherit;
 }
+
+#session-list .blank-history .label-btn {
+  width: 100%;
+  height: auto;
+  padding: 5px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+}

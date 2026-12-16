@@ -395,3 +395,54 @@ func TestNewProjectDedup(t *testing.T) {
 		t.Fatal("empty project")
 	}
 }
+
+func TestOpenBlankSessionReuse(t *testing.T) {
+	d := newTestDepsAtProvider(t, "", &textProvider{})
+	s := d.newServer()
+	dir := t.TempDir()
+	ids := make(chan string, 12)
+	for i := 0; i < cap(ids); i++ {
+		go func() {
+			session, err := s.openBlankSession(dir, "")
+			if err != nil {
+				t.Error(err)
+				ids <- ""
+				return
+			}
+			ids <- session.ID
+		}()
+	}
+	first := <-ids
+	for i := 1; i < cap(ids); i++ {
+		if id := <-ids; id != first {
+			t.Fatalf("created duplicate %q", id)
+		}
+	}
+	hist := d.agent.History()
+	if first == "" || len(hist.List(dir, false)) != 1 {
+		t.Fatal("expected a single blank session")
+	}
+	release, err := s.acquireWorkspace(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := s.openBlankSession(dir, "")
+	release()
+	if err != nil || next.ID == first {
+		t.Fatal("reused active session")
+	}
+	if err := hist.Rename(next.ID, "named"); err != nil {
+		t.Fatal(err)
+	}
+	if err := hist.Archive(first); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := s.openBlankSession(dir, "")
+	if err != nil || fresh.ID == next.ID || fresh.ID == first {
+		t.Fatal("reused named or archived session")
+	}
+	other, err := s.openBlankSession("", "")
+	if err != nil || other.ID == fresh.ID {
+		t.Fatal("crossed workspaces")
+	}
+}

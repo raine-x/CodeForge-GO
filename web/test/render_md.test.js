@@ -477,7 +477,7 @@ group('工作区切换的失败处理');
 check('setWorkspace 把状态码暴露成 {ok, error}',
   /return \{ ok: r\.ok, sessionID: d\?\.session_id, error: \(d && d\.error\) \|\| '' \};/.test(uiSrc));
 check('newSessionInWorkspace 先看 res.ok 再建会话',
-  /setWorkspace\(ws\)\.then\(function \(res\) \{\s*\n\s*if \(!res\.ok\)/.test(uiSrc));
+  /setWorkspace\(ws, undefined, false\)\.then\(function \(res\) \{\s*\n\s*if \(!res\.ok\)/.test(uiSrc));
 check('切换失败时报错并回滚 workspaceRoot',
   /addError\(res\.error \|\| \('无法切换到该项目的目录：' \+ ws\)\)/.test(uiSrc) &&
   /loadSessionList2\(\); \/\/ workspaceRoot 回滚成服务端真实状态/.test(uiSrc));
@@ -485,7 +485,7 @@ check('选择器目录模式只回传路径，切不切由调用方决定（新�
   /if \(pickerOnPick\) pickerOnPick\(cur\);/.test(uiSrc) &&
   !uiSrc.includes('switchWorkspace'));
 check('空工作区会话只在切换成功时挂到新工作区（失败时路径是坏的）',
-  /if \(projectName === undefined && res\.ok && path && sessionID\)/.test(uiSrc));
+  /if \(attachCurrent && projectName === undefined && res\.ok && path && sessionID\)/.test(uiSrc));
 
 // ---------- 6.2 上下文占用进度条（底部栏右侧） ----------
 // 放在设置按钮右侧的空位里：条宽 = 已用 token / 压缩预算，点击向上弹明细。

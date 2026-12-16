@@ -177,7 +177,7 @@ Web 端通过同源静态资源 `/openrender.wasm`（application/wasm）加载 O
 | `retry` | `session_id`, `back?(默认 0)`, `rollback_files?(默认 true)`, `thinking?` | 断点重试：保留用户原话，截断其后未完成部分并可选回滚文件后重跑 |
 | `rewind` | `session_id`, `to_step` | 手动按检查点将工作区文件回滚到 `to_step` 之前（不动历史） |
 | `checkpoints` | `session_id` | 拉取当前会话检查点列表、可编辑白名单与 `resume_back` 锚点 |
-| `new_session` | `title?`, `workspace?` | 在当前工作区（或指定 `workspace`）创建新会话并推送初始化帧 |
+| `new_session` | `title?`, `workspace?` | 同一工作区优先复用未归档、未运行、无消息和工时、未绑定模型的默认空会话。指定其他标题或无可复用会话时创建，并推送初始化帧 |
 | `list_sessions` | — | 拉取全部未归档会话列表 |
 | `load_session` | `session_id` | 切换到指定会话：尝试同步切换工作区，下发历史快照、上下文、Todo、检查点及该会话未决审批 |
 | `replay` | `session_id`, `last_seq` | 断线重连后按 `last_seq` 请求补放缓冲窗口内遗漏的事件帧及未决审批 |
