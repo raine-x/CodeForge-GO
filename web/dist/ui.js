@@ -7405,8 +7405,8 @@
      竖屏 / 窄屏适配
      ══════════════════════════════════════════════════════════════════
 
-     界面按**横屏**布局设计：竖屏只显示「请横屏使用」提示（index.html 的
-     #rotate-hint + app.css 的 @media (orientation: portrait)），原先那套移动端
+     界面按**横屏**布局设计：触屏竖屏只显示「请横屏使用」提示（index.html 的
+     #rotate-hint + app.css 的 @media (orientation: portrait) and (pointer: coarse)），原先那套移动端
      抽屉 / 顶部浮条（#m-topbar、#m-scrim、body.m-drawer-open）已整体删除。
 
      这里只剩两件 CSS 做不到的事：
@@ -7423,8 +7423,8 @@
      断点条件必须与 app.css **逐字一致**，否则会出现「CSS 已切竖屏但 JS
      仍按横屏处理」的错位。改一处记得改另一处。 */
   (function mobileShell() {
-    // 与 app.css 的 @media (orientation: portrait) 对齐
-    const MQ = '(orientation: portrait)';
+    // 与 app.css 的 @media (orientation: portrait) and (pointer: coarse) 对齐
+    const MQ = '(orientation: portrait) and (pointer: coarse)';
     const mq = window.matchMedia ? window.matchMedia(MQ) : null;
 
     function isPortrait() { return mq ? mq.matches : false; }

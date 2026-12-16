@@ -32,6 +32,10 @@
     <!-- 左栏（可拖拽调宽，最窄 200px） -->
     <aside id="sidebar">
       <div class="wb-brand">
+        <svg class="wb-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <path fill="currentColor" d="M16 1 30 9v6L16 7 7 12v9l9 5 9-5v-2l5 3v2l-14 8L2 24V9z"/>
+          <path fill="var(--accent)" d="m16 11 11 6-5 3-6-3-5 3v-6z"/>
+        </svg>
         <span>CodeForge</span>
         <button type="button" id="wb-hide-nav" class="wb-icon" title="收起项目栏" aria-label="收起项目栏"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9 5v14m6-10-3 3 3 3"/></svg></button>
       </div>
@@ -101,13 +105,14 @@
           <span id="wb-work" class="wb-work-timer" aria-live="off" hidden></span>
           <button type="button" id="wb-approval-shortcut" class="wb-task-state wb-approval-shortcut" hidden>待审批</button>
           <span id="wb-state" class="wb-task-state" aria-live="polite" hidden></span>
-          <button type="button" id="wb-toggle-inspector" class="wb-icon wb-text-button" aria-controls="wb-inspector" aria-expanded="false" title="检视面板（Ctrl+\）" aria-label="检视面板">检视</button>
+          <button type="button" id="wb-toggle-inspector" class="wb-icon wb-text-button" aria-controls="wb-inspector" aria-expanded="false" title="检视面板（Ctrl+\）" aria-label="检视面板"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg>检视</button>
         </div>
       </header>
       <section id="wb-welcome" class="wb-welcome" aria-labelledby="wb-welcome-title" hidden>
         <div class="wb-welcome-inner">
+          <div data-landscape></div>
+          <h2 id="wb-welcome-title">开始新任务</h2>
           <div id="wb-workspace" class="wb-workspace" hidden><svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span id="wb-workspace-path"></span></div>
-          <h2 id="wb-welcome-title">新建任务</h2>
           <button type="button" id="wb-choose-workspace" class="wb-button" hidden>选择项目目录</button>
         </div>
       </section>
@@ -214,19 +219,19 @@
         <div class="wb-suggestions" role="group" aria-label="任务模板">
           <button type="button" data-prompt="检查项目结构，列出入口文件和主要模块。">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M3 10h18"/></svg>
-            梳理项目
+            <span>梳理项目</span><small>结构与入口</small>
           </button>
           <button type="button" data-prompt="复现问题，定位相关代码并说明原因。">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
-            定位问题
+            <span>定位问题</span><small>复现与排查</small>
           </button>
           <button type="button" data-prompt="审查当前改动，按影响排序指出问题，并标注文件和行号。">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H5v16h4m6-16h4v16h-4M9 12h6m-3-3v6"/></svg>
-            审查改动
+            <span>审查改动</span><small>风险与遗漏</small>
           </button>
           <button type="button" data-prompt="运行与变更相关的测试，列出通过、失败及未覆盖的范围。">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5a1 1 0 0 1 1.5-.9l13 7.5a1 1 0 0 1 0 1.8l-13 7.5A1 1 0 0 1 5 19.5z"/></svg>
-            运行测试
+            <span>运行测试</span><small>用例与结果</small>
           </button>
         </div>
         <section id="wb-recent" class="wb-recent" hidden><h3>最近任务</h3><div id="wb-recent-list"></div></section>

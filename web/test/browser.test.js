@@ -28,6 +28,12 @@ async function exercise() {
     count++;
   }
   const sidebar = q('#sidebar');
+  check(getComputedStyle(q('#rotate-hint')).display === 'none', 'desktop pane is usable in portrait');
+  check(q('.wb-landscape path') && q('.wb-mark'), 'workbench illustration and mark');
+  if (innerWidth <= 820) {
+    check(!q('#wb-show-nav').hidden, 'compact navigation starts closed');
+    q('#wb-show-nav').click();
+  }
   const width = sidebar.offsetWidth;
   q('#wb-hide-nav').click();
   check(q('#app').classList.contains('wb-nav-collapsed') && !q('#wb-show-nav').hidden, 'collapse sidebar');
@@ -45,6 +51,23 @@ async function exercise() {
       getComputedStyle(sidebar).transitionDuration === '0s', 'reduced motion');
   }
   q('#wb-close-inspector').click();
+  if (innerWidth <= 820) {
+    sidebar.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+    check(!q('#wb-show-nav').hidden, 'compact sidebar closes on Escape');
+  }
+  const viewBefore = q('#main').classList.contains('wb-empty-view');
+  const hero = q('#wb-welcome');
+  const heroHidden = hero.hidden;
+  q('#main').classList.add('wb-empty-view');
+  hero.hidden = false;
+  const frame = q('#main').getBoundingClientRect();
+  const art = q('.wb-landscape').getBoundingClientRect();
+  check(art.width > 0 && art.right <= frame.right && art.left > q('#wb-welcome-title').getBoundingClientRect().right - 24,
+    'title clear of landscape');
+  check(q('#composer').scrollWidth <= q('#composer').clientWidth, 'composer fits in pane');
+  check(getComputedStyle(q('#input')).fontSize === getComputedStyle(q('#input-mirror')).fontSize, 'mirror font');
+  hero.hidden = heroHidden;
+  q('#main').classList.toggle('wb-empty-view', viewBefore);
   const group = q('#wb-empty-tools');
   const wasHidden = group.hidden;
   group.hidden = false;
@@ -58,6 +81,19 @@ async function exercise() {
   check(getComputedStyle(q('#composer')).getPropertyValue('--wb-surface').trim() ===
     getComputedStyle(document.body).getPropertyValue('--bg-elev').trim(), 'dark composer surface');
   document.body.classList.toggle('bg-dark', wasDark);
+  const form = q('#composer');
+  const originalClasses = form.className;
+  const transition = form.style.transition;
+  form.style.transition = 'none';
+  for (const style of ['cbox-white', 'cbox-black']) {
+    form.className = style;
+    const css = getComputedStyle(form);
+    const swatch = document.createElement('div');
+    swatch.style.backgroundColor = css.getPropertyValue('--bg-elev-2');
+    check(css.backgroundColor === swatch.style.backgroundColor, style);
+  }
+  form.className = originalClasses;
+  form.style.transition = transition;
   template.querySelector('svg').dispatchEvent(new MouseEvent('click', { bubbles: true }));
   check(q('#input').value.includes(template.dataset.prompt), 'template icon fills prompt');
   setInputValue('');
@@ -270,7 +306,7 @@ const server = http.createServer((req, res) => {
   res.setHeader('Content-Type', type + '; charset=utf-8');
   res.end(src);
 }).listen(0, '127.0.0.1', () => {
-  execFile(browser, ['--headless', '--disable-gpu', '--window-size=1366,900',
+  execFile(browser, ['--headless', '--disable-gpu', '--window-size=' + (process.env.CFG_VIEWPORT || '1366,900'),
     ...(process.env.CFG_REDUCED_MOTION === '1' ? ['--force-prefers-reduced-motion'] : []), '--disable-background-networking', '--no-first-run',
     '--user-data-dir=' + profile, '--dump-dom', 'http://127.0.0.1:' + server.address().port + '/'],
   { windowsHide: true, timeout: 30000, maxBuffer: 4000000 }, (error, out) => {

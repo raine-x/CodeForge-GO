@@ -26,9 +26,30 @@
     return h(tag, attrs, children);
   }
 
+  // One static illustration per mount. Interpolating matching cubic curves
+  // keeps the contours continuous at every size, without a canvas render loop.
+  function Landscape() {
+    const contours = (crest, foot, count) => Array.from({ length: count }, (_, i) => {
+      const t = i / (count - 1);
+      const c = crest.map((v, k) => Math.round((v + t * (foot[k] - v)) * 10) / 10);
+      return h('path', { key: i, d: 'M0 ' + c.shift() + ' C' + c.join(' '),
+        opacity: .85 - .65 * t });
+    });
+    return h('svg', { class: 'wb-landscape', viewBox: '0 0 440 144', 'aria-hidden': 'true' },
+      h('circle', { cx: 307, cy: 49, r: 28, fill: 'currentColor', opacity: .14 }),
+      h('g', { fill: 'none', stroke: 'currentColor', 'stroke-width': .85 },
+        h('g', { opacity: .54 }, contours(
+          [126, 100,126, 131,32, 208,58, 279,82, 313,142, 440,75],
+          [144, 90,144, 156,102, 232,111, 308,120, 364,155, 440,126], 23)),
+        h('g', null, contours(
+          [101, 108,66, 143,145, 234,95, 331,42, 349,22, 440,61],
+          [144, 86,151, 162,146, 239,135, 335,121, 380,92, 440,126], 29))));
+  }
+
   function compile(node) {
     if (node.nodeType === 3) return node.data;
     if (node.nodeType !== 1) return null;
+    if (node.hasAttribute('data-landscape')) return h(Landscape);
     const tag = node.localName;
     const attrs = {};
     for (const { name, value } of node.attributes) {

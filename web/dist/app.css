@@ -3094,18 +3094,10 @@ body.bg-dark .fs-tip {
   #sidebar .sidebar-sep { animation: none !important; }
 }
 
-/* ══════════════════════════════════════════════════════════════════════
-   竖屏提示
-
-   界面按**横屏**布局设计（侧栏 + 时间线 + 检视面板）。竖屏不再维护一套专属
-   UI —— 直接盖一层「请横屏使用」把下面的界面整体挡住；原先那套移动端抽屉 /
-   顶部浮条（#m-topbar、#m-scrim、body.m-drawer-open）连同样式与脚本都已删除。
-
-   横屏一律走工作台布局（workbench.css 的 @media (orientation: landscape)），
-   矮屏手机横过来用时由 workbench.css 的 @media (max-height: 520px) 兜底。
-   ══════════════════════════════════════════════════════════════════════ */
+/* Only touch-first portrait screens need the rotation hint.
+   Tall desktop browser panes share the workbench layout. */
 .rotate-hint { display: none; }
-@media (orientation: portrait) {
+@media (orientation: portrait) and (pointer: coarse) {
   .rotate-hint {
     position: fixed;
     inset: 0;

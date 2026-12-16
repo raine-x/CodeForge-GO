@@ -235,14 +235,17 @@
       if (!closeInspector()) showInspector();
     }
 
-    function toggleNav(collapse) {
+    const compact = window.matchMedia('(max-width: 820px)');
+    let wideCollapsed = false;
+    function toggleNav(collapse, focus = true) {
+      if (!compact.matches) wideCollapsed = collapse;
       const sidebar = get('sidebar');
       // Keep the user's dragged width intact while the rail slides out.
       if (collapse) sidebar.style.setProperty('--rail-offset', -sidebar.offsetWidth + 'px');
       app.classList.toggle('wb-nav-collapsed', collapse);
       get('wb-show-nav').hidden = !collapse;
       if (!inspector.hidden && window.innerWidth >= 1200) resizePanel(width);
-      get(collapse ? 'wb-show-nav' : 'wb-hide-nav').focus();
+      if (focus) get(collapse ? 'wb-show-nav' : 'wb-hide-nav').focus({ preventScroll: true });
     }
 
     function setCheckpoints(steps) {
@@ -490,6 +493,20 @@
     get('wb-approval-shortcut').addEventListener('click', function () {
       const request = approvalsFor(state.view.id)[0] || state.approvals.values().next().value;
       if (request) actions.goApproval(request);
+    });
+    // A narrow desktop pane must leave the editor usable even at first launch.
+    if (compact.matches) toggleNav(true, false);
+    compact.addEventListener('change', () => toggleNav(compact.matches || wideCollapsed, false));
+    main.addEventListener('pointerdown', () => {
+      if (compact.matches && !app.classList.contains('wb-nav-collapsed')) toggleNav(true, false);
+    });
+    get('sidebar').addEventListener('keydown', event => {
+      if (compact.matches && event.key === 'Escape' && !event.defaultPrevented &&
+          !event.target.closest('input, textarea, [contenteditable]')) toggleNav(true);
+    });
+    get('sidebar').addEventListener('click', event => {
+      if (compact.matches && event.target.closest('.session-item, #wb-new-task') &&
+          !event.target.closest('.dots-btn, input')) toggleNav(true, false);
     });
     get('wb-hide-nav').addEventListener('click', () => toggleNav(true));
     get('wb-show-nav').addEventListener('click', () => toggleNav(false));
