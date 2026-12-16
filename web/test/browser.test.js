@@ -364,6 +364,32 @@ async function exercise() {
   check(!q('#search-overlay').classList.contains('hidden'), 'Ctrl+K opens search');
   q('#search-overlay').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   check(searchClosed(q('#search-overlay')), 'Escape closes search');
+  check(!q('#mcp-entry') && !q('#mcp-list') && q('#page-mcp'), 'sidebar mcp removed and settings page kept');
+  const pinCalls = [];
+  window.fetch = async (url, init) => {
+    const body = init && init.body ? JSON.parse(init.body) : {};
+    pinCalls.push({ url, body });
+    if (url === '/api/sessions/pinned') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, id: body.id, pinned: !!body.pinned, pinned_at: body.pinned ? 500 : 0 }) };
+    }
+    if (url === '/api/workspaces/pinned') {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, workspace: body.workspace, pinned: !!body.pinned, pinned_at: body.pinned ? 600 : 0 }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+  };
+  renderSessions([
+    { id: 'u-norm', title: 'Normal Session', workspace: '/ws-a', workspace_name: 'Alpha', pinned_at: 0, workspace_pinned_at: 0 },
+    { id: 'p-sess', title: 'Pinned Session', workspace: '/ws-b', workspace_name: 'Beta', pinned_at: 400, workspace_pinned_at: 200 }
+  ]);
+  check(!q('#pinned-section').hidden && q('#pinned-section .wb-pinned-item[data-id="p-sess"]'), 'pinned section renders pinned session');
+  check(q('#session-list > .ws-group')?.classList.contains('pinned'), 'pinned project sorts first');
+  q('.session-item[data-id="u-norm"] > .pin-btn').click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  check(pinCalls.some(c => c.url === '/api/sessions/pinned' && c.body.id === 'u-norm' && c.body.pinned === true), 'pin session button calls API');
+  check(document.querySelectorAll('#pinned-section .wb-pinned-item').length === 2, 'pinned section updates immediately');
+  await toggleWorkspacePin('/ws-a', true);
+  check(pinCalls.some(c => c.url === '/api/workspaces/pinned' && c.body.workspace === '/ws-a' && c.body.pinned === true), 'pin workspace calls API');
+  check(document.querySelectorAll('.ws-group.pinned').length === 2, 'pinned workspace updates immediately');
   check(document.querySelectorAll('.settings-page.active').length === 1, 'single page');
   if (!document.title.startsWith('FAIL')) document.title = 'PASS ' + count;
 }

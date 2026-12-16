@@ -85,7 +85,7 @@ web/dist/preact.js 使用 Preact 10.26.4 的 UMD 版本（npm 包内 dist/preact
 
 ### 现有对外暴露功能概览（完整定义见 `API.md`）
 
-- **HTTP API（43 条路由）**：系统与诊断（`/`、`/api/health`、`/api/shutdown`、`/api/doctor`、`/api/cost`）、配置与策略（`/api/config`、`/api/perm`、`/api/notify`）、供应商与模型库（`/api/providers/*`、`/api/models/*` 含 `/api/models/pinned`）、工作区与文件（`/api/workspace`、`/api/workspaces`、`/api/tree`、`/api/search`、`/api/pick_folder`、`/api/pick_file`、`/api/stage_file`、`/api/upload_file`）、会话与回滚（`/api/sessions`、`/api/sessions/rewind`、`/api/sessions/model`、`/api/context/compress`、`/api/diff`）、能力管理（`/api/memory`、`/api/skills*` 含导入导出、`/api/plugins`、`/api/builtin-plugins`、`/api/subagents`）、外观与平台（`/api/appearance*`、`/api/termux/tools`）。
+- **HTTP API（45 条路由）**：系统与诊断（`/`、`/api/health`、`/api/shutdown`、`/api/doctor`、`/api/cost`）、配置与策略（`/api/config`、`/api/perm`、`/api/notify`）、供应商与模型库（`/api/providers/*`、`/api/models/*` 含 `/api/models/pinned`）、工作区与文件（`/api/workspace`、`/api/workspaces`、`/api/workspaces/pinned`、`/api/tree`、`/api/search`、`/api/pick_folder`、`/api/pick_file`、`/api/stage_file`、`/api/upload_file`）、会话与回滚（`/api/sessions`、`/api/sessions/pinned`、`/api/sessions/rewind`、`/api/sessions/model`、`/api/context/compress`、`/api/diff`）、能力管理（`/api/memory`、`/api/memory/phone`、`/api/skills*` 含导入导出、`/api/plugins`、`/api/builtin-plugins`、`/api/subagents`）、外观与平台（`/api/appearance*`、`/api/termux/tools`）。
 - **WebSocket（`/ws`）**：16 类客户端上行消息（对话含单轮切模、转向、重试/继续/编辑重发、回滚、会话管理、`replay` 补放、审批决策、上下文与可见性）与服务端状态帧（含 `hitl_resolved`、`replay_done`/`replay_gap`）/ Agent 执行流帧（均带 `event_seq`）。
 - **CLI 入口**：`start` / `stop` / `restart` 子命令与 `-config` / `-workdir` / `-no-open` / `-continue` / `-resume` 选项。
 - **外部插件协议**：MCP stdio（`mcp`）、MCP Streamable HTTP（`mcp-http`）、HTTP Webhook（`http`）、wazero WASM ABI（`wasm`）。

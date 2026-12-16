@@ -148,7 +148,7 @@
       const shortcut = get('wb-approval-shortcut');
       shortcut.hidden = !pending.length;
       shortcut.textContent = '待审批' + (pending.length > 1 ? ' ' + pending.length : '');
-      document.querySelectorAll('#session-list .session-item').forEach(function (row) {
+      document.querySelectorAll('#session-list .session-item, #pinned-section .wb-pinned-item').forEach(function (row) {
         row.classList.toggle('awaiting', pending.some(req => req.session_id === row.dataset.id));
       });
       return current.length;
@@ -511,8 +511,8 @@
           !event.target.closest('input, textarea, [contenteditable]')) toggleNav(true);
     });
     get('sidebar').addEventListener('click', event => {
-      if (compact.matches && event.target.closest('.session-item, #wb-new-task, #wb-global-search') &&
-          !event.target.closest('.dots-btn, input')) toggleNav(true, false);
+      if (compact.matches && event.target.closest('.session-item, .wb-pinned-item, #wb-new-task, #wb-global-search') &&
+          !event.target.closest('.dots-btn, .pin-btn, input')) toggleNav(true, false);
     });
     get('wb-hide-nav').addEventListener('click', () => toggleNav(true));
     get('wb-show-nav').addEventListener('click', () => toggleNav(false));

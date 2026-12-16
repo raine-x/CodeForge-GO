@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -501,11 +502,12 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPatch:
 		// PATCH /api/sessions {"id","title"} → 重命名；{"id","archived":true/false} → 归档/恢复；
-		// {"id","workspace"} → 更新会话归属的工作区。
+		// {"id","pinned":true/false} → 置顶/取消置顶；{"id","workspace"} → 更新会话归属的工作区。
 		var body struct {
 			ID        string `json:"id"`
 			Title     string `json:"title"`
 			Archived  *bool  `json:"archived"`
+			Pinned    *bool  `json:"pinned"`
 			Workspace string `json:"workspace"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ID == "" {
@@ -524,6 +526,20 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		}
+		if body.Pinned != nil {
+			ts, err := hist.SetSessionPinned(body.ID, *body.Pinned)
+			if errors.Is(err, sql.ErrNoRows) {
+				writeJSON(w, http.StatusNotFound, map[string]any{"error": "会话不存在: " + body.ID})
+				return
+			}
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, "更新会话置顶状态", err)
+				return
+			}
+			s.broadcastSessions()
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "pinned": *body.Pinned, "pinned_at": ts})
 			return
 		}
 		if body.Archived != nil {
@@ -577,9 +593,20 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 			Workspace string  `json:"workspace"`
 			NewName   *string `json:"new_name"` // 重命名分组（显示名）；显式传空串 = 清除自定义名
 			Archive   *bool   `json:"archive"`  // true = 归档该组全部会话；false = 恢复（与侧栏「归档」对称）
+			Pinned    *bool   `json:"pinned"`   // true = 置顶项目；false = 取消置顶
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体解析失败"})
+			return
+		}
+		if body.Pinned != nil {
+			ts, err := hist.SetWorkspacePinned(strings.TrimSpace(body.Workspace), *body.Pinned)
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, "更新项目置顶状态", err)
+				return
+			}
+			s.broadcastSessions()
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "pinned": *body.Pinned, "pinned_at": ts})
 			return
 		}
 		// workspace 允许为空串 = 「未选择工作区」分组，同样可重命名 / 归档 / 恢复。

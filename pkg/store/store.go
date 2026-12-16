@@ -161,6 +161,13 @@ func (s *Store) migrate() error {
 		// 计时由内核算（服务端量），但**要落盘**才跨重启：只放内存的话，
 		// 服务一重启，界面上的「工作了 X 时间」就没了 —— 看着像功能坏了。
 		`ALTER TABLE sessions ADD COLUMN worked_ms INTEGER NOT NULL DEFAULT 0`,
+		// 会话置顶时间戳（0 = 未置顶；>0 = unix 毫秒，用于侧栏固定排序）。
+		`ALTER TABLE sessions ADD COLUMN pinned_at INTEGER NOT NULL DEFAULT 0`,
+		// 项目置顶表：与 workspace_names 解耦，清除项目自定义名不会误取消置顶。
+		`CREATE TABLE IF NOT EXISTS workspace_pins (
+			workspace TEXT PRIMARY KEY,
+			pinned_at INTEGER NOT NULL DEFAULT 0
+		)`,
 		// 分模型 Token 估算校准系数：不同模型分词器差异大，按 (会话, 模型) 独立记录。
 		`CREATE TABLE IF NOT EXISTS session_model_factors (
 			session_id TEXT NOT NULL,

@@ -13,7 +13,7 @@ Web 端通过同源静态资源 `/openrender.wasm`（application/wasm）加载 O
 
 在「供应商管理 → 新建供应商」可选择 DeepSeek、OpenAI、Google（Gemini）、Kimi、GLM 或 MiniMax 预设。预设填入可编辑的名称、OpenAI 兼容协议、Base URL 和环境变量名。切换时清空明文密钥，选回「自定义」恢复原先的自定义连接字段。仅点击保存时调用现有供应商保存接口。
 
-访问 `/` 打开任务工作台。左栏按项目组织任务并列出待审批请求，中间保留任务目标、执行步骤与结论，右栏按需查看变更、命令输出、计划和上下文。文件差异与检查点回滚继续使用会话接口。
+访问 `/` 打开任务工作台。左栏提供已置顶区块与会话/项目置顶排序，按项目组织任务并列出待审批请求（移除左栏 MCP 概览展示，MCP 插件管理保留于「设置 → MCP 服务」）；中间保留任务目标、执行步骤与结论，右栏按需查看变更、命令输出、计划和上下文。文件差异与检查点回滚继续使用会话接口。
 
 `Ctrl+\` 开关检视栏，`Ctrl+K` 或点击侧栏「新建任务」上方的「全局搜索」打开全局搜索（覆盖任务、消息正文、项目、记忆、技能与当前工作区文件，命中消息可直接定位高亮），`Ctrl+Enter` 或 `Shift+Enter` 提交。输入框为空时按 `↑` 可编辑服务端允许重发的最近目标。输入 `@` 可选择文件、技能、内置插件或引用同一项目中已有任务的最近结论。`Esc` 优先关闭弹层或检视栏，其次中断当前任务。
 
@@ -100,8 +100,11 @@ Web 端通过同源静态资源 `/openrender.wasm`（application/wasm）加载 O
 |---|---|---|---|---|---|
 | `/api/workspace` | `GET` | Cookie | 获取当前生效工作区根路径 | — | `{root}` |
 | `/api/workspace` | `POST` | Cookie | 切换默认工作区视图（须为存在的绝对路径；空串仅清空默认运行态不落盘；普通切换同目录幂等返回 200）。传入 project_name（含空字符串）则创建项目及首个会话，同目录或已有空工作区含归档返回 409 | `{path, project_name?}` | `{ok: true, root, session_id?}` |
-| `/api/workspaces` | `GET` | Cookie | 列出全部项目（工作区）分组及其显示名 | — | `{items}` |
-| `/api/workspaces` | `PATCH` | Cookie | 修改项目显示名，或归档/恢复该项目下全部会话 | `{workspace, new_name?(*string), archive?(*bool)}` | `{ok: true}` |
+| `/api/workspaces` | `GET` | Cookie | 列出全部项目（工作区）分组及其显示名与置顶时间戳（已置顶项目优先） | — | `{items}` |
+| `/api/workspaces` | `PATCH` | Cookie | 修改项目显示名、置顶/取消置顶，或归档/恢复该项目下全部会话 | `{workspace, new_name?(*string), pinned?(*bool), archive?(*bool)}` | `{ok: true, pinned?, pinned_at?}` |
+| `/api/workspaces/pinned` | `GET` | Cookie | 列出全部已置顶项目（按 `pinned_at` 倒序） | — | `{pinned:[{workspace, workspace_name, pinned_at}]}` |
+| `/api/workspaces/pinned` | `POST` | Cookie | 置顶或取消置顶指定项目并广播 `sessions` 事件 | `{workspace, pinned?(默认 true)}` | `{ok: true, workspace, pinned, pinned_at, pinned_items}` |
+| `/api/workspaces/pinned` | `DELETE` | Cookie | 取消置顶指定项目并广播 `sessions` 事件 | Query: `workspace` | `{ok: true, workspace, pinned: false, pinned_at: 0}` |
 | `/api/workspaces` | `DELETE` | Cookie | 删除整个项目及其全部会话（仅当该目标工作区有运行中会话时返回 409；如为当前默认工作区则清空运行态） | Query: `workspace` | `{ok: true}` |
 | `/api/tree` | `GET` | Cookie | 懒加载目录树（默认限制在工作区内；`picker=1` 允许浏览区外目录以选工作区） | Query: `path?`, `depth?(1~5)`, `picker?(1)` | `{root, path, items:[{name,path,is_dir,size,children?}], parent, read_error?}` |
 | `/api/pick_folder` | `POST` | Cookie | 弹出平台目录选择器（Windows 调系统对话框；其他平台返回 `builtin:true` 走内置选择器） | — | `{ok, path, builtin?, start_path?, platform?}` |
@@ -113,9 +116,12 @@ Web 端通过同源静态资源 `/openrender.wasm`（application/wasm）加载 O
 
 | 路径 | 方法 | 鉴权 | 说明 | 请求参数 / Body | 响应核心字段 |
 |---|---|---|---|---|---|
-| `/api/sessions` | `GET` | Cookie | 按 `id` 查单个会话详情，或列举全部未归档 / 已归档会话 | Query: `id?` 或 `archived?(1)` | `{session}` 或 `{items}` |
+| `/api/sessions` | `GET` | Cookie | 按 `id` 查单个会话详情，或列举全部未归档 / 已归档会话（列表按置顶优先排序，含 `pinned_at` 与 `workspace_pinned_at` 字段） | Query: `id?` 或 `archived?(1)` | `{session}` 或 `{items}` |
 | `/api/sessions` | `POST` | Cookie | 新建会话（默认归属当前工作区，可选 `workspace` 指定绝对目录） | `{title?, workspace?}` | `{session}` |
-| `/api/sessions` | `PATCH` | Cookie | 重命名、归档/恢复，或迁移会话所属工作区（目标会话运行中禁止迁移，返回 409） | `{id, title?, archived?(*bool), workspace?}` | `{ok: true}` |
+| `/api/sessions` | `PATCH` | Cookie | 重命名、归档/恢复、置顶/取消置顶，或迁移会话所属工作区（目标会话运行中禁止迁移，返回 409） | `{id, title?, archived?(*bool), pinned?(*bool), workspace?}` | `{ok: true, pinned?, pinned_at?}` |
+| `/api/sessions/pinned` | `GET` | Cookie | 列举全部未归档的已置顶会话（按 `pinned_at` 倒序） | — | `{pinned}` |
+| `/api/sessions/pinned` | `POST` | Cookie | 置顶或取消置顶指定会话（已置顶空白会话不会被复用或折叠）并广播 `sessions` 事件 | `{id, pinned?(默认 true)}` | `{ok: true, id, pinned, pinned_at, pinned_items}` |
+| `/api/sessions/pinned` | `DELETE` | Cookie | 取消置顶指定会话并广播 `sessions` 事件 | Query: `id` | `{ok: true, id, pinned: false, pinned_at: 0}` |
 | `/api/sessions` | `DELETE` | Cookie | 删除指定会话并清理关联文件撤销栈/阅读指纹与外置结果目录 | Query: `id` | `{ok: true}` |
 | `/api/sessions/rewind` | `GET` | Cookie | 查询会话的检查点步骤列表与最近 3 条可编辑用户消息 | Query: `id` | `{steps, editables}` |
 | `/api/sessions/rewind` | `POST` | Cookie | 按检查点将工作区文件回滚到 `to_step` 之前（不改对话历史） | `{id, to_step}` | `{ok: true, result}` |
@@ -183,7 +189,7 @@ Web 端通过同源静态资源 `/openrender.wasm`（application/wasm）加载 O
 | `retry` | `session_id`, `back?(默认 0)`, `rollback_files?(默认 true)`, `thinking?` | 断点重试：保留用户原话，截断其后未完成部分并可选回滚文件后重跑 |
 | `rewind` | `session_id`, `to_step` | 手动按检查点将工作区文件回滚到 `to_step` 之前（不动历史） |
 | `checkpoints` | `session_id` | 拉取当前会话检查点列表、可编辑白名单与 `resume_back` 锚点 |
-| `new_session` | `title?`, `workspace?` | 同一工作区优先复用未归档、未运行、无消息和工时、未绑定模型的默认空会话。指定其他标题或无可复用会话时创建，并推送初始化帧 |
+| `new_session` | `title?`, `workspace?` | 同一工作区优先复用未归档、未置顶、未运行、无消息和工时、未绑定模型的默认空会话。指定其他标题或无可复用会话时创建，并推送初始化帧 |
 | `list_sessions` | — | 拉取全部未归档会话列表 |
 | `load_session` | `session_id` | 切换到指定会话：尝试同步切换工作区，下发历史快照、上下文、Todo、检查点及该会话未决审批 |
 | `replay` | `session_id`, `last_seq` | 断线重连后按 `last_seq` 请求补放缓冲窗口内遗漏的事件帧及未决审批 |
@@ -200,7 +206,7 @@ Web 端通过同源静态资源 `/openrender.wasm`（application/wasm）加载 O
 |---|---|---|
 | `ready` | `sessions`, `tools`, `config`, `running_sessions`, `pending_approval_ids`, `worked` | WS 建连成功首帧（含当前未决审批 ID 集合供前端重连去重，随后自动补推所有未决 `hitl_request`；`worked` 是各会话最近一轮的耗时，前端据此在刷新后仍显示「工作了 X 时间」） |
 | `session` | `session_id`, `title?` | 新建会话或运行轮次启动时确认会话 ID |
-| `sessions` | `items`, `worked` | 会话列表更新（新建、本轮收尾或响应 `list_sessions`）；`worked` 是各会话最近一轮的耗时（毫秒） |
+| `sessions` | `items`, `worked` | 会话列表更新（新建、本轮收尾、置顶变更或响应 `list_sessions`）；`items` 含 `pinned_at` 与 `workspace_pinned_at`，`worked` 是各会话最近一轮的耗时（毫秒） |
 | `busy` | `session_id`, `event_seq`, `started_at` | 指定会话进入运行态；`started_at` 是**内核侧**计时起点（Unix 毫秒），前端据此显示运行中的计时 |
 | `idle` | `session_id?`, `event_seq?`, `reason?`, `note?`, `worked_ms` | 指定会话退出运行态或取消复位；`worked_ms` 是本轮耗时（毫秒，由服务端算） |
 | `work_done` | `session_id`, `event_seq`, `started_at`, `worked_ms`, `interrupted` | 被打断 / 被新任务取代的那一轮收尾：只交耗时，不动运行态（`idle` 会清掉新任务的忙状态） |

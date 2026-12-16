@@ -45,17 +45,26 @@ type SessionRow struct {
 // WorkspaceName 是所属项目的**显示名**（来自 workspace_names 表，未设置时为空串，
 // 由前端回落到路径末段），与 Workspace（真实工作区键）解耦。
 type SessionMetaRow struct {
-	ID            string    `json:"id"`
-	Workspace     string    `json:"workspace"`
-	WorkspaceName string    `json:"workspace_name"`
-	Title         string    `json:"title"`
-	ModelID       string    `json:"model_id,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
-	MessageCount  int       `json:"message_count"`
-	ArchivedAt    int64     `json:"archived_at"` // 0 = 未归档；>0 = 归档时间戳（unix 秒）
+	ID                string    `json:"id"`
+	Workspace         string    `json:"workspace"`
+	WorkspaceName     string    `json:"workspace_name"`
+	Title             string    `json:"title"`
+	ModelID           string    `json:"model_id,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+	MessageCount      int       `json:"message_count"`
+	ArchivedAt        int64     `json:"archived_at"` // 0 = 未归档；>0 = 归档时间戳（unix 秒）
+	PinnedAt          int64     `json:"pinned_at"`   // 0 = 未置顶；>0 = 置顶时间戳（unix 毫秒）
+	WorkspacePinnedAt int64     `json:"workspace_pinned_at,omitempty"`
 	// WorkedMS 是该会话最近一轮的工作耗时（毫秒，0 = 还没跑过）。
 	WorkedMS int64 `json:"worked_ms,omitempty"`
+}
+
+// PinnedWorkspaceRow 是已置顶项目的元信息。
+type PinnedWorkspaceRow struct {
+	Workspace     string `json:"workspace"`
+	WorkspaceName string `json:"workspace_name"`
+	PinnedAt      int64  `json:"pinned_at"`
 }
 
 // CreateSession 新建会话（无消息）。
@@ -207,15 +216,18 @@ func (s *Store) SessionMessages(id string) ([]llm.Message, error) {
 // 顺带 LEFT JOIN workspace_names 带上项目显示名（没有自定义名时为 ”）。
 func (s *Store) ListSessions(workspace string, archived bool) ([]SessionMetaRow, error) {
 	q := `SELECT s.id, s.workspace, COALESCE(n.name, ''), s.title, s.model_id, s.created_at, s.updated_at,
-	      s.archived_at, s.worked_ms, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS cnt
-	      FROM sessions s LEFT JOIN workspace_names n ON n.workspace = s.workspace
+	      s.archived_at, s.worked_ms, s.pinned_at, COALESCE(wp.pinned_at, 0),
+	      (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS cnt
+	      FROM sessions s
+	      LEFT JOIN workspace_names n ON n.workspace = s.workspace
+	      LEFT JOIN workspace_pins wp ON wp.workspace = s.workspace
 	      WHERE s.archived_at ` + opArchived(archived)
 	var args []any
 	if strings.TrimSpace(workspace) != "" {
 		q += ` AND s.workspace = ?`
 		args = append(args, workspace)
 	}
-	q += ` ORDER BY s.updated_at DESC`
+	q += ` ORDER BY (s.pinned_at > 0) DESC, s.pinned_at DESC, s.updated_at DESC`
 
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
@@ -228,7 +240,7 @@ func (s *Store) ListSessions(workspace string, archived bool) ([]SessionMetaRow,
 		var m SessionMetaRow
 		var created, updated int64
 		if err := rows.Scan(&m.ID, &m.Workspace, &m.WorkspaceName, &m.Title, &m.ModelID,
-			&created, &updated, &m.ArchivedAt, &m.WorkedMS, &m.MessageCount); err != nil {
+			&created, &updated, &m.ArchivedAt, &m.WorkedMS, &m.PinnedAt, &m.WorkspacePinnedAt, &m.MessageCount); err != nil {
 			return nil, err
 		}
 		m.CreatedAt = time.Unix(created, 0)
@@ -236,6 +248,97 @@ func (s *Store) ListSessions(workspace string, archived bool) ([]SessionMetaRow,
 		metas = append(metas, m)
 	}
 	return metas, rows.Err()
+}
+
+// SetSessionPinned 置顶或取消置顶一个会话（不改 updated_at，取消置顶后回到原时间序）。
+func (s *Store) SetSessionPinned(id string, pinned bool) (int64, error) {
+	var ts int64
+	if pinned {
+		ts = time.Now().UnixMilli()
+	}
+	res, err := s.db.Exec(`UPDATE sessions SET pinned_at = ? WHERE id = ?`, ts, id)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if n == 0 {
+		return 0, sql.ErrNoRows
+	}
+	return ts, nil
+}
+
+// ListPinnedSessions 列出所有未归档的置顶会话（按置顶时间倒序）。
+func (s *Store) ListPinnedSessions() ([]SessionMetaRow, error) {
+	rows, err := s.db.Query(
+		`SELECT s.id, s.workspace, COALESCE(n.name, ''), s.title, s.model_id, s.created_at, s.updated_at,
+		        s.archived_at, s.worked_ms, s.pinned_at, COALESCE(wp.pinned_at, 0),
+		        (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS cnt
+		   FROM sessions s
+		   LEFT JOIN workspace_names n ON n.workspace = s.workspace
+		   LEFT JOIN workspace_pins wp ON wp.workspace = s.workspace
+		  WHERE s.archived_at = 0 AND s.pinned_at > 0
+		  ORDER BY s.pinned_at DESC, s.updated_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	metas := make([]SessionMetaRow, 0, 8)
+	for rows.Next() {
+		var m SessionMetaRow
+		var created, updated int64
+		if err := rows.Scan(&m.ID, &m.Workspace, &m.WorkspaceName, &m.Title, &m.ModelID,
+			&created, &updated, &m.ArchivedAt, &m.WorkedMS, &m.PinnedAt, &m.WorkspacePinnedAt, &m.MessageCount); err != nil {
+			return nil, err
+		}
+		m.CreatedAt = time.Unix(created, 0)
+		m.UpdatedAt = time.Unix(updated, 0)
+		metas = append(metas, m)
+	}
+	return metas, rows.Err()
+}
+
+// SetWorkspacePinned 置顶或取消置顶一个项目分组。
+func (s *Store) SetWorkspacePinned(workspace string, pinned bool) (int64, error) {
+	if !pinned {
+		_, err := s.db.Exec(`DELETE FROM workspace_pins WHERE workspace = ?`, workspace)
+		return 0, err
+	}
+	ts := time.Now().UnixMilli()
+	_, err := s.db.Exec(
+		`INSERT OR REPLACE INTO workspace_pins (workspace, pinned_at) VALUES (?, ?)`,
+		workspace, ts)
+	if err != nil {
+		return 0, err
+	}
+	return ts, nil
+}
+
+// ListPinnedWorkspaces 列出全部已置顶项目（按置顶时间倒序）。
+func (s *Store) ListPinnedWorkspaces() ([]PinnedWorkspaceRow, error) {
+	rows, err := s.db.Query(
+		`SELECT wp.workspace, COALESCE(n.name, ''), wp.pinned_at
+		   FROM workspace_pins wp
+		   LEFT JOIN workspace_names n ON n.workspace = wp.workspace
+		  WHERE wp.pinned_at > 0
+		  ORDER BY wp.pinned_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]PinnedWorkspaceRow, 0, 8)
+	for rows.Next() {
+		var r PinnedWorkspaceRow
+		if err := rows.Scan(&r.Workspace, &r.WorkspaceName, &r.PinnedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 func opArchived(archived bool) string {
@@ -321,7 +424,13 @@ func (s *Store) DeleteArchivedOlderThan(days int) (int64, error) {
 // ListWorkspaces 返回有过会话的全部工作区路径（未归档会话数倒序）。
 // 未选工作区（空串）以 "（未选工作区）" 由前端处理，这里返回原始空串键。
 func (s *Store) ListWorkspaces() ([]string, error) {
-	rows, err := s.db.Query(`SELECT workspace FROM sessions WHERE archived_at = 0 GROUP BY workspace ORDER BY MAX(updated_at) DESC`)
+	rows, err := s.db.Query(
+		`SELECT s.workspace
+		   FROM sessions s
+		   LEFT JOIN workspace_pins wp ON wp.workspace = s.workspace
+		  WHERE s.archived_at = 0
+		  GROUP BY s.workspace
+		  ORDER BY (COALESCE(MAX(wp.pinned_at), 0) > 0) DESC, COALESCE(MAX(wp.pinned_at), 0) DESC, MAX(s.updated_at) DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -378,9 +487,12 @@ func (s *Store) DeleteSession(id string) error {
 	return err
 }
 
-// DeleteWorkspace 删除整个项目（工作区）下的全部会话及其消息，并清掉它的显示名记录。
+// DeleteWorkspace 删除整个项目（工作区）下的全部会话及其消息，并清掉它的显示名与置顶记录。
 func (s *Store) DeleteWorkspace(workspace string) error {
 	if _, err := s.db.Exec(`DELETE FROM sessions WHERE workspace = ?`, workspace); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`DELETE FROM workspace_pins WHERE workspace = ?`, workspace); err != nil {
 		return err
 	}
 	return s.DeleteWorkspaceName(workspace)

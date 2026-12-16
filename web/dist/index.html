@@ -49,19 +49,7 @@
         <h2>待审批 <span id="wb-pending-count"></span></h2>
         <div id="wb-pending-list"></div>
       </section>
-      <!-- 上卡：MCP 只读概览。卡片化处理与左右大分栏一致（底色 + 1px 边 + 弧边）。 -->
-      <div class="sidebar-card">
-        <div class="sidebar-section-label" id="mcp-entry">
-          <span>MCP 服务</span>
-        </div>
-        <!-- 只报「已启用 N 个」一行，明细在行的 title 里；见 ui.js renderMcpList -->
-        <ul id="mcp-list" class="mcp-list"></ul>
-      </div>
-
-      <!-- 两卡之间的隔离带：与 #app 里 #sidebar/#main 的分栏接缝同一套做法 -->
-      <div class="sidebar-sep" role="separator" aria-hidden="true"><span class="grip"></span></div>
-
-      <!-- 下卡：项目（新建 / 分组标题 / 可滚动列表） -->
+      <!-- 项目卡片（新建 / 已置顶 / 分组标题 / 可滚动列表） -->
       <div class="sidebar-card sidebar-card-main">
         <!-- 新建项目（项目列表之上）：清空当前对话区，在空工作区下开一个默认名为「新项目」的新项目 -->
         <button type="button" id="new-chat-btn" class="new-chat-btn" title="新建项目">
@@ -69,13 +57,14 @@
           <span>新建项目</span>
         </button>
 
-        <!-- 项目（键 = 工作区，按工作区分组）；项目行 = 折叠箭头 + 项目名 + ＋（新建会话）+ ⋯（重命名/归档/删除） -->
+        <!-- 项目（键 = 工作区，按工作区分组）；项目行 = 折叠箭头 + 项目名 + ＋（新建会话）+ ⋯（项目操作） -->
         <div class="sidebar-section-label" id="sessions-entry">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
           <span>项目</span>
         </div>
         <!-- 项目列表 = 侧栏唯一的滚动容器（标签固定在上方，只有列表内部滚） -->
         <div class="sidebar-scroll">
+          <section id="pinned-section" class="wb-pinned-section" aria-label="已置顶任务" hidden></section>
           <ul id="session-list" class="session-list"></ul>
         </div>
       </div>

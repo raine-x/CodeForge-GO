@@ -1019,7 +1019,7 @@ func (s *Server) openBlankSession(workspace, title string) (*agent.Session, erro
 	hist := s.agent.History()
 	if strings.TrimSpace(title) == "" || strings.TrimSpace(title) == "新会话" {
 		for _, m := range hist.List(workspace, false) {
-			if m.Workspace != workspace || m.Title != "新会话" || m.MessageCount != 0 || m.ModelID != "" || m.WorkedMS != 0 || s.workspaceUsers[m.ID] != 0 {
+			if m.Workspace != workspace || m.Title != "新会话" || m.MessageCount != 0 || m.ModelID != "" || m.WorkedMS != 0 || m.PinnedAt != 0 || s.workspaceUsers[m.ID] != 0 {
 				continue
 			}
 			if session, ok := hist.Get(m.ID); ok {

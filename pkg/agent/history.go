@@ -17,15 +17,17 @@ import (
 // SessionMeta 是会话的轻量元信息。
 // WorkspaceName 是所属项目的显示名（未设置时为空串，前端回落到路径末段）。
 type SessionMeta struct {
-	ID            string    `json:"id"`
-	Workspace     string    `json:"workspace"`
-	WorkspaceName string    `json:"workspace_name"`
-	Title         string    `json:"title"`
-	ModelID       string    `json:"model_id,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
-	MessageCount  int       `json:"message_count"`
-	ArchivedAt    int64     `json:"archived_at"` // 0 = 未归档
+	ID                string    `json:"id"`
+	Workspace         string    `json:"workspace"`
+	WorkspaceName     string    `json:"workspace_name"`
+	Title             string    `json:"title"`
+	ModelID           string    `json:"model_id,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+	MessageCount      int       `json:"message_count"`
+	ArchivedAt        int64     `json:"archived_at"` // 0 = 未归档
+	PinnedAt          int64     `json:"pinned_at"`   // 0 = 未置顶
+	WorkspacePinnedAt int64     `json:"workspace_pinned_at,omitempty"`
 	// WorkedMS 是该会话最近一轮的工作耗时（毫秒，0 = 还没跑过）。
 	WorkedMS int64 `json:"worked_ms,omitempty"`
 }
@@ -613,29 +615,59 @@ func (h *History) SetSessionModel(id, modelID string) error {
 	return nil
 }
 
-// List 返回会话元信息（按更新时间倒序）。
+func sessionMetasFromRows(rows []store.SessionMetaRow) []SessionMeta {
+	metas := make([]SessionMeta, 0, len(rows))
+	for _, r := range rows {
+		metas = append(metas, SessionMeta{
+			ID:                r.ID,
+			Workspace:         r.Workspace,
+			WorkspaceName:     r.WorkspaceName,
+			Title:             r.Title,
+			ModelID:           r.ModelID,
+			CreatedAt:         r.CreatedAt,
+			UpdatedAt:         r.UpdatedAt,
+			MessageCount:      r.MessageCount,
+			ArchivedAt:        r.ArchivedAt,
+			PinnedAt:          r.PinnedAt,
+			WorkspacePinnedAt: r.WorkspacePinnedAt,
+			WorkedMS:          r.WorkedMS,
+		})
+	}
+	return metas
+}
+
+// List 返回会话元信息（置顶优先，其次按更新时间倒序）。
 // workspace 为空返回全部工作区（侧栏分组视图用）；archived 选择归档与否。
 func (h *History) List(workspace string, archived bool) []SessionMeta {
 	rows, err := h.st.ListSessions(workspace, archived)
 	if err != nil {
 		return nil
 	}
-	metas := make([]SessionMeta, 0, len(rows))
-	for _, r := range rows {
-		metas = append(metas, SessionMeta{
-			ID:            r.ID,
-			Workspace:     r.Workspace,
-			WorkspaceName: r.WorkspaceName,
-			Title:         r.Title,
-			ModelID:       r.ModelID,
-			CreatedAt:     r.CreatedAt,
-			UpdatedAt:     r.UpdatedAt,
-			MessageCount:  r.MessageCount,
-			ArchivedAt:    r.ArchivedAt,
-			WorkedMS:      r.WorkedMS,
-		})
+	return sessionMetasFromRows(rows)
+}
+
+// SetSessionPinned 置顶或取消置顶一个会话。
+func (h *History) SetSessionPinned(id string, pinned bool) (int64, error) {
+	return h.st.SetSessionPinned(id, pinned)
+}
+
+// ListPinnedSessions 返回全部未归档的置顶会话。
+func (h *History) ListPinnedSessions() []SessionMeta {
+	rows, err := h.st.ListPinnedSessions()
+	if err != nil {
+		return nil
 	}
-	return metas
+	return sessionMetasFromRows(rows)
+}
+
+// SetWorkspacePinned 置顶或取消置顶一个项目。
+func (h *History) SetWorkspacePinned(workspace string, pinned bool) (int64, error) {
+	return h.st.SetWorkspacePinned(workspace, pinned)
+}
+
+// ListPinnedWorkspaces 返回全部已置顶项目元信息。
+func (h *History) ListPinnedWorkspaces() ([]store.PinnedWorkspaceRow, error) {
+	return h.st.ListPinnedWorkspaces()
 }
 
 // Archive 归档一个会话。

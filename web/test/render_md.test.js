@@ -360,8 +360,8 @@ check('空态文案为「暂无项目」', uiSrc.includes('暂无项目'));
 // 三件套缺一不可：flex 给它高度、min-height:0 允许收缩（flex 子项默认 auto，
 // 不置 0 永远不缩）、overflow-y:auto 让溢出变成滚动而不是裁剪。
 group('侧栏滚动：项目列表');
-check('项目列表被滚动容器包住（标签留在外面固定，只有列表内部滚）',
-  /<div class="sidebar-scroll">\s*<ul id="session-list" class="session-list"><\/ul>\s*<\/div>/.test(htmlSrc));
+check('项目列表与置顶区被滚动容器包住（标签留在外面固定，只有列表内部滚）',
+  /<div class="sidebar-scroll">\s*<section id="pinned-section"[\s\S]{0,120}?<\/section>\s*<ul id="session-list" class="session-list"><\/ul>\s*<\/div>/.test(htmlSrc));
 check('滚动容器三件套齐全：flex 分配高度 + min-height:0 允许收缩 + overflow-y:auto',
   /\.sidebar-scroll\s*\{[^}]*flex:\s*1 1 0[^}]*min-height:\s*0[^}]*overflow-y:\s*auto/.test(css));
 check('#sidebar 自身也允许被压扁（min-height:0，否则内部仍会溢出）',
@@ -378,14 +378,17 @@ check('没有对 #sidebar 加 overflow:hidden（会裁掉底部栏里向上弹�
 check('列表本身不再自带高度/滚动约束（那属于外层滚动容器的职责）',
   !/^\.session-list\s*\{[^}]*overflow/.test(css) && !/^\.session-list\s*\{[^}]*min-height/.test(css));
 
-// 侧栏内部按「左右大分栏」的手法再分两卡：MCP 一张、项目一张，
-// 缝隙里露出 #sidebar 的底色，隔离带是缝中间那根圆角手柄。
-// 不是画一条横线 —— 上下两块必须读成两张卡片（用户明确要求「类似左右大分栏的处理方式」）。
-group('侧栏分区：MCP 与项目各成一张卡');
-check('MCP 区被 .sidebar-card 包住',
-  /<div class="sidebar-card">\s*<div class="sidebar-section-label" id="mcp-entry">[\s\S]{0,700}?id="mcp-list"[\s\S]{0,60}?<\/div>/.test(htmlSrc));
-check('项目区被 .sidebar-card-main 包住，且滚动区在它里面',
-  /<div class="sidebar-card sidebar-card-main">[\s\S]{0,900}?id="new-chat-btn"[\s\S]{0,900}?id="sessions-entry"[\s\S]{0,400}?class="sidebar-scroll"/.test(htmlSrc));
+// 左栏去掉 MCP 只读概览与双卡隔离带，仅保留项目主卡（MCP 管理仍留在 设置 → MCP 服务）。
+group('侧栏分区：单卡项目列表 + 去掉左栏 MCP 展示');
+check('左栏不再展示 MCP 服务概览与双卡隔离带',
+  !htmlSrc.includes('id="mcp-entry"') &&
+  !htmlSrc.includes('id="mcp-list"') &&
+  !htmlSrc.includes('class="sidebar-sep"') &&
+  !/function renderMcpList\b/.test(uiSrc) &&
+  !/\.mcp-list\b/.test(css) &&
+  !/\.sidebar-sep\b/.test(css));
+check('项目区仍被 .sidebar-card-main 包住，且滚动区与置顶区在它里面',
+  /<div class="sidebar-card sidebar-card-main">[\s\S]{0,900}?id="new-chat-btn"[\s\S]{0,900}?id="sessions-entry"[\s\S]{0,400}?class="sidebar-scroll"[\s\S]{0,200}?id="pinned-section"/.test(htmlSrc));
 check('卡片四件套齐全：自带底色 + 1px 边 + 圆角 + 内边距（与 #sidebar/#main 同构）',
   /\.sidebar-card\s*\{[^}]*background:\s*var\(--bg\)[^}]*border:\s*1px solid var\(--border\)[^}]*border-radius:\s*var\(--r-lg\)[^}]*padding:\s*8px/.test(css) &&
   /\.sidebar-card\s*\{[^}]*min-height:\s*0/.test(css));
@@ -393,53 +396,17 @@ check('卡片底色比缝隙深一档（照搬 #app 衬底 / 面板的明暗关�
   /#app\s*\{[^}]*background:\s*var\(--bg-elev-2\)/.test(css) &&
   /#sidebar\s*\{[^}]*background:\s*var\(--bg-elev\)/.test(css) &&
   /\.sidebar-card\s*\{[^}]*background:\s*var\(--bg\);/.test(css));
-check('开启背景图时两张小卡一起透明化（否则白卡盖在图上，与左右两栏不一致）',
+check('开启背景图时侧栏卡片透明化（与左右两栏一致）',
   /body\.has-bg \.sidebar-card\s*\{\s*background:\s*transparent;/.test(css));
 check('项目卡吃掉侧栏剩余高度，滚动区才能在它内部收缩',
   /\.sidebar-card-main\s*\{[^}]*flex:\s*1 1 auto[^}]*min-height:\s*0/.test(css));
-check('隔离带落在两张卡之间（不是画一条横线）',
-  /id="mcp-list"[\s\S]{0,700}?class="sidebar-sep"[\s\S]{0,700}?class="sidebar-card sidebar-card-main"[\s\S]{0,700}?id="new-chat-btn"/.test(htmlSrc));
-check('隔离带不可聚焦也不进无障碍树（纯装饰）',
-  /class="sidebar-sep" role="separator" aria-hidden="true"><span class="grip"><\/span><\/div>/.test(htmlSrc));
-check('隔离带复用 #drag-handle 的构造：自身透明 + 正中一根手柄',
-  /\.sidebar-sep\s*\{[^}]*background:\s*transparent[^}]*align-items:\s*center[^}]*justify-content:\s*center/.test(css) &&
-  /\.sidebar-sep \.grip\s*\{/.test(css));
-check('手柄两端收圆角，且横放（横向分隔；#drag-handle 的 .grip 是竖的）',
-  /\.sidebar-sep \.grip\s*\{[^}]*width:\s*28px[^}]*height:\s*3px[^}]*border-radius:\s*3px/.test(css));
-check('负外边距抵消 #sidebar 的 gap，卡间距落到 6px（与 #app 的 padding 对齐）',
-  /\.sidebar-sep\s*\{[^}]*height:\s*6px[^}]*margin:\s*-10px 0/.test(css) &&
-  /#sidebar\s*\{[^}]*gap:\s*10px/.test(css) &&
-  /#app\s*\{[^}]*padding:\s*6px/.test(css));
-check('隔离带不参与高度分配、也不假装可拖（不复制 #drag-handle 的 hover/光标）',
-  /\.sidebar-sep\s*\{[^}]*flex:\s*0 0 auto/.test(css) &&
-  !/\.sidebar-sep:hover/.test(css) && !/\.sidebar-sep\s*\{[^}]*cursor:\s*col-resize/.test(css));
-
-// ---------- 6.05 左栏 MCP 只报启用数量（2026-09-29） ----------
-// 早先这里逐个列 MCP 服务名。侧栏只有 240px，几个名字就把下面的项目列表顶没了，
-// 而项目列表才是左栏主体。改成一行「已启用 N 个」，明细（谁在跑 / 谁加载失败 /
-// 端点）挪进这一行的 title：悬停看得到，不占垂直空间。
-group('左栏 MCP：只报启用数量');
-const mcpListFn = extractFunction(uiSrc, 'renderMcpList');
-check('只渲染一行汇总（不再 items.forEach 逐个建 li）',
-  mcpListFn.includes("'已启用 ' + on.length + ' 个'") &&
-  !/items\.forEach\(function \(p\)/.test(mcpListFn));
-check('计数口径 = configured 的 MCP 插件里 enabled 的个数（与运行态同源）',
-  /const on = items\.filter\(function \(p\) \{ return p\.enabled; \}\)/.test(mcpListFn) &&
-  /p\.type === 'mcp' \|\| p\.type === 'mcp-http'\) && p\.configured/.test(mcpListFn));
-check('圆点跟着计数走 on/off（复用既有配色：全绿=都在跑，全灰=一个都没起来）',
-  /class: 'mcp-count ' \+ \(on\.length \? 'on' : 'off'\)/.test(mcpListFn) &&
-  /\.mcp-list li\.on \.dot\s*\{/.test(css) && /\.mcp-list li\.off \.dot\s*\{/.test(css));
-check('明细保留在 title 里（启用数 + 加载失败数 + 逐条端点），不静默丢掉',
-  /const title = '共 ' \+ items\.length/.test(mcpListFn) &&
-  /items\.map\(function \(p\) \{ return \(p\.enabled \? '● ' : '○ '\) \+ mcpTitle\(p\); \}\)/.test(mcpListFn) &&
-  /设置 → MCP 服务/.test(mcpListFn));
-check('未配置时显示尚未添加提示',
-  mcpListFn.includes("if (!items.length) return empty('尚未添加"));
-check('MCP 汇总行不参与高度分配（固定一行，不许被压缩）',
-  /\.mcp-list\s*\{[^}]*flex:\s*none/.test(css));
-check('汇总行样式：有服务在跑时用正文色，数字等宽防刷新抖动',
-  /\.mcp-list li\.mcp-count\s*\{[^}]*color:\s*var\(--text\)/.test(css) &&
-  /\.mcp-list li\.mcp-count \.mcp-n\s*\{[^}]*font-variant-numeric:\s*tabular-nums/.test(css));
+check('置顶与固定交互使用统一 api() 与语义化类选择器（不写宽泛 #session-list .pin-btn）',
+  /api\('\/api\/sessions\/pinned'/.test(uiSrc) &&
+  /api\('\/api\/workspaces\/pinned'/.test(uiSrc) &&
+  !/#session-list\s+\.pin-btn\s*\{/.test(css) &&
+  /#session-list\s+li\.session-item\s*>\s*\.pin-btn\s*\{/.test(css));
+check('置顶状态阻止空会话被归类折叠或当作可复用空白占位',
+  extractFunction(uiSrc, 'blankSession').includes('!s.pinned_at'));
 
 // ---------- 6.1 项目显示名与工作区键解耦（2026-09-14） ----------
 // 「重命名项目」只改显示名（workspace_names 表），绝不动 sessions.workspace ——
@@ -782,11 +749,8 @@ check('内建插件都配了中文别名（用户反馈「显示代号不好看�
 check('接口下发 display_name，但仍原样下发 name 供定位',
   /"display_name": p\.Label\(\)/.test(
     fs.readFileSync(path.join(__dirname, '../..', 'pkg/server/api_handlers.go'), 'utf8')));
-check('设置列表用显示名，标识退到小字；侧栏明细同源（共用 mcpTitle）',
-  // 侧栏早先逐个列服务名，现已收成一行汇总（明细在 title 里），所以「侧栏那一半」
-  // 的契约改为：mcpTitle 里显示名在前、标识进括号，两者不再各写一份文案。
-  /function mcpTitle\(p\)/.test(uiSrc) &&
-  /p\.display_name \+ '（' \+ p\.name \+ '）'/.test(extractFunction(uiSrc, 'mcpTitle')) &&
+check('设置列表保留 MCP 显示名与标识分级（侧栏不再渲染 MCP 服务）',
+  !htmlSrc.includes('id="mcp-list"') &&
   /const label = p\.display_name \|\| p\.name;/.test(uiSrc) &&
   uiSrc.includes("span('mi-alias', p.name)") &&
   /\.mi-name \.mi-alias \{/.test(css));

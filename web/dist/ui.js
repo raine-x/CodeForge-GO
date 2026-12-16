@@ -2602,21 +2602,65 @@
       dots ? h(SidebarIcon, { path: ICON_DOTS, size: 14, dots: true }) : children);
   }
 
+  const ICON_PIN = 'M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z';
+
+  function PinIcon({ pinned, size }) {
+    return h('svg', { width: size || 13, height: size || 13, viewBox: '0 0 24 24',
+      fill: pinned ? 'currentColor' : 'none', 'fill-opacity': pinned ? '0.22' : null,
+      stroke: 'currentColor', 'stroke-width': 1.9, 'stroke-linejoin': 'round',
+      'stroke-linecap': 'round', 'aria-hidden': 'true' }, h('path', { d: ICON_PIN }));
+  }
+
+  function PinButton({ pinned, title, onClick }) {
+    return h('button', { type: 'button', title, 'aria-label': title, 'aria-pressed': String(!!pinned),
+      class: 'pin-btn' + (pinned ? ' pinned' : ''),
+      onClick: e => { e.stopPropagation(); onClick(e.currentTarget); } },
+      h(PinIcon, { pinned, size: 12 }));
+  }
+
+  async function toggleSessionPin(s) {
+    if (!s || !s.id) return;
+    const wantPin = !((s.pinned_at || 0) > 0);
+    const res = await api('/api/sessions/pinned', { method: 'POST', body: { id: s.id, pinned: wantPin } });
+    if (!res.ok) {
+      addError((wantPin ? '置顶失败：' : '取消置顶失败：') + (res.data && res.data.error || '服务未响应'));
+      return;
+    }
+    const pinnedAt = res.data?.pinned_at != null ? res.data.pinned_at : (wantPin ? Date.now() : 0);
+    sessionsCache = sessionsCache.map(item => item.id === s.id ? Object.assign({}, item, { pinned_at: pinnedAt }) : item);
+    renderSessions(sessionsCache);
+  }
+
+  async function toggleWorkspacePin(ws, wantPin) {
+    const target = ws || '';
+    const res = await api('/api/workspaces/pinned', { method: 'POST', body: { workspace: target, pinned: wantPin } });
+    if (!res.ok) {
+      addError((wantPin ? '置顶项目失败：' : '取消置顶失败：') + (res.data && res.data.error || '服务未响应'));
+      return;
+    }
+    const pinnedAt = res.data?.pinned_at != null ? res.data.pinned_at : (wantPin ? Date.now() : 0);
+    sessionsCache = sessionsCache.map(item => (item.workspace || '') === target
+      ? Object.assign({}, item, { workspace_pinned_at: pinnedAt }) : item);
+    renderSessions(sessionsCache);
+  }
+
   class SessionRow extends Component {
     render({ session: s }, { editing }) {
       const active = s.id === sessionID;
       const running = runningSessions.has(s.id);
+      const pinned = (s.pinned_at || 0) > 0;
       const title = s.title || '未命名会话';
       const open = () => {
         if (s.id === sessionID) return;
         loadSession(s.id); // 运行中也允许切换
       };
       const menu = anchor => showInlineMenu(anchor, [
+        { label: pinned ? '取消置顶' : '置顶', fn: () => toggleSessionPin(s) },
         { label: '重命名', fn: () => this.setState({ editing: true }) },
         { label: '归档', fn: () => archiveSession(s) },
         { label: '永久删除', danger: true, confirmDelete: true, fn: () => deleteSession(s) }
       ]);
-      return h('li', { class: 'session-item' + (active ? ' active' : '') + (running ? ' running' : ''),
+      return h('li', { class: 'session-item' + (active ? ' active' : '') + (running ? ' running' : '') + (pinned ? ' pinned' : ''),
         'data-id': s.id, tabIndex: 0, title: title + '（' + (s.message_count || 0) + ' 条消息）',
         'aria-current': active ? 'true' : null, onClick: open,
         onKeyDown: e => {
@@ -2627,13 +2671,14 @@
         running && h('span', { class: 'session-spin', title: '正在运行' }),
         editing ? h(RenameField, { value: s.title || '', onClose: () => this.setState({ editing: false }),
           save: title => renameEntry('/api/sessions', { id: s.id, title }) }) : title,
+        !editing && h(PinButton, { pinned, title: pinned ? '取消置顶' : '置顶', onClick: () => toggleSessionPin(s) }),
         !editing && h(SidebarButton, { dots: true, title: '会话操作', onClick: menu }));
     }
   }
 
   function blankSession(s) {
     return s.title === '新会话' && s.message_count === 0 && !s.worked_ms && !s.model_id &&
-      !s.archived_at && !runningSessions.has(s.id);
+      !s.archived_at && !s.pinned_at && !runningSessions.has(s.id);
   }
 
   class ProjectGroup extends Component {
@@ -2642,19 +2687,23 @@
       const keep = blanks.find(s => s.id === sessionID) || blanks[0];
       const visible = expanded || blanks.length < 2 ? list : list.filter(s => s === keep || !blankSession(s));
       const groupName = wsDisplayName(ws, list[0].workspace_name);
+      const wsPinned = list.some(s => (s.workspace_pinned_at || 0) > 0);
       const folded = !!wsFolded[ws];
       const toggle = () => {
         wsFolded[ws] = !folded;
         renderSessions(sessionsCache);
       };
       const menu = anchor => {
-        const items = [{ label: '重命名', fn: () => this.setState({ editing: true }) }];
+        const items = [
+          { label: wsPinned ? '取消置顶' : '置顶项目', fn: () => toggleWorkspacePin(ws, !wsPinned) },
+          { label: '重命名', fn: () => this.setState({ editing: true }) }
+        ];
         if (list[0].workspace_name) items.push({ label: '恢复默认名', fn: () => clearWorkspaceName(ws) });
         items.push({ label: '归档', fn: () => archiveWorkspace(ws) });
         items.push({ label: '删除项目', danger: true, confirmDelete: true, fn: () => deleteWorkspace(ws) });
         showInlineMenu(anchor, items);
       };
-      return h('li', { class: 'ws-group' },
+      return h('li', { class: 'ws-group' + (wsPinned ? ' pinned' : '') },
         h('div', { class: 'ws-group-head' },
           h(SidebarButton, { title: '折叠/展开', folded, onClick: toggle },
             h(SidebarIcon, { size: 12, path: 'M6 9l6 6 6-6' })),
@@ -2666,6 +2715,8 @@
               onPointerEnter: event => {
                 if (event.pointerType !== 'touch') showProjectPath(event.currentTarget, ws);
               } }, groupName),
+          !editing && h(PinButton, { pinned: wsPinned, title: wsPinned ? '取消置顶' : '置顶项目',
+            onClick: () => toggleWorkspacePin(ws, !wsPinned) }),
           h(SidebarButton, { title: '在此项目新建会话', onClick: () => newSessionInWorkspace(ws) }, '＋'),
           h(SidebarButton, { title: '项目操作', dots: true, onClick: menu })),
         !folded && h('ul', { class: 'session-list' }, visible.map(s => h(SessionRow, { key: s.id, session: s })),
@@ -2676,16 +2727,79 @@
     }
   }
 
+  function renderPinnedSection(items) {
+    const box = document.getElementById('pinned-section');
+    if (!box) return;
+    const pinned = (items || []).filter(s => (s.pinned_at || 0) > 0 && !s.archived_at)
+      .sort((a, b) => (b.pinned_at || 0) - (a.pinned_at || 0));
+    box.hidden = pinned.length === 0;
+    if (!pinned.length) {
+      render(null, box);
+      return;
+    }
+    render(h('div', { class: 'wb-pinned-wrap' },
+      h('div', { class: 'wb-pinned-head' },
+        h(PinIcon, { pinned: true, size: 12 }),
+        h('span', null, '已置顶'),
+        h('span', { class: 'wb-pinned-count' }, pinned.length)),
+      h('ul', { class: 'wb-pinned-list' }, pinned.map(s => {
+        const active = s.id === sessionID;
+        const running = runningSessions.has(s.id);
+        const title = s.title || '未命名会话';
+        const projectName = wsDisplayName(s.workspace || '', s.workspace_name);
+        const open = () => {
+          if (s.id === sessionID) return;
+          loadSession(s.id);
+        };
+        return h('li', {
+          key: s.id,
+          class: 'wb-pinned-item' + (active ? ' active' : '') + (running ? ' running' : ''),
+          'data-id': s.id,
+          tabIndex: 0,
+          title: title + ' · ' + projectName,
+          'aria-current': active ? 'true' : null,
+          onClick: open,
+          onKeyDown: e => {
+            if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+            e.preventDefault();
+            open();
+          }
+        },
+        running && h('span', { class: 'session-spin', title: '正在运行' }),
+        h('span', { class: 'wb-pinned-title' }, title),
+        projectName && h('span', { class: 'wb-pinned-ws' }, projectName),
+        h(PinButton, { pinned: true, title: '取消置顶', onClick: () => toggleSessionPin(s) }));
+      }))), box);
+  }
+
   function renderSessions(items) {
     hideProjectPath();
     sessionsCache = items || [];
+    renderPinnedSection(sessionsCache);
     const groups = new Map();
     for (const session of sessionsCache) {
       const ws = session.workspace || '';
       if (!groups.has(ws)) groups.set(ws, []);
       groups.get(ws).push(session);
     }
-    render(groups.size ? Array.from(groups, ([ws, list]) => h(ProjectGroup, { key: ws, ws, list })) :
+    const orderedGroups = Array.from(groups, ([ws, list]) => {
+      const sorted = list.slice().sort((a, b) => {
+        const ap = (a.pinned_at || 0) > 0 ? 1 : 0;
+        const bp = (b.pinned_at || 0) > 0 ? 1 : 0;
+        if (ap !== bp) return bp - ap;
+        if (ap && (b.pinned_at || 0) !== (a.pinned_at || 0)) return (b.pinned_at || 0) - (a.pinned_at || 0);
+        return 0;
+      });
+      const wsPinnedAt = sorted.reduce((max, s) => Math.max(max, s.workspace_pinned_at || 0), 0);
+      return { ws, list: sorted, wsPinnedAt };
+    }).sort((a, b) => {
+      const ap = a.wsPinnedAt > 0 ? 1 : 0;
+      const bp = b.wsPinnedAt > 0 ? 1 : 0;
+      if (ap !== bp) return bp - ap;
+      if (ap && b.wsPinnedAt !== a.wsPinnedAt) return b.wsPinnedAt - a.wsPinnedAt;
+      return 0;
+    });
+    render(orderedGroups.length ? orderedGroups.map(g => h(ProjectGroup, { key: g.ws, ws: g.ws, list: g.list })) :
       h('li', { class: 'session-empty', style: { cursor: 'default' } }, '暂无项目'), sessionListEl);
     queueWorkbenchView();
   }
@@ -3620,43 +3734,13 @@
     }
   }
 
-  // ---------- MCP 入口（仅查看；新增/启停/删除在 设置 → MCP 服务） ----------
-  // 单个服务的一行明细文案（显示名在前、标识与端点退到后面）。
-  // 侧栏汇总与设置页列表共用它，避免两处口径漂移。
-  function mcpTitle(p) {
-    return (p.display_name && p.display_name !== p.name
-      ? p.display_name + '（' + p.name + '）' : p.name) +
-      '：' + (p.description || '') +
-      (p.endpoint ? '：' + p.endpoint : (p.command ? '：' + p.command + ' ' + (p.args || []).join(' ') : '')) +
-      (p.enabled ? '（运行中）' : '（已启用但加载失败）');
-  }
-  // 左栏只报一个数：「已启用 N 个」。
-  // 早先这里逐个列服务名，在窄侧栏（240px）里几个名字就把下面的项目列表顶出屏幕，
-  // 而项目列表才是左栏的主体。明细（谁在跑 / 谁加载失败 / 端点是什么）挪到这一行
-  // 的 title —— 悬停即可，不占垂直空间。
-  function renderMcpList() {
-    const list = document.getElementById('mcp-list');
-    const empty = message => render(h('li', { class: 'mcp-empty', style: { cursor: 'default' } }, message), list);
-    fetch('/api/plugins').then(function (r) { return r.json(); }).then(function (d) {
-      const items = (d.items || []).filter(function (p) {
-        return (p.type === 'mcp' || p.type === 'mcp-http') && p.configured;
-      });
-      if (!items.length) return empty('尚未添加，见 设置 → MCP 服务');
-      const on = items.filter(function (p) { return p.enabled; });
-      const title = '共 ' + items.length + ' 个 · 运行中 ' + on.length + ' 个 · 加载失败 ' + (items.length - on.length) + ' 个\n' +
-        items.map(function (p) { return (p.enabled ? '● ' : '○ ') + mcpTitle(p); }).join('\n') +
-        '\n新增 / 启停 / 删除：设置 → MCP 服务';
-      render(h('li', { title, class: 'mcp-count ' + (on.length ? 'on' : 'off') },
-        h('span', { class: 'dot' }), h('span', { class: 'mcp-n' }, '已启用 ' + on.length + ' 个')), list);
-    }).catch(() => empty('MCP 服务加载失败'));
-  }
+  // ---------- 设置 → MCP 服务：列表管理 + 新增表单 ----------
   function togglePlugin(name, enabled) {
     fetch('/api/plugins', {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: name, enabled: enabled })
     }).then(function (r) { return r.json(); }).then(function (d) {
       if (d.warning) addInfo(d.warning);
-      renderMcpList();
       renderMcpSettings();
     });
   }
@@ -3667,13 +3751,9 @@
         // 查 d.ok：删除失败时静默重绘会让界面显示「已删」而条目其实还在，
         // 用户无从察觉，只能反复点。
         if (d && d.ok === false) { addError('删除失败：' + (d.error || '未知错误')); return; }
-        renderMcpList();
         renderMcpSettings();
       }).catch(function (e) { addError('删除失败：' + e); });
   }
-  renderMcpList();
-
-  // ---------- 设置 → MCP 服务：列表管理 + 新增表单 ----------
   async function renderMcpSettings() {
     const box = $('#mcp-items');
     const empty = text => h('div', { class: 'mi-empty' }, text);
@@ -3752,7 +3832,6 @@
         result.className = 'mf-test-result ok';
         result.textContent = d.warning || '已添加并热加载';
         renderMcpSettings();
-        renderMcpList();
         // 添加成功后跳回「已注册服务」，新条目就在列表顶部
         setMcpPane('mcp-pane-list');
       } else {

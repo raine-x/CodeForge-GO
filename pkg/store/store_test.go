@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -329,5 +330,85 @@ func TestMessageOriginRoundTrip(t *testing.T) {
 	}
 	if got[1].Origin != "steer" {
 		t.Errorf("插话的来源标记必须回读一致，实际 %q", got[1].Origin)
+	}
+}
+
+func TestSessionAndWorkspacePinning(t *testing.T) {
+	s := openTestStore(t)
+	now := time.Now()
+	wsA, wsB := `C:\ws\pin-a`, `C:\ws\pin-b`
+
+	if err := s.CreateSession("s-old", wsA, "较早任务", now.Add(-10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateSession("s-new", wsA, "最新任务", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateSession("s-b", wsB, "项目B任务", now.Add(-1*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	// 不存在的会话置顶应返回 sql.ErrNoRows。
+	if _, err := s.SetSessionPinned("missing", true); err != sql.ErrNoRows {
+		t.Fatalf("不存在的会话应返回 sql.ErrNoRows，实际 %v", err)
+	}
+
+	// 置顶较早的会话 s-old：不改 updated_at，但 ListSessions 中应排到首位。
+	ts, err := s.SetSessionPinned("s-old", true)
+	if err != nil || ts <= 0 {
+		t.Fatalf("SetSessionPinned 失败: ts=%d err=%v", ts, err)
+	}
+	listA, err := s.ListSessions(wsA, false)
+	if err != nil || len(listA) != 2 || listA[0].ID != "s-old" || listA[0].PinnedAt != ts {
+		t.Fatalf("置顶会话应排在最前，实际 %+v (err=%v)", listA, err)
+	}
+	if !listA[0].UpdatedAt.Equal(time.Unix(now.Add(-10*time.Minute).Unix(), 0)) {
+		t.Errorf("置顶不得修改 updated_at，实际 %v", listA[0].UpdatedAt)
+	}
+	pinnedList, err := s.ListPinnedSessions()
+	if err != nil || len(pinnedList) != 1 || pinnedList[0].ID != "s-old" {
+		t.Fatalf("ListPinnedSessions 异常: %+v (err=%v)", pinnedList, err)
+	}
+
+	// 归档后不应出现在未归档置顶列表。
+	if err := s.ArchiveSession("s-old"); err != nil {
+		t.Fatal(err)
+	}
+	if pinnedList, _ := s.ListPinnedSessions(); len(pinnedList) != 0 {
+		t.Fatalf("归档会话不应出现在置顶列表，实际 %+v", pinnedList)
+	}
+	_ = s.UnarchiveSession("s-old")
+	if _, err := s.SetSessionPinned("s-old", false); err != nil {
+		t.Fatal(err)
+	}
+	if listA, _ := s.ListSessions(wsA, false); listA[0].ID != "s-new" {
+		t.Fatalf("取消置顶后应按原 updated_at 恢复排序，实际首位 %q", listA[0].ID)
+	}
+
+	// 项目置顶与自定义显示名解耦：清除显示名不会清掉项目置顶。
+	if _, err := s.SetWorkspacePinned(wsA, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetWorkspaceName(wsA, "自定义A"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetWorkspaceName(wsA, ""); err != nil {
+		t.Fatal(err)
+	}
+	wss, err := s.ListWorkspaces()
+	if err != nil || len(wss) < 2 || wss[0] != wsA {
+		t.Fatalf("置顶项目应排在 ListWorkspaces 首位，实际 %v (err=%v)", wss, err)
+	}
+	wpList, err := s.ListPinnedWorkspaces()
+	if err != nil || len(wpList) != 1 || wpList[0].Workspace != wsA {
+		t.Fatalf("ListPinnedWorkspaces 异常: %+v (err=%v)", wpList, err)
+	}
+
+	// 删除项目应连带清理置顶记录。
+	if err := s.DeleteWorkspace(wsA); err != nil {
+		t.Fatal(err)
+	}
+	if wpList, _ := s.ListPinnedWorkspaces(); len(wpList) != 0 {
+		t.Fatalf("删除项目后置顶记录应清理，实际 %+v", wpList)
 	}
 }
