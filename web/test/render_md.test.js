@@ -76,7 +76,8 @@ function loadRenderer() {
     extractFunction(src, 'wsDisplayName'),
     extractFunction(src, 'retryReasonBrief'),
     extractFunction(src, 'describeLLMError'),
-    'module.exports = { renderMD: renderMD, toolLabel: toolLabel, countLines: countLines, fmtTokens: fmtTokens, wsDisplayName: wsDisplayName, retryReasonBrief: retryReasonBrief, describeLLMError: describeLLMError };',
+    extractFunction(src, 'splitHighlightParts'),
+    'module.exports = { renderMD: renderMD, toolLabel: toolLabel, countLines: countLines, fmtTokens: fmtTokens, wsDisplayName: wsDisplayName, retryReasonBrief: retryReasonBrief, describeLLMError: describeLLMError, splitHighlightParts: splitHighlightParts };',
   ].join('\n');
   return new Function('module', 'MDVisuals', code + '\nreturn module.exports;')({}, require('../dist/md-visuals.js'));
 }
@@ -103,7 +104,7 @@ function check(name, cond) {
 // ---------------------------------------------------------------------------
 // 开始
 // ---------------------------------------------------------------------------
-let renderMD, toolLabel, countLines, fmtTokens, wsDisplayName, retryReasonBrief, describeLLMError;
+let renderMD, toolLabel, countLines, fmtTokens, wsDisplayName, retryReasonBrief, describeLLMError, splitHighlightParts;
 try {
   const api = loadRenderer();
   renderMD = api.renderMD;
@@ -113,6 +114,7 @@ try {
   wsDisplayName = api.wsDisplayName;
   retryReasonBrief = api.retryReasonBrief;
   describeLLMError = api.describeLLMError;
+  splitHighlightParts = api.splitHighlightParts;
 } catch (err) {
   console.error('无法从 ui.js 加载 renderMD：' + err.message);
   process.exit(1);
@@ -3266,6 +3268,20 @@ check('思考强度档位支持全局默认与单模型可选覆盖（8 档首�
   /label:\s*'Ultra'/.test(uiSrc) &&
   /thinking_levels:\s*nextLevels/.test(uiSrc) &&
   /思考强度档位（可选覆盖）/.test(uiSrc));
+
+group('全局搜索入口与弹窗契约');
+check('全局搜索按钮位于新建任务上方且弹窗走 search-layout 模板',
+  htmlSrc.indexOf('id="wb-global-search"') > 0 &&
+  htmlSrc.indexOf('id="wb-global-search"') < htmlSrc.indexOf('id="wb-new-task"') &&
+  htmlSrc.includes('<template id="search-layout">'));
+check('全局搜索走统一 api() 请求 /api/search 并纳入 Esc 守卫',
+  /api\('\/api\/search\?' \+ params\.toString\(\)\)/.test(uiSrc) &&
+  /\['settings-overlay', 'newproj-overlay', 'termux-overlay', 'picker-overlay', 'search-overlay'\]/.test(uiSrc));
+const hlSpecial = splitHighlightParts('查看 (a.go) 与 [0] 行', '(a.go) [0]');
+check('splitHighlightParts 正确转义正则特殊字符并高亮命中片段',
+  hlSpecial.some(p => p.hit && p.text === '(a.go)') &&
+  hlSpecial.some(p => p.hit && p.text === '[0]') &&
+  hlSpecial.map(p => p.text).join('') === '查看 (a.go) 与 [0] 行');
 
 console.log('\n' + '-'.repeat(52));
 if (failures.length) {

@@ -313,6 +313,57 @@ async function exercise() {
   preset.value = 'DeepSeek';
   preset.dispatchEvent(new Event('change'));
   check(secret.value === '' && secret.type === 'password', 'clear on provider change');
+  const gsBtn = q('#wb-global-search');
+  const ntBtn = q('#wb-new-task');
+  check(gsBtn && ntBtn && gsBtn.getBoundingClientRect().bottom <= ntBtn.getBoundingClientRect().top, 'search above new task');
+  gsBtn.click();
+  check(q('#search-overlay') && !q('#search-overlay').classList.contains('hidden') && document.activeElement === q('#gs-input'), 'open global search');
+  const searchURLs = [];
+  window.fetch = async url => {
+    searchURLs.push(url);
+    return {
+      ok: true, status: 200,
+      text: async () => JSON.stringify({
+        ok: true, query: 'needle', total: 2, truncated: false,
+        counts: { session: 1, message: 1 },
+        results: [
+          { type: 'session', id: 's-hit', session_id: 's-hit', title: 'Session needle', subtitle: 'Demo', score: 90 },
+          { type: 'message', id: 's-hit:1', session_id: 's-hit', seq: 1, role: 'assistant', title: 'Session needle', subtitle: 'Demo · 回复', snippet: 'hit needle here', score: 80 }
+        ]
+      })
+    };
+  };
+  q('#gs-input').value = 'needle';
+  searchState.query = 'needle';
+  await executeGlobalSearch();
+  check(searchURLs.some(u => u.includes('/api/search?') && u.includes('q=needle')), 'search API called');
+  check(q('#search-overlay mark')?.textContent === 'needle' && document.querySelectorAll('.wb-search-row').length === 2, 'render search hits');
+  q('#gs-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+  check(document.querySelectorAll('.wb-search-row')[1].classList.contains('sel'), 'arrow selects message hit');
+  const jumpSent = [];
+  sessionChanging = false;
+  wsReady = true;
+  ws.readyState = WebSocket.OPEN;
+  ws.send = raw => jumpSent.push(JSON.parse(raw));
+  q('#gs-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  const searchClosed = el => el.classList.contains('hidden') || el.classList.contains('leaving');
+  check(searchClosed(q('#search-overlay')) && jumpSent.some(m => m.type === 'load_session' && m.session_id === 's-hit'), 'enter jumps to session');
+  emit({
+    type: 'history', session_id: 's-hit',
+    messages: [
+      { role: 'user', content: [{ type: 'text', text: 'first question' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'hit needle here' }] }
+    ]
+  });
+  check(q('[data-msg-seq="1"]')?.classList.contains('wb-search-flash'), 'scroll highlight matched message');
+  q('#search-overlay').dispatchEvent(Object.assign(new Event('animationend'), { animationName: 'uiFadeOut' }));
+  check(q('#search-overlay').classList.contains('hidden'), 'search hidden after fade');
+  wsReady = false;
+  ws.readyState = 0;
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+  check(!q('#search-overlay').classList.contains('hidden'), 'Ctrl+K opens search');
+  q('#search-overlay').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  check(searchClosed(q('#search-overlay')), 'Escape closes search');
   check(document.querySelectorAll('.settings-page.active').length === 1, 'single page');
   if (!document.title.startsWith('FAIL')) document.title = 'PASS ' + count;
 }

@@ -282,3 +282,6 @@ func filterEnabled(list []Skill) []Skill {
 
 // ListSkills 返回全部生效技能（REST 用）。
 func (a *Agent) ListSkills() []Skill { return a.loadSkills() }
+
+// ListSkillsIn 返回指定工作区下解析出的生效技能。
+func (a *Agent) ListSkillsIn(workDir string) []Skill { return a.loadSkillsIn(workDir) }

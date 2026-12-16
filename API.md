@@ -15,7 +15,7 @@ Web 端通过同源静态资源 `/openrender.wasm`（application/wasm）加载 O
 
 访问 `/` 打开任务工作台。左栏按项目组织任务并列出待审批请求，中间保留任务目标、执行步骤与结论，右栏按需查看变更、命令输出、计划和上下文。文件差异与检查点回滚继续使用会话接口。
 
-`Ctrl+\` 开关检视栏，`Ctrl+Enter` 或 `Shift+Enter` 提交。输入框为空时按 `↑` 可编辑服务端允许重发的最近目标。输入 `@` 可选择文件、技能、内置插件或引用同一项目中已有任务的最近结论。`Esc` 优先关闭弹层或检视栏，其次中断当前任务。
+`Ctrl+\` 开关检视栏，`Ctrl+K` 或点击侧栏「新建任务」上方的「全局搜索」打开全局搜索（覆盖任务、消息正文、项目、记忆、技能与当前工作区文件，命中消息可直接定位高亮），`Ctrl+Enter` 或 `Shift+Enter` 提交。输入框为空时按 `↑` 可编辑服务端允许重发的最近目标。输入 `@` 可选择文件、技能、内置插件或引用同一项目中已有任务的最近结论。`Esc` 优先关闭弹层或检视栏，其次中断当前任务。
 
 任务目标以右对齐的气泡呈现（不撑满整行，也不再带「目标」标题）。点气泡旁的编辑按钮时，该气泡就地展开成输入框，底部输入区同时收起。输入框随内容增高，取消和发送按钮位于右下角。空白内容禁用发送，按 Esc 取消，Ctrl+Enter 或 Command+Enter 重新发送。
 
@@ -156,6 +156,12 @@ Web 端通过同源静态资源 `/openrender.wasm`（application/wasm）加载 O
 | `/api/appearance/pick` | `POST` | Cookie | 平台选图（Windows 对话框 / Termux `termux-storage-get`，失败降级内置选择器 / 其他走内置选择器） | — | `{ok, path?, builtin?, start_path?, degraded_from?, warning?}` |
 | `/api/termux/tools` | `GET` | Cookie | 检测安卓 Termux 下 `termux-tools` 安装状态 | — | `{termux, installed, installing, failed, error}` |
 | `/api/termux/tools` | `POST` | Cookie | 在 Termux 后台执行 `pkg install -y termux-tools`（幂等，完成后尝试授权存储） | — | `{ok: true, installed?\|installing?}` |
+
+### 2.8 全局搜索
+
+| 路径 | 方法 | 鉴权 | 说明 | 请求参数 / Body | 响应核心字段 |
+|---|---|---|---|---|---|
+| `/api/search` | `GET` | Cookie | 跨项目、会话、消息正文（仅文本块）、用户记忆、技能与当前/已登记工作区文件的全局检索 | Query: `q`（必填，1~500 字符）, `types?`（逗号分隔：`project`/`session`/`message`/`memory`/`skill`/`file`）, `workspace?`, `archived?`（`all`\|`0`\|`1`，默认 `all`）, `limit?`（1~100，默认 `40`） | `{ok: true, query, total, truncated, counts:{project?, session?, message?, memory?, skill?, file?}, results:[{type, id, title, subtitle?, snippet?, workspace?, workspace_name?, session_id?, seq?, role?, origin?, archived?, message_count?, memory_id?, skill_name?, scope?, enabled?, path?, full_path?, updated_at?, score}]}` |
 
 ---
 

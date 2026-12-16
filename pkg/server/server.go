@@ -420,6 +420,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/perm", s.requireAuth(s.handlePerm))
 	mux.HandleFunc("/api/notify", s.requireAuth(s.handleNotifyPrefs))
 	mux.HandleFunc("/api/tree", s.requireAuth(s.handleTree))
+	mux.HandleFunc("/api/search", s.requireAuth(s.handleSearch))
 	mux.HandleFunc("/api/sessions", s.requireAuth(s.handleSessions))
 	mux.HandleFunc("/api/sessions/rewind", s.requireAuth(s.handleRewind))
 	mux.HandleFunc("/api/sessions/model", s.requireAuth(s.handleSessionModel))

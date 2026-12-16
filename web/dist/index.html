@@ -35,9 +35,16 @@
         <span>CodeForge</span>
         <button type="button" id="wb-hide-nav" class="wb-icon" title="收起项目栏" aria-label="收起项目栏"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9 5v14m6-10-3 3 3 3"/></svg></button>
       </div>
-      <button type="button" id="wb-new-task" class="wb-new-task">
-        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>新建任务</span>
-      </button>
+      <div class="wb-nav-actions">
+        <button type="button" id="wb-global-search" class="wb-search-trigger" title="全局搜索（Ctrl+K）" aria-label="全局搜索">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+          <span>全局搜索</span>
+          <kbd class="wb-kbd">Ctrl+K</kbd>
+        </button>
+        <button type="button" id="wb-new-task" class="wb-new-task">
+          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>新建任务</span>
+        </button>
+      </div>
       <section id="wb-pending" class="wb-pending" aria-label="待审批任务" hidden>
         <h2>待审批 <span id="wb-pending-count"></span></h2>
         <div id="wb-pending-list"></div>
@@ -781,6 +788,24 @@
       <div class="picker-actions">
         <button type="button" id="picker-cancel">取消</button>
         <button type="button" id="picker-ok" class="primary">选择当前目录</button>
+      </div>
+    </div>
+  </template>
+  <template id="search-layout">
+    <div class="modal wb-search-modal" role="dialog" aria-modal="true" aria-label="全局搜索">
+      <div class="wb-search-bar">
+        <svg class="wb-search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+        <input id="gs-input" type="search" placeholder="搜索任务、对话消息、项目、记忆、技能或文件…" autocomplete="off" spellcheck="false" aria-label="全局搜索关键字">
+        <button type="button" id="gs-clear" class="wb-search-clear" title="清空" aria-label="清空搜索" hidden>×</button>
+        <button type="button" id="gs-close" class="wb-search-close" title="关闭（Esc）" aria-label="关闭搜索">Esc</button>
+      </div>
+      <div class="wb-search-filters" id="gs-filters"></div>
+      <div class="wb-search-results" id="gs-results" role="listbox" aria-label="搜索结果"></div>
+      <div class="wb-search-foot" id="gs-foot">
+        <span>↑↓ 选择</span>
+        <span>Enter 打开</span>
+        <span>Esc 关闭</span>
+        <span class="wb-search-foot-count" id="gs-count"></span>
       </div>
     </div>
   </template>

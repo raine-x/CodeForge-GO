@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -666,6 +667,26 @@ func (h *History) ListWorkspaces() []string {
 		return nil
 	}
 	return ws
+}
+
+// SearchProjects 按关键字检索项目分组。
+func (h *History) SearchProjects(ctx context.Context, f store.SearchFilter) ([]store.ProjectSearchHit, int, bool, error) {
+	return h.st.SearchProjects(ctx, f)
+}
+
+// SearchSessions 按关键字检索会话标题与 ID。
+func (h *History) SearchSessions(ctx context.Context, f store.SearchFilter) ([]store.SessionSearchHit, int, bool, error) {
+	return h.st.SearchSessions(ctx, f)
+}
+
+// SearchMessages 按关键字检索会话历史消息文本。
+func (h *History) SearchMessages(ctx context.Context, f store.SearchFilter) ([]store.MessageSearchHit, int, bool, error) {
+	return h.st.SearchMessages(ctx, f)
+}
+
+// SearchMemories 按关键字检索用户记忆。
+func (h *History) SearchMemories(ctx context.Context, f store.SearchFilter) ([]store.MemorySearchHit, int, bool, error) {
+	return h.st.SearchMemories(ctx, f)
 }
 
 // Latest 返回工作区最近更新的会话 id（无则空串）。

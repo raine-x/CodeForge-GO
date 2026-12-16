@@ -491,6 +491,7 @@
       refreshInspector();
     });
 
+    get('wb-global-search')?.addEventListener('click', () => actions.globalSearch?.());
     get('wb-new-task').addEventListener('click', actions.newTask);
     get('wb-choose-workspace').addEventListener('click', actions.chooseWorkspace);
     get('wb-toggle-inspector').addEventListener('click', toggleInspector);
@@ -510,7 +511,7 @@
           !event.target.closest('input, textarea, [contenteditable]')) toggleNav(true);
     });
     get('sidebar').addEventListener('click', event => {
-      if (compact.matches && event.target.closest('.session-item, #wb-new-task') &&
+      if (compact.matches && event.target.closest('.session-item, #wb-new-task, #wb-global-search') &&
           !event.target.closest('.dots-btn, input')) toggleNav(true, false);
     });
     get('wb-hide-nav').addEventListener('click', () => toggleNav(true));
