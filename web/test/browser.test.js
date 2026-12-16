@@ -29,7 +29,7 @@ async function exercise() {
   }
   const sidebar = q('#sidebar');
   check(getComputedStyle(q('#rotate-hint')).display === 'none', 'desktop pane is usable in portrait');
-  check(q('.wb-landscape path') && q('.wb-mark'), 'workbench illustration and mark');
+  check(q('.wb-landscape path') && q('.wb-brand > span').textContent === 'CodeForge' && !q('.wb-brand > svg'), 'text-only wordmark and landscape');
   if (innerWidth <= 820) {
     check(!q('#wb-show-nav').hidden, 'compact navigation starts closed');
     q('#wb-show-nav').click();
