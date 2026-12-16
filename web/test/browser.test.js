@@ -64,6 +64,20 @@ async function exercise() {
   const art = q('.wb-landscape').getBoundingClientRect();
   check(art.width > 0 && art.right <= frame.right && art.left > q('#wb-welcome-title').getBoundingClientRect().right - 24,
     'title clear of landscape');
+  const landscape = q('.wb-landscape');
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    check(!landscape.getAnimations({ subtree: true }).length, 'still landscape with reduced motion');
+  } else {
+    const near = q('.wb-near-ridge path');
+    const motion = near.getAnimations()[0];
+    check(motion && q('.wb-landscape circle').getAnimations().length, 'ridge and sun animate');
+    motion.pause();
+    const start = getComputedStyle(near).d;
+    motion.currentTime = 2800;
+    check(getComputedStyle(near).d !== start, 'ridge changes shape');
+    check(landscape.getBoundingClientRect().height === art.height, 'landscape layout stays fixed');
+    motion.play();
+  }
   check(q('#composer').scrollWidth <= q('#composer').clientWidth, 'composer fits in pane');
   check(getComputedStyle(q('#input')).fontSize === getComputedStyle(q('#input-mirror')).fontSize, 'mirror font');
   hero.hidden = heroHidden;

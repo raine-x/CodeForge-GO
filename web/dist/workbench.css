@@ -742,7 +742,18 @@ body.bg-dark {
   .wb-suggestions small, .wb-suggestions button::after { display: none; }
   .wb-suggestions svg { width: 16px; height: 16px; margin: 0; }
 }
+@keyframes wb-ridge {
+  to { d: var(--swell); }
+}
+@keyframes wb-sun {
+  to { transform: translateY(-6px); opacity: .21; }
+}
 @media (prefers-reduced-motion: no-preference) {
+  .wb-landscape circle { animation: wb-sun 7s ease-in-out infinite alternate; }
+  @supports (d: path("M0 0 L1 1")) {
+    .wb-landscape path { animation: wb-ridge 8s ease-in-out var(--phase) infinite alternate; }
+    .wb-near-ridge path { animation-duration: 5.5s; animation-direction: alternate-reverse; }
+  }
   @supports (transition-behavior: allow-discrete) {
     #sidebar {
       transition: margin-left 210ms var(--wb-ease), opacity 160ms ease, visibility 210ms, display 210ms allow-discrete;
