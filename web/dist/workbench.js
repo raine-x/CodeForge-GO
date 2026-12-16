@@ -88,7 +88,8 @@
     const app = get('app');
     const main = get('main');
     const inspector = get('wb-inspector');
-    const tabs = Array.from(get('wb-inspector-tabs').querySelectorAll('[data-wb-tab]'));
+    const tabList = get('wb-inspector-tabs');
+    const tabs = Array.from(tabList.querySelectorAll('[data-wb-tab]'));
     const content = get('wb-inspector-content');
     const confirmDialog = get('wb-confirm');
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -235,6 +236,9 @@
     }
 
     function toggleNav(collapse) {
+      const sidebar = get('sidebar');
+      // Keep the user's dragged width intact while the rail slides out.
+      if (collapse) sidebar.style.setProperty('--rail-offset', -sidebar.offsetWidth + 'px');
       app.classList.toggle('wb-nav-collapsed', collapse);
       get('wb-show-nav').hidden = !collapse;
       if (!inspector.hidden && window.innerWidth >= 1200) resizePanel(width);
@@ -420,7 +424,11 @@
       content.dataset.tab = state.tab;
       render(h(panels[state.tab] || Context, { files, key: state.view.id }), content);
       content.scrollTop = scroll;
-      if (tabChanged) revealContent(content);
+      if (tabChanged) {
+        const index = tabs.findIndex(tab => tab.dataset.wbTab === state.tab);
+        tabList.style.setProperty('--tab-offset', index * 100 + '%');
+        revealContent(content);
+      }
     }
 
     async function openDiff(file) {
@@ -485,29 +493,7 @@
     });
     get('wb-hide-nav').addEventListener('click', () => toggleNav(true));
     get('wb-show-nav').addEventListener('click', () => toggleNav(false));
-    const templates = get('wb-empty-tools').querySelectorAll('[data-prompt]');
-    function clearGlow() {
-      templates.forEach(key => delete key.dataset.glow);
-    }
-    templates.forEach(function (suggestion) {
-      suggestion.addEventListener('pointerdown', event => {
-        if (!event.isPrimary || event.button !== 0) return;
-        clearGlow();
-        const a = suggestion.getBoundingClientRect();
-        templates.forEach(key => {
-          if (key === suggestion) return;
-          const b = key.getBoundingClientRect();
-          const sameRow = Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top);
-          const sameColumn = Math.min(a.right, b.right) > Math.max(a.left, b.left);
-          if (sameRow && Math.max(a.left - b.right, b.left - a.right) < 10)
-            key.dataset.glow = b.left < a.left ? 'right' : 'left';
-          else if (sameColumn && Math.max(a.top - b.bottom, b.top - a.bottom) < 10)
-            key.dataset.glow = b.top < a.top ? 'bottom' : 'top';
-        });
-      });
-      suggestion.addEventListener('pointerleave', clearGlow);
-      suggestion.addEventListener('pointerup', clearGlow);
-      suggestion.addEventListener('pointercancel', clearGlow);
+    get('wb-empty-tools').querySelectorAll('[data-prompt]').forEach(function (suggestion) {
       suggestion.addEventListener('click', () => actions.fillPrompt(suggestion.dataset.prompt));
     });
     const handle = get('wb-inspector-resize');

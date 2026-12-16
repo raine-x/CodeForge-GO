@@ -27,23 +27,40 @@ async function exercise() {
     if (!value) throw Error(label);
     count++;
   }
-  const lens = q('#wb-inspector-tabs');
-  check(getComputedStyle(lens, '::before').content !== 'none', 'glass lens');
-  q('#wb-tab-context').click();
-  check(getComputedStyle(lens).getPropertyValue('--lens').trim() === '300%', 'last tab lens');
+  const sidebar = q('#sidebar');
+  const width = sidebar.offsetWidth;
+  q('#wb-hide-nav').click();
+  check(q('#app').classList.contains('wb-nav-collapsed') && !q('#wb-show-nav').hidden, 'collapse sidebar');
+  q('#wb-show-nav').click();
+  check(sidebar.offsetWidth === width && document.activeElement === q('#wb-hide-nav'), 'restore sidebar and focus');
+
+  const tabs = q('#wb-inspector-tabs');
+  q('#wb-toggle-inspector').click();
+  q('#wb-tab-changes').dispatchEvent(new KeyboardEvent('keydown', { key: 'End' }));
+  check(document.activeElement === q('#wb-tab-context') && tabs.style.getPropertyValue('--tab-offset') === '300%', 'last tab indicator');
   q('#wb-tab-changes').click();
-  check(!getComputedStyle(lens).getPropertyValue('--lens'), 'first tab lens');
+  check(tabs.style.getPropertyValue('--tab-offset') === '0%' && q('#wb-tab-changes').getAttribute('aria-selected') === 'true', 'first tab indicator');
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    check(getComputedStyle(tabs, '::after').transitionDuration === '0s' &&
+      getComputedStyle(sidebar).transitionDuration === '0s', 'reduced motion');
+  }
+  q('#wb-close-inspector').click();
   const group = q('#wb-empty-tools');
   const wasHidden = group.hidden;
   group.hidden = false;
-  group.style.cssText = 'display:block;width:540px';
-  const key = q('.wb-suggestions button');
-  key.dispatchEvent(new PointerEvent('pointerdown', { isPrimary: true }));
-  check(key.nextElementSibling.dataset.glow === 'left', 'facing edge');
-  key.dispatchEvent(new PointerEvent('pointercancel'));
-  check(!q('[data-glow]'), 'release edge');
+  group.style.width = '280px';
+  const template = q('.wb-suggestions button');
+  check(template.offsetWidth > 0 && group.scrollWidth <= group.clientWidth, 'templates wrap in narrow pane');
+  group.style.removeProperty('width');
   group.hidden = wasHidden;
-  group.removeAttribute('style');
+  const wasDark = document.body.classList.contains('bg-dark');
+  document.body.classList.add('bg-dark');
+  check(getComputedStyle(q('#composer')).getPropertyValue('--wb-surface').trim() ===
+    getComputedStyle(document.body).getPropertyValue('--bg-elev').trim(), 'dark composer surface');
+  document.body.classList.toggle('bg-dark', wasDark);
+  template.querySelector('svg').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  check(q('#input').value.includes(template.dataset.prompt), 'template icon fills prompt');
+  setInputValue('');
   renderSessions([{ id: 'a', title: 'Alpha', workspace: 'Demo' }]);
   q('.fold-btn').click();
   check(!q('.session-item'), 'collapse');
@@ -253,7 +270,8 @@ const server = http.createServer((req, res) => {
   res.setHeader('Content-Type', type + '; charset=utf-8');
   res.end(src);
 }).listen(0, '127.0.0.1', () => {
-  execFile(browser, ['--headless', '--window-size=1366,900', '--disable-gpu', '--disable-background-networking', '--no-first-run',
+  execFile(browser, ['--headless', '--disable-gpu', '--window-size=1366,900',
+    ...(process.env.CFG_REDUCED_MOTION === '1' ? ['--force-prefers-reduced-motion'] : []), '--disable-background-networking', '--no-first-run',
     '--user-data-dir=' + profile, '--dump-dom', 'http://127.0.0.1:' + server.address().port + '/'],
   { windowsHide: true, timeout: 30000, maxBuffer: 4000000 }, (error, out) => {
     const result = out.match(/<title>([\s\S]*?)<\/title>/)?.[1];

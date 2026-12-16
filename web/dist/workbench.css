@@ -13,13 +13,15 @@
   --warn: #915208;
   --danger: #b93242;
   --wb-nav: #f5f6f8;
+  --wb-surface: var(--bg);
   --wb-panel: #f8f9fb;
   --wb-line: #d9e0e9;
   --wb-success: #e8f5ee;
   --wb-warning: #fff6e6;
   --wb-warning-line: #eac888;
   --wb-error: #fcecee;
-  --wb-shadow: 0 1px 2px #0000000d;
+  --wb-shadow: 0 1px 2px #10182808, 0 3px 10px #10182805;
+  --wb-composer-shadow: 0 2px 4px #10182806, 0 8px 26px #1018280a;
   --wb-pop-shadow: 0 8px 28px #00000020, 0 1px 4px #0000000d;
   /* 圆角三档，与 app.css 共用同一套令牌（6 / 10 / 14）。 */
   --r-sm: 6px;
@@ -66,6 +68,7 @@ body.bg-dark {
   --warn: #f0c480;
   --danger: #ff9ba5;
   --wb-nav: #181c24;
+  --wb-surface: var(--bg-elev);
   --wb-panel: #171b23;
   --wb-line: #394455;
   --wb-success: #1d352c;
@@ -73,6 +76,7 @@ body.bg-dark {
   --wb-warning-line: #695235;
   --wb-error: #3d262d;
   --wb-shadow: 0 1px 2px #0002, 0 6px 20px #0002;
+  --wb-composer-shadow: 0 2px 6px #0002, 0 8px 26px #0003;
   --wb-pop-shadow: 0 16px 50px #0008, 0 2px 8px #0004;
 }
 
@@ -111,7 +115,7 @@ body.bg-dark {
   flex: none;
 }
 .wb-icon:hover, .wb-stop:hover { color: var(--text); background: var(--bg-elev-2); }
-.wb-icon[aria-expanded="true"] { color: var(--text); box-shadow: inset 0 -1px var(--text-dim); }
+.wb-icon[aria-expanded="true"] { color: var(--text); background: var(--bg-elev-2); }
 .wb-icon.wb-text-button { width: auto; padding-inline: 8px; font-size: 12px; }
 #composer #perm-btn { gap: 6px; }
 #composer #perm-btn.perm-auto { color: var(--text); }
@@ -203,20 +207,42 @@ body.bg-dark {
   border-bottom: 1px solid var(--border);
 }
 .wb-inspector-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
-.wb-inspector-tabs { display: flex; gap: 3px; padding: 0 12px; flex: none; border-bottom: 1px solid var(--border); }
+/* Equal columns keep the selection aligned when counts or panel width change. */
+.wb-inspector-tabs {
+  position: relative;
+  display: flex;
+  flex: none;
+  margin: 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.wb-inspector-tabs::after {
+  content: "";
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  width: 25%;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  transform: translateX(var(--tab-offset, 0%)) scaleX(.58);
+  pointer-events: none;
+}
 .wb-inspector-tabs button {
-  padding: 8px 9px 9px;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 12px 0;
   border: 0;
-  border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--text-dim);
   font: inherit;
   font-size: 12px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
 }
-.wb-inspector-tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: currentColor; font-weight: 600; }
-.wb-inspector-tabs button:hover { color: var(--text); background: var(--bg-elev); }
+.wb-inspector-tabs button[aria-selected="true"] { color: var(--text); font-weight: 600; }
+.wb-inspector-tabs button:hover { color: var(--text); }
 #app .wb-inspector-tabs button:focus-visible { outline: 1px solid var(--text-dim); outline-offset: -4px; border-radius: var(--r-sm); }
 .wb-inspector-tabs span { font-variant-numeric: tabular-nums; padding-left: 2px; }
 .wb-inspector-content { min-height: 0; min-width: 0; flex: 1; padding: 15px 14px 24px; overflow: auto; overscroll-behavior: contain; }
@@ -424,7 +450,7 @@ body.bg-dark {
 
 @media (orientation: landscape) {
   #app { position: relative; padding: 0; }
-  #sidebar { width: 248px; max-width: min(34vw, 360px); gap: 16px; padding: 16px 12px 12px; border: 0; border-radius: 0; background: var(--wb-nav); }
+  #sidebar { width: 248px; max-width: min(34vw, 360px); gap: 18px; padding: 18px 12px 12px; border: 0; border-radius: 0; background: var(--wb-nav); }
   body.has-bg #sidebar { background: color-mix(in srgb, var(--wb-nav) 96%, transparent); }
   #sidebar > .sidebar-card:not(.sidebar-card-main) { order: 3; flex: none; padding: 4px 2px 0; }
   #sidebar > .sidebar-card:not(.sidebar-card-main) .sidebar-section-label { color: var(--text-dim); }
@@ -441,9 +467,17 @@ body.bg-dark {
   #sidebar .ws-name { font-weight: 620; }
   #sidebar .session-item { border: 1px solid transparent; min-height: 32px; align-items: center; border-radius: var(--r-md); }
   #sidebar .session-item::before { content: ''; display: inline-block; flex: none; width: 5px; height: 5px; margin-right: 7px; border-radius: 50%; background: var(--wb-line); vertical-align: middle; }
-  #sidebar .session-item.active { background: var(--bg-elev-2); color: var(--text); }
+  #sidebar .session-item.active {
+    background: var(--wb-surface);
+    border-color: var(--border);
+    box-shadow: var(--wb-shadow);
+    color: var(--text);
+    font-weight: 500;
+  }
+  #sidebar .ws-group .session-list { gap: 2px; padding-left: 18px; }
+  #sidebar .session-item:focus-within > .dots-btn { display: block; }
   #sidebar .session-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  #sidebar .session-item.active::before { background: var(--accent); }
+  #sidebar .session-item.active::before { background: var(--accent); scale: 1.25; }
   #sidebar .session-item.running::before { display: none; }
   #sidebar .session-item.awaiting::before { background: var(--warn); }
   #sidebar .session-item.awaiting .session-spin { color: var(--warn); }
@@ -451,7 +485,7 @@ body.bg-dark {
   #wb-hide-nav { margin-left: auto; }
   .wb-new-task { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border: 1px solid var(--wb-line); border-radius: var(--r-md); color: var(--text); background: var(--bg); text-align: left; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; box-shadow: var(--wb-shadow); }
   .wb-new-task svg { color: var(--accent); }
-  .wb-new-task:hover { color: var(--accent); border-color: var(--accent); }
+  .wb-new-task:hover { border-color: var(--text-dim); box-shadow: var(--wb-composer-shadow); }
   #app.wb-nav-collapsed #sidebar, #app.wb-nav-collapsed #drag-handle { display: none; }
   #drag-handle { width: 5px; margin: 0 -3px 0 -2px; z-index: 4; background: transparent; }
   #drag-handle .grip { display: none; }
@@ -474,22 +508,51 @@ body.bg-dark {
   .wb-approval-shortcut:hover { background: var(--wb-warning); }
 
   #main { --wb-column-width: min(calc(100% - clamp(32px, 6vw, 88px)), var(--wb-content), var(--composer-max-w, 760px)); }
-  .wb-welcome { flex: none; margin: auto auto 0; padding: 16px 0; width: var(--wb-column-width); display: block; }
+  .wb-welcome { flex: none; margin: auto auto 0; padding: clamp(12px, 2.5vh, 24px) 2px; width: var(--wb-column-width); display: block; }
   .wb-empty-tools { flex: 0 1 auto; display: block; width: var(--wb-column-width); min-height: 0; overflow-y: auto; margin: 0 auto auto; padding: 12px 0 16px; }
   .wb-workspace { display: flex; align-items: center; gap: 8px; max-width: 100%; min-height: 20px; color: var(--text-dim); font: 12px/1.5 var(--mono); }
   .wb-workspace > span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
   .wb-workspace svg { width: 15px; height: 15px; }
-  #wb-welcome-title { max-width: 100%; margin: 4px 0 0; color: var(--text); font-size: 24px; font-weight: 650; line-height: 1.35; }
+  #wb-welcome-title { max-width: 100%; margin: 8px 0 0; color: var(--text); font-size: clamp(23px, 2vw, 28px); font-weight: 600; line-height: 1.35; }
   #wb-choose-workspace { margin-top: 12px; }
-  .wb-suggestions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; }
-  .wb-suggestions > span { margin-right: 4px; color: var(--text-dim); }
-  .wb-suggestions button { min-height: 32px; padding: 4px 8px; border-radius: var(--r-sm); border: 0; background: transparent; color: var(--text); text-align: left; font: inherit; cursor: pointer; }
-  .wb-suggestions button:hover { color: var(--accent); background: var(--bg-elev); }
-  .wb-recent { margin-top: 16px; }
-  .wb-recent h3 { margin-bottom: 4px; }
-  #wb-recent-list { display: grid; gap: 3px; }
-  .wb-recent-item { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; padding: 6px 0; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--text); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
-  .wb-recent-item:hover { color: var(--accent); }
+  .wb-suggestions { padding: 2px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+  .wb-suggestions button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 32px;
+    padding: 5px 11px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    background: var(--bg);
+    color: var(--text-dim);
+    font: inherit;
+    cursor: pointer;
+  }
+  .wb-suggestions svg {
+    width: 15px; height: 15px;
+    fill: none; stroke: currentColor; stroke-width: 1.6;
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+  #app .wb-suggestions button:focus-visible { outline-offset: 0; }
+  .wb-suggestions button:hover { color: var(--text); background: var(--bg-elev); border-color: var(--wb-line); }
+  .wb-recent { margin-top: clamp(16px, 3vh, 28px); }
+  .wb-recent h3 { margin-bottom: 6px; }
+  #wb-recent-list { display: grid; gap: 2px; }
+  .wb-recent-item {
+    display: flex; align-items: center; gap: 10px;
+    min-width: 0; padding: 8px 10px;
+    border: 0; border-radius: var(--r-md);
+    background: transparent; color: var(--text);
+    font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+  }
+  .wb-recent-item::after {
+    content: ""; flex: none; margin: 0 4px 0 auto;
+    width: 6px; height: 6px; border: solid var(--text-dim); border-width: 1px 1px 0 0;
+    transform: rotate(45deg);
+  }
+  .wb-recent-item:is(:hover,:focus-visible) { background: var(--bg-elev); }
+  #app .wb-recent-item:focus-visible { outline-offset: -2px; }
   .wb-recent-item span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   #main.wb-empty-view #messages, #main.wb-empty-view #to-bottom { display: none; }
 
@@ -499,7 +562,7 @@ body.bg-dark {
      编辑时就地展开成输入框，取消 / 发送在右侧（见 ui.js 的 openInlineEditor）。 */
   #messages .msg-user { position: relative; display: flex; justify-content: flex-end; align-items: flex-start; gap: 6px; margin: 15px 0 10px; }
   #messages .msg-user:first-child { margin-top: 0; }
-  #messages .msg-user .bubble { max-width: min(78%, 640px); padding: 12px 15px; color: var(--text); background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--r-lg); }
+  #messages .msg-user .bubble { max-width: min(78%, 640px); padding: 12px 16px; color: var(--text); background: var(--bg-elev); border: 1px solid transparent; border-radius: var(--r-lg); }
   #messages .msg-user .edit-btn { position: static; z-index: auto; margin: 0; background: transparent; }
   #messages .msg-user.msg-steer .bubble { border-left: 3px solid var(--accent); }
   /* 编辑态：气泡展开成整行输入框 */
@@ -542,8 +605,17 @@ body.bg-dark {
 
   #composer-wrap, #composer-wrap.composer-centered { position: relative; z-index: 3; flex: 0 0 auto; inset: auto; width: var(--wb-column-width); margin: 0 auto; padding-bottom: 16px; transform: none !important; transition: none; }
   #main.wb-empty-view #composer-wrap { padding-bottom: 0; }
-  #composer { box-shadow: var(--wb-shadow); border-radius: var(--r-lg); }
-  #composer:focus-within { border-color: var(--accent); }
+  #composer {
+    background: var(--wb-surface);
+    border-color: var(--wb-line);
+    border-radius: 18px;
+    padding: 14px 16px 10px;
+    box-shadow: var(--wb-composer-shadow);
+  }
+  #composer:focus-within {
+    border-color: color-mix(in srgb, var(--accent) 50%, var(--wb-line));
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 7%, transparent), var(--wb-composer-shadow);
+  }
   #composer #model-btn { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 3px 7px; max-width: min(210px, 30vw); text-align: left; }
   #composer #model-name { order: -1; max-width: min(150px, 21vw); font-size: 12px; }
   #composer #model-level { color: var(--text-dim); font-size: 11px; }
@@ -570,14 +642,48 @@ body.bg-dark {
   .wb-approval .approval-time { margin-left: 0; }
 }
 
-.wb-icon, .wb-new-task, .wb-inspector-tabs button, .wb-inspector-row, .wb-suggestions button, #composer {
-  transition: background-color var(--wb-feedback) var(--wb-ease), color var(--wb-feedback) var(--wb-ease), border-color var(--wb-feedback) var(--wb-ease);
+@media (orientation: landscape) and (prefers-reduced-motion: no-preference) {
+  @supports (transition-behavior: allow-discrete) {
+    #sidebar {
+      transition: margin-left 210ms var(--wb-ease), opacity 160ms ease, visibility 210ms, display 210ms allow-discrete;
+    }
+    #app.wb-nav-collapsed #sidebar {
+      margin-left: var(--rail-offset);
+      opacity: 0;
+      pointer-events: none;
+      visibility: hidden;
+    }
+    @starting-style {
+      #app:not(.wb-nav-collapsed) #sidebar {
+        margin-left: var(--rail-offset, 0px);
+        opacity: 0;
+      }
+    }
+  }
 }
-
+@media (prefers-reduced-motion: no-preference) {
+  .wb-icon, .wb-new-task, .wb-inspector-tabs button, .wb-inspector-row,
+  .wb-suggestions button, .wb-recent-item, .wb-button, .wb-inline-btn,
+  #composer, #sidebar .session-item, #sidebar .session-item::before, .settings-nav .nav-item {
+    transition-property: background-color, color, border-color, box-shadow, scale;
+    transition-duration: var(--wb-feedback);
+    transition-timing-function: var(--wb-ease);
+  }
+  :is(.wb-icon,.wb-button,.wb-new-task,.wb-suggestions button,.wb-inline-btn):active:not(:disabled) { scale: .975; }
+  .wb-inspector-tabs::after { transition: transform 230ms var(--wb-ease); }
+  .wb-recent-item::after { transition: translate var(--wb-feedback) var(--wb-ease); }
+  .wb-recent-item:is(:hover,:focus-visible)::after { translate: 2px 0; }
+  .wb-welcome, .wb-inline-edit, .wb-exec-fold[open] > .wb-exec-fold-body {
+    animation: wb-enter 190ms var(--wb-ease);
+  }
+  .wb-empty-tools { animation: wb-enter 210ms 40ms var(--wb-ease) backwards; }
+  .settings-page.active { animation: wb-enter 180ms var(--wb-ease); }
+}
 @media (prefers-reduced-motion: reduce) {
   .wb-dialog[open] { animation: none; }
-  .wb-inspector, .wb-icon, .wb-new-task, .wb-inspector-tabs button, .wb-inspector-row, .wb-suggestions button, #composer { transition: none; }
+  .wb-inspector { transition: none; }
 }
+
 /* 历史消息就地编辑，桌面与移动端共用。 */
 #messages .msg-user.wb-editing .edit-btn { display: none; }
 #messages .msg-user.wb-editing .bubble {
@@ -654,125 +760,4 @@ body.wb-editing-message #composer-wrap { display: none; }
   font-size: 12px;
   line-height: 1.5;
   text-align: left;
-}
-
-/* Liquid Glass: retain native controls and their hit boxes. */
-:root {
-  --glass-tint: color-mix(in srgb, var(--accent) 11%, transparent);
-  --glass-rim: inset 0 0 0 1px #ffffff42, inset 0 0 7px #ffffff26,
-    0 2px 7px #102d4910;
-}
-#app #sidebar {
-  background: radial-gradient(ellipse at 0 0, var(--glass-tint), transparent 58%),
-    color-mix(in srgb, var(--wb-nav) 85%, transparent);
-  backdrop-filter: blur(18px) saturate(125%);
-}
-#app #composer {
-  background: color-mix(in srgb, var(--bg-elev) 86%, transparent);
-  backdrop-filter: blur(16px) saturate(120%);
-  box-shadow: var(--glass-rim), 0 6px 24px #102d4910;
-}
-#app #composer:focus-within { border-color: var(--accent); }
-
-.wb-inspector-tabs {
-  position: relative;
-  isolation: isolate;
-  margin: 4px 8px 10px;
-  padding: 4px;
-  gap: 0;
-  border: none;
-  border-radius: 24px;
-  background: var(--glass-tint);
-  box-shadow: var(--glass-rim);
-}
-.wb-inspector-tabs::before {
-  content: "";
-  position: absolute;
-  inset: 4px auto 4px 4px;
-  width: calc(25% - 2px);
-  z-index: -1;
-  border-radius: inherit;
-  background: linear-gradient(90deg, #ffffff69, transparent 17% 83%, #ffffff69),
-    color-mix(in srgb, var(--bg-elev) 65%, transparent);
-  box-shadow: inset 2px 0 4px #80e6ff66, inset -2px 0 4px #ffb2dd55, 0 2px 6px #14375218;
-  transform: translateX(var(--lens, 0%));
-  transition: transform 420ms cubic-bezier(.23,.88,.29,1.1), scale 260ms ease;
-  transform-origin: center;
-}
-.wb-inspector-tabs:has(:nth-child(2)[aria-selected=true]) { --lens: 100%; }
-.wb-inspector-tabs:has(:nth-child(3)[aria-selected=true]) { --lens: 200%; }
-.wb-inspector-tabs:has(:nth-child(4)[aria-selected=true]) { --lens: 300%; }
-.wb-inspector-tabs:has(button:active)::before { scale: 1 1.125; }
-.wb-inspector-tabs button {
-  flex: 1 1 0;
-  min-width: 0;
-  padding: 9px 0;
-  border: none;
-  border-radius: inherit;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.wb-inspector-tabs button:hover { background: transparent; }
-.wb-inspector-tabs button[aria-selected=true] { animation: lens-enter 420ms ease-out; }
-@keyframes lens-enter {
-  45% { scale: 1.125 1.04; text-shadow: -1px 0 #28d8ff99, 1px 0 #ff658588; }
-}
-@supports not selector(:has(*)) {
-  .wb-inspector-tabs::before { display: none; }
-  .wb-inspector-tabs button[aria-selected=true] { background: var(--bg-elev); }
-}
-
-#app .wb-suggestions button, #app .wb-icon {
-  background: var(--glass-tint);
-  box-shadow: var(--glass-rim);
-  backdrop-filter: blur(2.5px) saturate(114%);
-  border-radius: 14px;
-  transition: scale 260ms cubic-bezier(.2,1.6,.4,1), box-shadow 180ms;
-}
-#app :is(.wb-suggestions button,.wb-icon):active {
-  scale: .95;
-  box-shadow: var(--glass-rim), inset 0 0 10px #ffffff70;
-}
-/* Only illuminate facing edges, including when templates wrap. */
-#app .wb-suggestions button[data-glow] {
-  box-shadow: var(--glass-rim), inset var(--edge-x,0px) var(--edge-y,0px) 6px -3px var(--accent);
-}
-[data-glow=left] { --edge-x: 6px; }
-[data-glow=right] { --edge-x: -6px; }
-[data-glow=top] { --edge-y: 6px; }
-[data-glow=bottom] { --edge-y: -6px; }
-
-.bp-switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 3px; }
-.bp-switch .track {
-  box-shadow: var(--glass-rim), inset 0 1px 4px #12294533;
-  transition: background 500ms;
-}
-/* Two shrinking/growing drops joined by a narrowing neck at midpoint. */
-@property --drop {
-  syntax: "<percentage>";
-  inherits: false;
-  initial-value: 0%;
-}
-@supports (background: radial-gradient(circle, white 1px, transparent 2px)) {
-  .bp-switch .track::before {
-    width: 36px;
-    border-radius: 12px;
-    box-shadow: none;
-    --neck: min(var(--drop), 100% - var(--drop));
-    --bulge: calc(var(--neck) * .35);
-    background:
-      radial-gradient(circle 9px at 9px center, white calc(97% - var(--drop) + var(--bulge)), transparent calc(100% - var(--drop) + var(--bulge))),
-      radial-gradient(circle 9px at 27px center, white calc(var(--drop) * .97 + var(--bulge)), transparent calc(var(--drop) + var(--bulge))),
-      radial-gradient(ellipse 14px 7px at center, white var(--neck), transparent calc(var(--neck) * 1.4));
-    transition: --drop 500ms cubic-bezier(.4,0,.25,1);
-  }
-  .bp-switch input:checked + .track::before { --drop: 100%; transform: none; }
-}
-@media (prefers-reduced-motion: reduce) {
-  #app .wb-suggestions button, #app .wb-icon, .wb-inspector-tabs::before,
-  .wb-inspector-tabs button[aria-selected=true], .bp-switch .track, .bp-switch .track::before {
-    transition: none;
-    animation: none;
-    scale: none;
-  }
 }
