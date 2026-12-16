@@ -485,7 +485,29 @@
     });
     get('wb-hide-nav').addEventListener('click', () => toggleNav(true));
     get('wb-show-nav').addEventListener('click', () => toggleNav(false));
-    get('wb-empty-tools').querySelectorAll('[data-prompt]').forEach(function (suggestion) {
+    const templates = get('wb-empty-tools').querySelectorAll('[data-prompt]');
+    function clearGlow() {
+      templates.forEach(key => delete key.dataset.glow);
+    }
+    templates.forEach(function (suggestion) {
+      suggestion.addEventListener('pointerdown', event => {
+        if (!event.isPrimary || event.button !== 0) return;
+        clearGlow();
+        const a = suggestion.getBoundingClientRect();
+        templates.forEach(key => {
+          if (key === suggestion) return;
+          const b = key.getBoundingClientRect();
+          const sameRow = Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top);
+          const sameColumn = Math.min(a.right, b.right) > Math.max(a.left, b.left);
+          if (sameRow && Math.max(a.left - b.right, b.left - a.right) < 10)
+            key.dataset.glow = b.left < a.left ? 'right' : 'left';
+          else if (sameColumn && Math.max(a.top - b.bottom, b.top - a.bottom) < 10)
+            key.dataset.glow = b.top < a.top ? 'bottom' : 'top';
+        });
+      });
+      suggestion.addEventListener('pointerleave', clearGlow);
+      suggestion.addEventListener('pointerup', clearGlow);
+      suggestion.addEventListener('pointercancel', clearGlow);
       suggestion.addEventListener('click', () => actions.fillPrompt(suggestion.dataset.prompt));
     });
     const handle = get('wb-inspector-resize');

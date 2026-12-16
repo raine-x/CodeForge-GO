@@ -27,6 +27,23 @@ async function exercise() {
     if (!value) throw Error(label);
     count++;
   }
+  const lens = q('#wb-inspector-tabs');
+  check(getComputedStyle(lens, '::before').content !== 'none', 'glass lens');
+  q('#wb-tab-context').click();
+  check(getComputedStyle(lens).getPropertyValue('--lens').trim() === '300%', 'last tab lens');
+  q('#wb-tab-changes').click();
+  check(!getComputedStyle(lens).getPropertyValue('--lens'), 'first tab lens');
+  const group = q('#wb-empty-tools');
+  const wasHidden = group.hidden;
+  group.hidden = false;
+  group.style.cssText = 'display:block;width:540px';
+  const key = q('.wb-suggestions button');
+  key.dispatchEvent(new PointerEvent('pointerdown', { isPrimary: true }));
+  check(key.nextElementSibling.dataset.glow === 'left', 'facing edge');
+  key.dispatchEvent(new PointerEvent('pointercancel'));
+  check(!q('[data-glow]'), 'release edge');
+  group.hidden = wasHidden;
+  group.removeAttribute('style');
   renderSessions([{ id: 'a', title: 'Alpha', workspace: 'Demo' }]);
   q('.fold-btn').click();
   check(!q('.session-item'), 'collapse');
@@ -236,7 +253,7 @@ const server = http.createServer((req, res) => {
   res.setHeader('Content-Type', type + '; charset=utf-8');
   res.end(src);
 }).listen(0, '127.0.0.1', () => {
-  execFile(browser, ['--headless', '--disable-gpu', '--disable-background-networking', '--no-first-run',
+  execFile(browser, ['--headless', '--window-size=1366,900', '--disable-gpu', '--disable-background-networking', '--no-first-run',
     '--user-data-dir=' + profile, '--dump-dom', 'http://127.0.0.1:' + server.address().port + '/'],
   { windowsHide: true, timeout: 30000, maxBuffer: 4000000 }, (error, out) => {
     const result = out.match(/<title>([\s\S]*?)<\/title>/)?.[1];

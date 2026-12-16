@@ -655,3 +655,124 @@ body.wb-editing-message #composer-wrap { display: none; }
   line-height: 1.5;
   text-align: left;
 }
+
+/* Liquid Glass: retain native controls and their hit boxes. */
+:root {
+  --glass-tint: color-mix(in srgb, var(--accent) 11%, transparent);
+  --glass-rim: inset 0 0 0 1px #ffffff42, inset 0 0 7px #ffffff26,
+    0 2px 7px #102d4910;
+}
+#app #sidebar {
+  background: radial-gradient(ellipse at 0 0, var(--glass-tint), transparent 58%),
+    color-mix(in srgb, var(--wb-nav) 85%, transparent);
+  backdrop-filter: blur(18px) saturate(125%);
+}
+#app #composer {
+  background: color-mix(in srgb, var(--bg-elev) 86%, transparent);
+  backdrop-filter: blur(16px) saturate(120%);
+  box-shadow: var(--glass-rim), 0 6px 24px #102d4910;
+}
+#app #composer:focus-within { border-color: var(--accent); }
+
+.wb-inspector-tabs {
+  position: relative;
+  isolation: isolate;
+  margin: 4px 8px 10px;
+  padding: 4px;
+  gap: 0;
+  border: none;
+  border-radius: 24px;
+  background: var(--glass-tint);
+  box-shadow: var(--glass-rim);
+}
+.wb-inspector-tabs::before {
+  content: "";
+  position: absolute;
+  inset: 4px auto 4px 4px;
+  width: calc(25% - 2px);
+  z-index: -1;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #ffffff69, transparent 17% 83%, #ffffff69),
+    color-mix(in srgb, var(--bg-elev) 65%, transparent);
+  box-shadow: inset 2px 0 4px #80e6ff66, inset -2px 0 4px #ffb2dd55, 0 2px 6px #14375218;
+  transform: translateX(var(--lens, 0%));
+  transition: transform 420ms cubic-bezier(.23,.88,.29,1.1), scale 260ms ease;
+  transform-origin: center;
+}
+.wb-inspector-tabs:has(:nth-child(2)[aria-selected=true]) { --lens: 100%; }
+.wb-inspector-tabs:has(:nth-child(3)[aria-selected=true]) { --lens: 200%; }
+.wb-inspector-tabs:has(:nth-child(4)[aria-selected=true]) { --lens: 300%; }
+.wb-inspector-tabs:has(button:active)::before { scale: 1 1.125; }
+.wb-inspector-tabs button {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 9px 0;
+  border: none;
+  border-radius: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wb-inspector-tabs button:hover { background: transparent; }
+.wb-inspector-tabs button[aria-selected=true] { animation: lens-enter 420ms ease-out; }
+@keyframes lens-enter {
+  45% { scale: 1.125 1.04; text-shadow: -1px 0 #28d8ff99, 1px 0 #ff658588; }
+}
+@supports not selector(:has(*)) {
+  .wb-inspector-tabs::before { display: none; }
+  .wb-inspector-tabs button[aria-selected=true] { background: var(--bg-elev); }
+}
+
+#app .wb-suggestions button, #app .wb-icon {
+  background: var(--glass-tint);
+  box-shadow: var(--glass-rim);
+  backdrop-filter: blur(2.5px) saturate(114%);
+  border-radius: 14px;
+  transition: scale 260ms cubic-bezier(.2,1.6,.4,1), box-shadow 180ms;
+}
+#app :is(.wb-suggestions button,.wb-icon):active {
+  scale: .95;
+  box-shadow: var(--glass-rim), inset 0 0 10px #ffffff70;
+}
+/* Only illuminate facing edges, including when templates wrap. */
+#app .wb-suggestions button[data-glow] {
+  box-shadow: var(--glass-rim), inset var(--edge-x,0px) var(--edge-y,0px) 6px -3px var(--accent);
+}
+[data-glow=left] { --edge-x: 6px; }
+[data-glow=right] { --edge-x: -6px; }
+[data-glow=top] { --edge-y: 6px; }
+[data-glow=bottom] { --edge-y: -6px; }
+
+.bp-switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 3px; }
+.bp-switch .track {
+  box-shadow: var(--glass-rim), inset 0 1px 4px #12294533;
+  transition: background 500ms;
+}
+/* Two shrinking/growing drops joined by a narrowing neck at midpoint. */
+@property --drop {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+@supports (background: radial-gradient(circle, white 1px, transparent 2px)) {
+  .bp-switch .track::before {
+    width: 36px;
+    border-radius: 12px;
+    box-shadow: none;
+    --neck: min(var(--drop), 100% - var(--drop));
+    --bulge: calc(var(--neck) * .35);
+    background:
+      radial-gradient(circle 9px at 9px center, white calc(97% - var(--drop) + var(--bulge)), transparent calc(100% - var(--drop) + var(--bulge))),
+      radial-gradient(circle 9px at 27px center, white calc(var(--drop) * .97 + var(--bulge)), transparent calc(var(--drop) + var(--bulge))),
+      radial-gradient(ellipse 14px 7px at center, white var(--neck), transparent calc(var(--neck) * 1.4));
+    transition: --drop 500ms cubic-bezier(.4,0,.25,1);
+  }
+  .bp-switch input:checked + .track::before { --drop: 100%; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #app .wb-suggestions button, #app .wb-icon, .wb-inspector-tabs::before,
+  .wb-inspector-tabs button[aria-selected=true], .bp-switch .track, .bp-switch .track::before {
+    transition: none;
+    animation: none;
+    scale: none;
+  }
+}
