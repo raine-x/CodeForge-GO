@@ -548,7 +548,7 @@ body.bg-dark {
     position: absolute; z-index: -1; inset: auto 0 0 auto; pointer-events: none;
     width: 59%; max-height: 100%; color: var(--accent);
     mask-image: linear-gradient(to right, transparent, #000 35%, #000 85%, transparent);
-    opacity: .78;
+    opacity: .62;
   }
   #wb-welcome-title { margin: 0; color: var(--text); font-size: clamp(26px, 2.6vw, 36px); font-weight: 650; line-height: 1.22; letter-spacing: -.035em; }
   .wb-workspace {
@@ -748,6 +748,23 @@ body.bg-dark {
   to { transform: translateY(-6px); opacity: .21; }
 }
 @media (prefers-reduced-motion: no-preference) {
+  .wb-welcome {
+    transition: opacity 580ms ease-in-out;
+  }
+  @starting-style {
+    .wb-welcome:not([hidden]) { opacity: 0; }
+  }
+  @supports (transition-behavior: allow-discrete) {
+    .wb-welcome[hidden] {
+      position: absolute;
+      top: var(--welcome-top);
+      inset-inline: 0;
+      margin: 0 auto;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 340ms ease-out, display 340ms allow-discrete;
+    }
+  }
   .wb-landscape circle { animation: wb-sun 7s ease-in-out infinite alternate; }
   @supports (d: path("M0 0 L1 1")) {
     .wb-landscape path { animation: wb-ridge 8s ease-in-out var(--phase) infinite alternate; }
@@ -785,7 +802,7 @@ body.bg-dark {
   .wb-suggestions button:hover::after { opacity: 1; translate: 2px -2px; }
   .wb-recent-item::after { transition: translate var(--wb-feedback) var(--wb-ease); }
   .wb-recent-item:is(:hover,:focus-visible)::after { translate: 2px 0; }
-  .wb-welcome, .wb-inline-edit, .wb-exec-fold[open] > .wb-exec-fold-body {
+  .wb-inline-edit, .wb-exec-fold[open] > .wb-exec-fold-body {
     animation: wb-enter 190ms var(--wb-ease);
   }
   .wb-empty-tools { animation: wb-enter 210ms 40ms var(--wb-ease) backwards; }

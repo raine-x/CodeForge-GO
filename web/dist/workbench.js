@@ -159,8 +159,13 @@
       if (state.view.busy !== view.busy || state.view.changing !== view.changing || state.view.activeRoot !== view.activeRoot) refreshInspector();
       state.view = view;
       const empty = view.empty;
+      const welcome = get('wb-welcome');
+      // Pin the outgoing illustration before the conversation changes the flex layout.
+      if (!empty && !welcome.hidden && !reduceMotion.matches) {
+        welcome.style.setProperty('--welcome-top', welcome.offsetTop + 'px');
+      }
       main.classList.toggle('wb-empty-view', empty);
-      get('wb-welcome').hidden = !empty;
+      welcome.hidden = !empty;
       get('wb-empty-tools').hidden = !empty;
       get('wb-project').hidden = empty;
       get('wb-project').textContent = view.workspaceName || '工作台';

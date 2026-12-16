@@ -80,6 +80,17 @@ async function exercise() {
   }
   check(q('#composer').scrollWidth <= q('#composer').clientWidth, 'composer fits in pane');
   check(getComputedStyle(q('#input')).fontSize === getComputedStyle(q('#input-mirror')).fontSize, 'mirror font');
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches && CSS.supports('transition-behavior: allow-discrete')) {
+    hero.getAnimations().forEach(a => a.finish());
+    const top = hero.offsetTop;
+    hero.style.setProperty('--welcome-top', top + 'px');
+    hero.hidden = true;
+    check(getComputedStyle(hero).position === 'absolute' && hero.offsetTop === top, 'welcome exits in place');
+    const fade = hero.getAnimations().find(a => a.transitionProperty === 'opacity');
+    check(fade && getComputedStyle(hero).display !== 'none', 'welcome fades before hiding');
+    hero.getAnimations().forEach(a => a.finish());
+    check(getComputedStyle(hero).display === 'none', 'welcome hidden after fade');
+  }
   hero.hidden = heroHidden;
   q('#main').classList.toggle('wb-empty-view', viewBefore);
   const group = q('#wb-empty-tools');
