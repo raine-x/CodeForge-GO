@@ -516,12 +516,24 @@ body.bg-dark {
   }
   .wb-new-task {
     display: flex; align-items: center; gap: 10px;
-    width: 100%; padding: 11px 14px; border: 0; border-radius: 12px;
-    background: var(--text); color: var(--bg); box-shadow: var(--wb-shadow);
+    width: 100%; padding: 11px 14px; border: 1px solid #bfd6ff; border-radius: 12px;
+    background: #e3efff; color: var(--accent); box-shadow: var(--wb-shadow);
     font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
   }
   .wb-new-task svg { width: 18px; height: 18px; stroke-width: 2; }
-  .wb-new-task:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 85%, var(--accent)); }
+  .wb-new-task:hover:not(:disabled) {
+    background: #d4e6ff;
+    border-color: #9ec0ff;
+  }
+  body.bg-dark .wb-new-task {
+    background: color-mix(in srgb, var(--accent) 20%, var(--bg-elev));
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+    color: var(--accent);
+  }
+  body.bg-dark .wb-new-task:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 28%, var(--bg-elev));
+    border-color: color-mix(in srgb, var(--accent) 58%, var(--border));
+  }
   #app.wb-nav-collapsed #sidebar, #app.wb-nav-collapsed #drag-handle { display: none; }
   #drag-handle { width: 5px; margin: 0 -3px 0 -2px; z-index: 4; background: transparent; }
   #drag-handle .grip { display: none; }

@@ -42,8 +42,11 @@ async function exercise() {
 
   const tabs = q('#wb-inspector-tabs');
   q('#wb-toggle-inspector').click();
+  workbench.setContext({ used: 0, budget: 120000, window: 0, percent: 0, messages: 0, total_tokens: 0, model: 'Demo', cache_hit: 0, cache_miss: 0 });
   q('#wb-tab-changes').dispatchEvent(new KeyboardEvent('keydown', { key: 'End' }));
   check(document.activeElement === q('#wb-tab-context') && tabs.style.getPropertyValue('--tab-offset') === '300%', 'last tab indicator');
+  check(q('.wb-context .ctx-compress') && !q('#wb-inspector-content').textContent.includes('占满就自动把早期历史压成摘要'), 'context renders compression without formula note');
+  workbench.setContext(null);
   q('#wb-tab-changes').click();
   check(tabs.style.getPropertyValue('--tab-offset') === '0%' && q('#wb-tab-changes').getAttribute('aria-selected') === 'true', 'first tab indicator');
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -316,6 +319,7 @@ async function exercise() {
   const gsBtn = q('#wb-global-search');
   const ntBtn = q('#wb-new-task');
   check(gsBtn && ntBtn && gsBtn.getBoundingClientRect().bottom <= ntBtn.getBoundingClientRect().top, 'search above new task');
+  check(getComputedStyle(ntBtn).backgroundColor === 'rgb(227, 239, 255)', 'new task uses light-blue background');
   gsBtn.click();
   check(q('#search-overlay') && !q('#search-overlay').classList.contains('hidden') && document.activeElement === q('#gs-input'), 'open global search');
   const searchURLs = [];
@@ -384,7 +388,7 @@ async function exercise() {
   check(!q('#pinned-section').hidden && q('#pinned-section .wb-pinned-item[data-id="p-sess"]'), 'pinned section renders pinned session');
   check(q('#session-list > .ws-group')?.classList.contains('pinned'), 'pinned project sorts first');
   q('.session-item[data-id="u-norm"] > .pin-btn').click();
-  await new Promise(resolve => setTimeout(resolve, 0));
+  for (let i = 0; i < 20 && !q('#pinned-section .wb-pinned-item[data-id="u-norm"]'); i++) await Promise.resolve();
   check(pinCalls.some(c => c.url === '/api/sessions/pinned' && c.body.id === 'u-norm' && c.body.pinned === true), 'pin session button calls API');
   check(document.querySelectorAll('#pinned-section .wb-pinned-item').length === 2, 'pinned section updates immediately');
   await toggleWorkspacePin('/ws-a', true);

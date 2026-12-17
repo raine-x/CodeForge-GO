@@ -3247,6 +3247,17 @@ check('splitHighlightParts 正确转义正则特殊字符并高亮命中片段',
   hlSpecial.some(p => p.hit && p.text === '[0]') &&
   hlSpecial.map(p => p.text).join('') === '查看 (a.go) 与 [0] 行');
 
+group('新建任务浅蓝配色与检视上下文修复');
+const wbJsSrc = fs.readFileSync(path.join(DIST, 'workbench.js'), 'utf8');
+check('新建任务按钮在浅色与深色模式下使用浅蓝高亮配色',
+  /\.wb-new-task\s*\{[^}]*background:\s*#e3efff[^}]*color:\s*var\(--accent\)/.test(wbCss) &&
+  /body\.bg-dark\s+\.wb-new-task\s*\{/.test(wbCss));
+check('检视面板上下文区以 VNode 渲染压缩控件并在面板渲染前同步指示条偏移，且移除预算公式说明',
+  wbJsSrc.includes("return h('div', { class: 'wb-compression' }, actions.ctxCompressBox());") &&
+  !wbJsSrc.includes('this.base.appendChild(actions.ctxCompressBox())') &&
+  !wbJsSrc.includes('占满就自动把早期历史压成摘要') &&
+  wbJsSrc.indexOf("tabList.style.setProperty('--tab-offset'") < wbJsSrc.indexOf('render(h(panels[state.tab]'));
+
 console.log('\n' + '-'.repeat(52));
 if (failures.length) {
   console.log('失败 ' + failures.length + ' 项 / 通过 ' + passed + ' 项：');

@@ -99,7 +99,7 @@
       checkpoints: [], plan: [], context: null, tab: 'changes',
       change: null, command: '', restore: null, restoring: false
     };
-    const { h, render, Fragment, Component } = root.preact;
+    const { h, render, Fragment } = root.preact;
     let inspectorFrame = 0;
     let width = 420;
     let changeRequest = 0;
@@ -379,10 +379,8 @@
       }));
     }
 
-    // The compression control owns its in-flight request and event listeners.
-    class Compression extends Component {
-      componentDidMount() { this.base.appendChild(actions.ctxCompressBox()); }
-      render() { return h('div', { class: 'wb-compression' }); }
+    function Compression() {
+      return h('div', { class: 'wb-compression' }, actions.ctxCompressBox());
     }
 
     function Context() {
@@ -405,7 +403,6 @@
           h('i', { style: { width: Math.min(100, percent) + '%' } })),
         h('dl', { class: 'wb-context-metrics' }, rows.map(([key, value]) =>
           h('div', { key }, h('dt', null, key), h('dd', null, value)))),
-        note('压缩预算 = (上下文窗口 − 输出预留) × 压缩比例：占满就自动把早期历史压成摘要，窗口本身不会被写满。'),
         d.compressed && note('已有 ' + (d.summarized || 0) + ' 条历史并入上下文摘要。'),
         d.over_budget && !d.compressed ? note('正在自动压缩上下文…') : h(Compression, { key: state.view.id }));
     }
@@ -421,22 +418,22 @@
       const plans = get('wb-plan-count');
       plans.hidden = !state.plan.length;
       plans.textContent = state.plan.filter(t => t.status === 'completed').length + '/' + state.plan.length;
+      const tabChanged = content.dataset.tab !== state.tab;
+      const scroll = tabChanged ? 0 : content.scrollTop;
       for (const tab of tabs) {
         const active = tab.dataset.wbTab === state.tab;
         tab.setAttribute('aria-selected', String(active));
         tab.tabIndex = active ? 0 : -1;
         if (active) content.setAttribute('aria-labelledby', tab.id);
       }
-      const tabChanged = content.dataset.tab !== state.tab;
-      const scroll = tabChanged ? 0 : content.scrollTop;
+      if (tabChanged || !tabList.style.getPropertyValue('--tab-offset')) {
+        const index = tabs.findIndex(tab => tab.dataset.wbTab === state.tab);
+        tabList.style.setProperty('--tab-offset', Math.max(0, index) * 100 + '%');
+      }
       content.dataset.tab = state.tab;
       render(h(panels[state.tab] || Context, { files, key: state.view.id }), content);
       content.scrollTop = scroll;
-      if (tabChanged) {
-        const index = tabs.findIndex(tab => tab.dataset.wbTab === state.tab);
-        tabList.style.setProperty('--tab-offset', index * 100 + '%');
-        revealContent(content);
-      }
+      if (tabChanged) revealContent(content);
     }
 
     async function openDiff(file) {
