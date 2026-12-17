@@ -44,6 +44,9 @@ func writeErr(w http.ResponseWriter, status int, action string, err error) {
 	writeJSON(w, status, map[string]any{"error": errs.FriendlyOr(action, err)})
 }
 
+// Version 是服务端版本号，构建时可通过 -ldflags "-X codeforge/pkg/server.Version=..." 覆盖。
+var Version = "2.1.0"
+
 // handlePerm 查询 / 热切换权限模式（readonly/ask/auto）。
 //
 // GET  返回服务端当前生效的模式（前端每次展开弹层都实时拉取，不信本地缓存）；
@@ -66,11 +69,16 @@ func (s *Server) handlePerm(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效权限模式: " + body.Mode})
 			return
 		}
-		s.executor.Policy().SetMode(mode)
-		snap := s.withCfgWrite(func(c *config.Config) {
+		next := s.cfgSnapshot()
+		next.Security.PermissionMode = mode
+		if err := next.SaveState(); err != nil {
+			writeErr(w, http.StatusInternalServerError, "保存权限模式", err)
+			return
+		}
+		s.withCfgWrite(func(c *config.Config) {
 			c.Security.PermissionMode = mode
 		})
-		_ = snap.SaveState()
+		s.executor.Policy().SetMode(mode)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": mode})
 
 	default:
@@ -83,7 +91,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":   "ok",
 		"platform": platformName(),
-		"version":  "1.0.0",
+		"version":  Version,
 		"tools":    len(s.registry.Names()),
 	})
 }

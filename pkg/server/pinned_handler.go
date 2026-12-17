@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"strings"
 )
 
@@ -117,6 +118,9 @@ func (s *Server) handleWorkspacePinned(w http.ResponseWriter, r *http.Request) {
 			want = *body.Pinned
 		}
 		ws := strings.TrimSpace(*body.Workspace)
+		if ws != "" {
+			ws = filepath.Clean(ws)
+		}
 		ts, err := hist.SetWorkspacePinned(ws, want)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "更新项目置顶状态", err)
@@ -142,6 +146,9 @@ func (s *Server) handleWorkspacePinned(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ws := strings.TrimSpace(r.URL.Query().Get("workspace"))
+		if ws != "" {
+			ws = filepath.Clean(ws)
+		}
 		ts, err := hist.SetWorkspacePinned(ws, false)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "取消项目置顶", err)

@@ -14,10 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"codeforge/pkg/backend"
-	"codeforge/pkg/errs"
 	"codeforge/pkg/tools"
 )
 
@@ -51,20 +49,29 @@ type Snapshot struct {
 	ScopeApproved bool `json:"-"`
 }
 
-// 撤销栈的三个预算。缺一不可：
+// 撤销栈、路径锁与 CAS 读盘的预算上限。
 //
-//	maxUndo          条数。界面靠 UndoDepth 展示 remaining，用户对「撤销历史
-//	                 是有限的」已有预期。
-//	maxUndoBytes     内存总量。这是真正兜住 OOM 的那个上限。
+//	maxUndo           条数。界面靠 UndoDepth 展示 remaining，用户对「撤销历史
+//	                  是有限的」已有预期。
+//	maxUndoBytes      内存总量。这是真正兜住 OOM 的那个上限。
 //	maxUndoEntryBytes 单条留在内存里的上限 —— 没有它，一条 2 GB 的快照就能
-//	                 独自吃掉整个总预算，逐出会退化成「每次 push 都清空栈」。
+//	                  独自吃掉整个总预算，逐出会退化成「每次 push 都清空栈」。
 //	maxUndoSpillBytes 单个落盘副本的上限 —— 再大就连副本也不落。
+//	maxPathLocks      空闲路径锁缓存上限 —— 防止长期运行后 pathLockMap 无限膨胀。
+//	maxCASReadBytes   CAS 读盘单文件上限 —— 阻止把超大文件整份加载进内存引发 OOM。
 const (
 	defaultMaxUndo           = 100
 	defaultMaxUndoBytes      = 32 << 20 // 32 MiB
 	defaultMaxUndoEntryBytes = 1 << 20  // 1 MiB
 	defaultMaxUndoSpillBytes = 64 << 20 // 64 MiB
+	defaultMaxPathLocks      = 512
+	defaultMaxCASReadBytes   = int64(32 << 20) // 32 MiB
 )
+
+type pathLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
 
 // FS 是文件工具共享的工作区状态。
 //
@@ -89,16 +96,22 @@ type FS struct {
 	// 键是 sessionID + "\n" + path：不同会话读同一个文件是各自独立的事实。
 	readSeen   map[readKey]seenEntry
 	readQueues map[string]*list.List // 每个会话按最近登记时间排序，和 readSeen 共用 f.mu
-	// pathLocks 给每个规范路径一把互斥锁，用于 CAS 写入的临界区。
+	// pathLockMap 给每个规范路径一把带引用计数的互斥锁，用于 CAS 写入临界区。
 	//
-	// 用 sync.Map 而非普通 map：casWrite 持路径锁期间还要取 f.mu（读 readSeen），
-	// 若 pathLocks 由 f.mu 保护，就形成 f.mu → 路径锁 的顺序；
-	// 任何反向顺序都会死锁。sync.Map 的读路径不占全局锁，天然避免。
+	// 由独立的叶子锁 pathLocksMu 守护，**绝不**嵌套 f.mu：
+	// casWrite/casEdit/casRemove/restore 在持路径锁期间还要取 f.mu（读/刷指纹），
+	// 而 takeSnapshot 持 f.mu 时也会调 lockPath；因此 pathLocksMu 必须保持纯叶子锁语义
+	// （持 pathLocksMu 期间不取 entry.mu、也不取 f.mu）。
 	//
 	// ⚠️ 刻意**不下沉**到 Backend：锁序是 pathLock → f.mu，
 	// 跨对象无法表达这个顺序，接口层没有机制保证它不被违反 ——
 	// 一次「顺手把 lockPath 改成 be.Lock」的改动就会翻成反向顺序，死锁。
-	pathLocks sync.Map // path → *sync.Mutex
+	pathLocksMu  sync.Mutex
+	pathLockMap  map[string]*pathLockEntry
+	maxPathLocks int
+
+	// maxCASReadBytes 限制单次 CAS 读盘加载的最大字节数，避免超大文件 OOM。
+	maxCASReadBytes int64
 
 	// undoBytes 是当前撤销栈占用的内存字节（只计 Content，副本在磁盘上）。
 	// 与 undo / readSeen 同受 f.mu 守护。
@@ -146,6 +159,43 @@ func (f *FS) SetUndoLimits(maxCount int, maxBytes int64, maxEntry, maxSpill int)
 	if maxSpill > 0 {
 		f.maxUndoSpillBytes = maxSpill
 	}
+}
+
+// SetMaxPathLocks 设置空闲路径锁缓存上限（<=0 时恢复默认值），并立即清理多余空闲锁条目。
+func (f *FS) SetMaxPathLocks(n int) {
+	if n <= 0 {
+		n = defaultMaxPathLocks
+	}
+	f.pathLocksMu.Lock()
+	f.maxPathLocks = n
+	f.pruneIdlePathLocksToLocked(n, "", nil)
+	f.pathLocksMu.Unlock()
+}
+
+// PathLockCount 返回当前缓存在 pathLockMap 中的路径锁条目数。
+func (f *FS) PathLockCount() int {
+	f.pathLocksMu.Lock()
+	defer f.pathLocksMu.Unlock()
+	return len(f.pathLockMap)
+}
+
+// SetMaxCASReadBytes 设置 CAS 单文件读取上限（<=0 时恢复默认值 32 MiB）。
+func (f *FS) SetMaxCASReadBytes(limit int64) {
+	if limit <= 0 {
+		limit = defaultMaxCASReadBytes
+	}
+	f.mu.Lock()
+	f.maxCASReadBytes = limit
+	f.mu.Unlock()
+}
+
+func (f *FS) maxCASReadLimit() int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.maxCASReadBytes <= 0 {
+		return defaultMaxCASReadBytes
+	}
+	return f.maxCASReadBytes
 }
 
 // SetUndoSpillDir 指定副本目录。测试必须指向临时目录，
@@ -216,9 +266,12 @@ func NewGuard(be backend.Backend, root string) *FS {
 		maxUndoBytes:      defaultMaxUndoBytes,
 		maxUndoEntryBytes: defaultMaxUndoEntryBytes,
 		maxUndoSpillBytes: defaultMaxUndoSpillBytes,
+		maxPathLocks:      defaultMaxPathLocks,
+		maxCASReadBytes:   defaultMaxCASReadBytes,
 		spillDir:          undoSpillHome(),
 		undo:              map[string][]Snapshot{},
 		readSeen:          map[readKey]seenEntry{},
+		pathLockMap:       map[string]*pathLockEntry{},
 	}
 }
 
@@ -537,14 +590,6 @@ func (f *FS) OutsideScopePathCtx(ctx context.Context, args json.RawMessage) bool
 	return f.outsidePathCtx(ctx, p.Path)
 }
 
-// snapshot 在写入前记录文件快照，并（可选）上报给会话级检查点槽。
-//
-// 两条路径的分工：
-//   - 内存 undo 栈：进程内「撤销上一步」，会话结束即失效；
-//   - 检查点槽（ctx）：按 (会话, 步骤, 路径) 落库，支持跨重启、按步回滚，
-//     是「回退回某条用户消息之前」的基础（Plan.md #4）。
-//
-// 上报必须发生在写入之前：sink 拿到的是读出的旧内容，晚一步就只能读到新内容。
 // snapshot 记录一次「写入前」的状态，并（可选）上报给会话级检查点槽。
 //
 // before / existed 必须由**调用方**给出，且必须来自 CAS 临界区内读到的那份字节。
@@ -587,7 +632,7 @@ func (f *FS) snapshot(ctx context.Context, path string, before []byte, existed b
 		snap.Existed = true
 		switch {
 		case len(before) <= maxEntry:
-			// 内存层：绝大多数编辑走这条路，不产生任何磁盘副���
+			// 内存层：绝大多数编辑走这条路，不产生任何磁盘副本
 			snap.Content = before
 		case spillDir != "" && len(before) <= maxSpill:
 			// 落盘副本层。
@@ -875,9 +920,8 @@ func (f *FS) takeSnapshot(sessionID string, pred func(Snapshot) bool) (takenSnap
 	snap := bucket[idx]
 	// 摘除前先取该路径的锁：读副本时另一个 goroutine 可能正在为同一路径
 	// 压新快照并触发逐出删除副本。锁序 pathLock → f.mu，与 casWrite 同序。
-	pathMu := f.lockPath(snap.Path)
-	pathMu.Lock()
-	defer pathMu.Unlock()
+	unlock := f.lockPath(snap.Path)
+	defer unlock()
 
 	if len(bucket) == 1 {
 		delete(f.undo, sessionID)
@@ -927,9 +971,8 @@ func (f *FS) restore(taken takenSnapshot) (string, bool) {
 	//
 	// ⚠️ 落盘本身也必须在锁内，不能像原来那样把锁只用于取内容 ——
 	// 那样只是把「无锁写」换成「锁内读 + 无锁写」，窗口没变窄。
-	pathMu := f.lockPath(snap.Path)
-	pathMu.Lock()
-	defer pathMu.Unlock()
+	unlock := f.lockPath(snap.Path)
+	defer unlock()
 
 	// 围栏校验：撤销落盘目标必须仍位于对应工作区内（显式审批越界写入的除外）。
 	if !snap.ScopeApproved {
@@ -1174,28 +1217,132 @@ func (f *FS) removeReadLocked(key readKey) {
 	}
 }
 
-// requireReadSeen 是写操作的先读后写闸门，两道校验：
-//
-//  1. 本会话读过吗 —— 没读过就改，依据的是记忆里（多半是压缩后摘要里）
-//     的旧版本，整份文件会按记忆重排一遍，界面上就是 +2200/-2170。
-//  2. 读完之后内容变过吗 —— 变过就说明磁盘现状已不是模型看到的那份，
-//     此时的精确替换会覆盖掉这期间别人的改动。
-//
-// 两种情形不拦：
-//   - 目标文件不存在（新建）：没有可丢的旧内容；
-//   - 调用不在会话运行域内：无法判定「谁读过」，此时拦截只会让工具不可用。
 // ---------------------------------------------------------------------------
 // CAS 写入：把「读当前 → 比对 → 写」收进同一把按路径的锁
 // ---------------------------------------------------------------------------
 
-// lockPath 取出某路径的互斥锁，首次调用时创建。
+// lockPath 取出某路径的互斥锁并锁定，返回配套的解锁/释放引用闭包。
 //
-// 为什么不用一张普通 map：需要一个「按 key 懒创建」的结构，而 mutex 本身
-// 会被调用方持有，**不能**把 f.mu 一起带上（否则持路径锁时再取 f.mu
-// 就有死锁风险）。所以用 sync.Map —— 它的读路径不占全局锁。
-func (f *FS) lockPath(path string) *sync.Mutex {
-	v, _ := f.pathLocks.LoadOrStore(path, &sync.Mutex{})
-	return v.(*sync.Mutex)
+// 持锁期间引用计数 refs > 0，保证该条目不会被并发清理；
+// 解锁后若 refs 归零且条目数超出 maxPathLocks，自动清理空闲条目。
+func (f *FS) lockPath(path string) func() {
+	f.pathLocksMu.Lock()
+	if f.pathLockMap == nil {
+		f.pathLockMap = make(map[string]*pathLockEntry)
+	}
+	entry, ok := f.pathLockMap[path]
+	if !ok {
+		limit := f.maxPathLocks
+		if limit <= 0 {
+			limit = defaultMaxPathLocks
+		}
+		if len(f.pathLockMap) >= limit {
+			f.pruneIdlePathLocksToLocked(limit-1, "", nil)
+		}
+		entry = &pathLockEntry{}
+		f.pathLockMap[path] = entry
+	}
+	entry.refs++
+	f.pathLocksMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		f.releasePathLock(path, entry)
+	}
+}
+
+func (f *FS) releasePathLock(path string, entry *pathLockEntry) {
+	f.pathLocksMu.Lock()
+	defer f.pathLocksMu.Unlock()
+	entry.refs--
+	if entry.refs > 0 {
+		return
+	}
+	limit := f.maxPathLocks
+	if limit <= 0 {
+		limit = defaultMaxPathLocks
+	}
+	f.pruneIdlePathLocksToLocked(limit, path, entry)
+}
+
+// pruneIdlePathLocksToLocked 清理 refs <= 0 的空闲锁条目直到数量 <= target。
+// 调用方须持有 f.pathLocksMu；优先保留刚释放的 preferKeepPath 避免热点路径抖动。
+func (f *FS) pruneIdlePathLocksToLocked(target int, preferKeepPath string, preferKeepEntry *pathLockEntry) {
+	if target < 0 {
+		target = 0
+	}
+	if len(f.pathLockMap) <= target {
+		return
+	}
+	for k, e := range f.pathLockMap {
+		if k == preferKeepPath && e == preferKeepEntry {
+			continue
+		}
+		if e.refs <= 0 {
+			delete(f.pathLockMap, k)
+			if len(f.pathLockMap) <= target {
+				return
+			}
+		}
+	}
+	if len(f.pathLockMap) > target && preferKeepEntry != nil && preferKeepEntry.refs <= 0 {
+		if cur, ok := f.pathLockMap[preferKeepPath]; ok && cur == preferKeepEntry {
+			delete(f.pathLockMap, preferKeepPath)
+		}
+	}
+}
+
+func (f *FS) checkCASReadSize(path string, size int64) error {
+	limit := f.maxCASReadLimit()
+	if size > limit {
+		return fmt.Errorf("文件 %s 体积过大（%d 字节，超过 CAS 单文件读取上限 %d 字节），拒绝加载以避免内存溢出",
+			path, size, limit)
+	}
+	return nil
+}
+
+// statCASRead 在真正 ReadFile 之前先检查目标类型和文件体积。
+func (f *FS) statCASRead(path string) (backend.Info, bool, error) {
+	info, err := f.backend().Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return backend.Info{}, false, nil
+		}
+		return backend.Info{}, false, err
+	}
+	if info.IsDir {
+		return info, true, fmt.Errorf("目标路径是目录，无法读写: %s", path)
+	}
+	if err := f.checkCASReadSize(path, info.Size); err != nil {
+		return info, true, err
+	}
+	return info, true, nil
+}
+
+// readCASChecked 在 CAS 临界区内先做大小守卫再读盘，防止把超大文件整份加载进内存。
+func (f *FS) readCASChecked(path string, requireExist bool) ([]byte, bool, error) {
+	_, existed, err := f.statCASRead(path)
+	if err != nil {
+		return nil, existed, err
+	}
+	if !existed {
+		if requireExist {
+			return nil, false, os.ErrNotExist
+		}
+		return nil, false, nil
+	}
+	data, readErr := f.backend().ReadFile(path)
+	if readErr != nil {
+		if !requireExist && errors.Is(readErr, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, readErr
+	}
+	if err := f.checkCASReadSize(path, int64(len(data))); err != nil {
+		return nil, true, err
+	}
+	return data, true, nil
 }
 
 // casWrite 在「内容仍与调用方看到的一致」的前提下原子写入，返回写入前的内容。
@@ -1207,13 +1354,14 @@ func (f *FS) lockPath(path string) *sync.Mutex {
 // 返回值是「写入前的实际内容」，让调用方做改动行数统计时不必再读一次盘
 // —— 那些读已经不在临界区里，值可能过期。
 func (f *FS) casWrite(ctx context.Context, path string, existed bool, next []byte) ([]byte, error) {
-	mu := f.lockPath(path)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := f.lockPath(path)
+	defer unlock()
 
-	// —— 临界区：读当前 ——
-	cur, readErr := f.backend().ReadFile(path)
-	nowExists := readErr == nil
+	// —— 临界区：先 Stat 防大文件 OOM，再读当前 ——
+	cur, nowExists, readErr := f.readCASChecked(path, false)
+	if readErr != nil {
+		return nil, readErr
+	}
 
 	if nowExists != existed {
 		if existed {
@@ -1238,6 +1386,75 @@ func (f *FS) casWrite(ctx context.Context, path string, existed bool, next []byt
 		return nil, err
 	}
 	return cur, nil
+}
+
+// casEdit 在同一把路径锁内完成「读当前 → 校验 → 替换 → 原子写」。
+//
+// 为什么不能拆成「读 → 算 updated → 写」三步（改造前就是这样）：
+// updated 是从**读到的内容**算出来的，而写发生在之后。若中途有别人改动，
+// 我们会拿着基于旧内容算出的结果去覆盖 —— 而且 applyPairs 很可能匹配失败
+// 或匹配到错误位置。校验放在写之前只能证明「写之前没变过」，不能证明
+// 「我算 updated 时看到的就是我要覆盖的那份」。
+//
+// 收进一个临界区后，「我编辑的对象」与「我校验的对象」是同一份字节。
+func (f *FS) casEdit(ctx context.Context, path string, pairs []editPair) (updated string, count int, before []byte, err error) {
+	unlock := f.lockPath(path)
+	defer unlock()
+
+	data, _, readErr := f.readCASChecked(path, true)
+	if readErr != nil {
+		return "", 0, nil, readErr
+	}
+	// edit_file 只处理已存在的文件；这里要求 existed=true，
+	// 顺带把「文件刚被别人删了」也纳入同一套拒绝逻辑。
+	if err := f.casCheckReadGate(ctx, path, data, true); err != nil {
+		return "", 0, nil, err
+	}
+	updated, count, err = applyPairs(string(data), pairs)
+	if err != nil {
+		return "", 0, nil, err
+	}
+	if err := f.atomicWriteFileAt(path, []byte(updated), 0o644); err != nil {
+		return "", 0, nil, err
+	}
+	return updated, count, data, nil
+}
+
+// casRemove 在同一把路径锁内完成「确认存在 → 校验读门禁 → 快照 → 删除」。
+//
+// 改造前是 os.Stat 之后 os.Remove，中间有窗口；而且**完全没有读门禁** ——
+// 删一个没读过的文件与覆盖它是同一类丢数据，且更不可逆。
+func (f *FS) casRemove(ctx context.Context, path string) error {
+	unlock := f.lockPath(path)
+	defer unlock()
+
+	info, err := f.backend().Stat(path)
+	if err != nil {
+		return tools.NewErrStaleContent(path,
+			"删除时发现该文件已不存在（可能刚被别人删了或重命名）。请先 read_file 确认现状。")
+	}
+	if info.IsDir {
+		return fmt.Errorf("delete_file 不支持删除目录: %s", path)
+	}
+	if err := f.checkCASReadSize(path, info.Size); err != nil {
+		return err
+	}
+	cur, err := f.backend().ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("无法确认 %s 的内容：%w", path, err)
+	}
+	if err := f.checkCASReadSize(path, int64(len(cur))); err != nil {
+		return err
+	}
+	if err := f.casCheckReadGate(ctx, path, cur, true); err != nil {
+		return err
+	}
+	// 快照必须在删除前记，且记的是刚在锁内读到的内容。
+	f.snapshot(ctx, path, cur, true)
+	if err := f.backend().Remove(path); err != nil {
+		return err
+	}
+	return nil
 }
 
 // casCheckReadGate 是 CAS 内部的前置条件检查，**必须在临界区内调用**。
@@ -1292,19 +1509,6 @@ func (f *FS) atomicWriteFileAt(path string, data []byte, perm os.FileMode) error
 	return f.backend().WriteFile(path, data, perm)
 }
 
-// requireReadSeen 已删除。
-//
-// 它是 CAS 之前的读门禁：先读盘比对指纹，再在**之后**写 —— 两步之间有窗口。
-// 它的全部职责现已由 casCheckReadGate 承担，且后者严格更强：
-//
-//	- 在按路径的锁内调用，比对用的就是写前那次读的内容（不重复读盘）；
-//	- 多一道断言「文件仍存在/仍不存在」与调用方判断一致；
-//	- 返回 ErrStaleContent 而非普通 error，审计与界面能分开处理。
-//
-// 它长期零调用却仍在文件里，是个陷阱：注释写着「保留给只需要检查的场景」，
-// 读代码的人会以为存在这样一条「只检查不写」的路径，并据此写出有窗口的代码。
-// 保留死代码的成本正是这种误导。
-
 // ForgetReads 作废该会话的全部阅读登记（实现 tools.ReadGate，由压缩路径调用）。
 //
 // 原文一旦被挤出送模视图，「这个会话读过它」就不再是事实了：此时放任模型
@@ -1318,871 +1522,6 @@ func (f *FS) ForgetReads(sessionID string) {
 		}
 		delete(f.readQueues, sessionID)
 	}
-}
-
-// ---------------------------------------------------------------------------
-// read_file
-// ---------------------------------------------------------------------------
-
-// 读取窗口的限幅参数。
-const (
-	// defaultReadLines 是单次读取的最大行数。
-	defaultReadLines = 2000
-	// maxReadBytes 是 read_file 自身返回值的字节上限。
-	//
-	// 它必须明显低于执行器的输出限幅（默认 32KiB）：撞到这里由本工具收尾，
-	// 并明确告诉模型「共多少行、读到第几行、怎么接着读」；
-	// 若放任长度长到限幅以上，执行器会按**字节位置**硬切一刀，模型拿到的
-	// 是一份悄悄少了一截的文件原文 —— 凭这份残本再整体覆盖写回，
-	// 尾部内容就静默丢了。
-	maxReadBytes = 24 * 1024
-	// maxLineRunes 是单行长度上限：压缩过的 JS/CSS 一行可达数百 KB，
-	// 单行就足以吃满整个上下文窗口。
-	maxLineRunes = 2000
-)
-
-// numberLines 把文本渲染成带行号的视图（cat -n 风格），并按 [start, end] 截取。
-//
-// 行号是精确替换的锚点：模型只有在「第 1234 行写着什么」这个坐标系里，
-// 才能在几百行的文件里准确定位到要改的那一处；没有锚点时它只能整体重写。
-// 返回实际读到的末行号；末行号小于 total 即说明还有内容未读。
-func numberLines(content string, start, end int) (text string, last, total int, lineTooLong int) {
-	lines := splitLines(content) // 已兼容 CRLF、丢弃末尾空行
-	total = len(lines)
-	if start < 1 {
-		start = 1
-	}
-	if start > total {
-		return "", 0, total, 0
-	}
-	if end > total {
-		end = total
-	}
-
-	var sb strings.Builder
-	written := 0
-	for i := start - 1; i < end; i++ {
-		line := lines[i]
-		if n := utf8.RuneCountInString(line); n > maxLineRunes {
-			line = string([]rune(line)[:maxLineRunes]) + fmt.Sprintf("…（本行共 %d 字，已截断）", n)
-			if lineTooLong == 0 {
-				lineTooLong = i + 1
-			}
-		}
-		rendered := fmt.Sprintf("%6d\t%s\n", i+1, line)
-		if written+len(rendered) > maxReadBytes {
-			// 字节预算用尽：就此收尾，交给调用方提示续读位置。
-			break
-		}
-		written += len(rendered)
-		sb.WriteString(rendered)
-		last = i + 1
-	}
-	return sb.String(), last, total, lineTooLong
-}
-
-// readWindow 把入参行范围归一为「本工具能够返回」的窗口。
-// 只给 start_line 时向后取满一个窗口；什么都不给时取首个窗口。
-func readWindow(startLine, endLine int) (start, end int) {
-	start = startLine
-	if start < 1 {
-		start = 1
-	}
-	end = endLine
-	if end <= 0 || end > start+defaultReadLines-1 {
-		end = start + defaultReadLines - 1
-	}
-	return start, end
-}
-
-// ReadFileTool 读取文件内容。
-type ReadFileTool struct{ fs *FS }
-
-// NewReadFileTool 构造 read_file 工具。
-func NewReadFileTool(fs *FS) *ReadFileTool { return &ReadFileTool{fs: fs} }
-
-// Name 实现 tools.Tool。
-func (t *ReadFileTool) Name() string { return "read_file" }
-
-// Description 实现 tools.Tool。
-func (t *ReadFileTool) Description() string {
-	return "按行读取文件，每行以「行号 + 制表符」前缀标注（cat -n 风格）。" +
-		"单次最多返回 2000 行，未读满时用 start_line 继续；" +
-		"对 .docx / .pptx / .xlsx / .pdf 等文档会自动提取其中的文字（PDF 仅文本型，扫描件无法提取）。" +
-		"编辑文件时请从这些行号定位目标片段，old_string 仍需逐字照抄（不含行号前缀）。"
-}
-
-// InputSchema 实现 tools.Tool。
-func (t *ReadFileTool) InputSchema() json.RawMessage {
-	return tools.NewSchema().
-		Str("path", "文件路径（相对工作区或绝对路径，必须位于工作区内）", true).
-		Int("start_line", "起始行号，1-based，可选（默认从第 1 行）", false).
-		Int("end_line", "结束行号，1-based，含端点，可选（单次上限 2000 行）", false).
-		Build()
-}
-
-// IsReadOnly 声明只读。
-func (t *ReadFileTool) IsReadOnly() bool { return true }
-
-// Metadata 声明副作用等级。
-func (t *ReadFileTool) Metadata() tools.Metadata {
-	return tools.Metadata{SideEffect: tools.SideEffectNone}
-}
-
-// OutsideScope 实现 tools.ScopeChecker。
-func (t *ReadFileTool) OutsideScope(args json.RawMessage) bool { return t.fs.OutsideScopePath(args) }
-
-// OutsideScopeCtx 实现 tools.ScopeCheckerCtx。
-func (t *ReadFileTool) OutsideScopeCtx(ctx context.Context, args json.RawMessage) bool {
-	return t.fs.OutsideScopePathCtx(ctx, args)
-}
-
-// Execute 实现 tools.Tool。
-func (t *ReadFileTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
-	if r := t.fs.noWorkspaceCtx(ctx); r != nil {
-		return r, nil
-	}
-	var p struct {
-		Path      string `json:"path"`
-		StartLine int    `json:"start_line"`
-		EndLine   int    `json:"end_line"`
-	}
-	if err := json.Unmarshal(args, &p); err != nil {
-		return tools.Err("参数解析失败: %v", err), nil
-	}
-	path, err := t.fs.ResolveCheckedCtx(ctx, p.Path)
-	if err != nil {
-		return tools.Err("%s", errs.FriendlyOr("读取文件", err)), nil
-	}
-	data, err := t.fs.backend().ReadFile(path)
-	if err != nil {
-		return tools.Err("读取文件失败: %v", err), nil
-	}
-
-	content := string(data)
-	extracted := false
-	// 多格式文档（docx/pptx/xlsx/pdf）：自动提取文字后再按行窗口截取。
-	// 提取失败（扫描件 PDF、损坏的包等）把错误如实回给模型，不降级为乱码。
-	if text, ok, exErr := extractDocText(data, p.Path); ok {
-		if exErr != nil {
-			return tools.Err("文档文字提取失败: %v", exErr), nil
-		}
-		content, extracted = text, true
-	}
-	// 只有「看到的就是文件本身」才算读过：文档提取出的是残缺正文，
-	// 拿它当依据写回原文件同样是在赌。
-	if !extracted {
-		t.fs.markReadSeen(ctx, path, data)
-	}
-
-	start, end := readWindow(p.StartLine, p.EndLine)
-	text, last, total, longLine := numberLines(content, start, end)
-
-	meta := map[string]any{"path": path, "bytes": len(data), "total_lines": total}
-	if extracted {
-		meta["extracted"] = true
-	}
-	switch {
-	case total == 0:
-		return tools.OkMeta("（文件为空）", meta), nil
-	case last == 0:
-		// 起始行越界：明确告知文件真实长度，避免模型反复往后探。
-		return tools.OkMeta(fmt.Sprintf(
-			"（第 %d 行已超出文件末尾，该文件共 %d 行）", start, total), meta), nil
-	}
-	if longLine > 0 {
-		text += fmt.Sprintf("（注意：第 %d 行超长已截断，该行无法用于精确替换的原文比对。）\n", longLine)
-	}
-	if last < total {
-		text += fmt.Sprintf("（该文件共 %d 行，本次返回第 %d-%d 行；剩余 %d 行未读，需要时用 start_line=%d 继续。）",
-			total, start, last, total-last, last+1)
-		meta["truncated"] = true
-	}
-	meta["from"], meta["to"] = start, last
-	return tools.OkMeta(text, meta), nil
-}
-
-// ---------------------------------------------------------------------------
-// list_dir
-// ---------------------------------------------------------------------------
-
-// ListDirTool 列出目录内容。
-type ListDirTool struct{ fs *FS }
-
-// NewListDirTool 构造 list_dir 工具。
-func NewListDirTool(fs *FS) *ListDirTool { return &ListDirTool{fs: fs} }
-
-// Name 实现 tools.Tool。
-func (t *ListDirTool) Name() string { return "list_dir" }
-
-// Description 实现 tools.Tool。
-func (t *ListDirTool) Description() string {
-	return "列出目录下的文件与子目录（名称 / 类型 / 大小）。"
-}
-
-// InputSchema 实现 tools.Tool。
-func (t *ListDirTool) InputSchema() json.RawMessage {
-	return tools.NewSchema().
-		Str("path", "目录路径（相对工作区或绝对路径，必须位于工作区内），留空表示工作区根目录", false).
-		Bool("recursive", "是否递归列出（默认 false）", false).
-		Build()
-}
-
-// IsReadOnly 声明只读。
-func (t *ListDirTool) IsReadOnly() bool { return true }
-
-// Metadata 声明副作用等级。
-func (t *ListDirTool) Metadata() tools.Metadata {
-	return tools.Metadata{SideEffect: tools.SideEffectNone}
-}
-
-// OutsideScope 实现 tools.ScopeChecker。
-func (t *ListDirTool) OutsideScope(args json.RawMessage) bool { return t.fs.OutsideScopePath(args) }
-
-// OutsideScopeCtx 实现 tools.ScopeCheckerCtx。
-func (t *ListDirTool) OutsideScopeCtx(ctx context.Context, args json.RawMessage) bool {
-	return t.fs.OutsideScopePathCtx(ctx, args)
-}
-
-type dirEntry struct {
-	Name  string `json:"name"`
-	Path  string `json:"path"`
-	IsDir bool   `json:"is_dir"`
-	Size  int64  `json:"size"`
-}
-
-// Execute 实现 tools.Tool。
-func (t *ListDirTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
-	if r := t.fs.noWorkspaceCtx(ctx); r != nil {
-		return r, nil
-	}
-	var p struct {
-		Path      string `json:"path"`
-		Recursive bool   `json:"recursive"`
-	}
-	if err := json.Unmarshal(args, &p); err != nil {
-		return tools.Err("参数解析失败: %v", err), nil
-	}
-	dir, err := t.fs.ResolveCheckedCtx(ctx, p.Path)
-	if err != nil {
-		return tools.Err("%s", errs.FriendlyOr("列出目录", err)), nil
-	}
-
-	entries := make([]dirEntry, 0, 64)
-	be := t.fs.backend()
-
-	// 遍历交给 Backend：远程后端一次远端命令就能完成，
-	// 放在工具层就等于默认「本地遍历」实现，远程必然退化成几千次往返。
-	//
-	// 两条分支的失败语义**不同**（递归吞错 / 非递归 fail-fast），
-	// 由 backendContract 逐条钉住 —— 这是既有行为，不是疏漏。
-	raw, err := be.List(dir, backend.ListOptions{
-		Recursive: p.Recursive,
-		SkipDirs:  skipDirSet(),
-	})
-	if err != nil {
-		return tools.Err("%s", errs.FriendlyOr("列出目录", err)), nil
-	}
-	for _, e := range raw {
-		entries = append(entries, dirEntry{
-			Name:  e.Info.Name,
-			Path:  e.Path,
-			IsDir: e.Info.IsDir,
-			Size:  e.Info.Size,
-		})
-	}
-
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].IsDir != entries[j].IsDir {
-			return entries[i].IsDir
-		}
-		return entries[i].Name < entries[j].Name
-	})
-	return tools.OkMeta(entries, map[string]any{"dir": dir, "count": len(entries)}), nil
-}
-
-// skipDirSet 构造当前跳目录集合的快照。
-//
-// 返回新 map 而不是共享 backend.DefaultSkipDirs：后端可能往里写
-// （远程后端会追加自己的跳过项），共享会污染全局默认值。
-func skipDirSet() map[string]bool {
-	out := make(map[string]bool, len(backend.DefaultSkipDirs))
-	for k, v := range backend.DefaultSkipDirs {
-		out[k] = v
-	}
-	return out
-}
-
-// ---------------------------------------------------------------------------
-// write_file
-// ---------------------------------------------------------------------------
-
-// WriteFileTool 写入（覆盖）文件。
-type WriteFileTool struct{ fs *FS }
-
-// NewWriteFileTool 构造 write_file 工具。
-func NewWriteFileTool(fs *FS) *WriteFileTool { return &WriteFileTool{fs: fs} }
-
-// Metadata 声明副作用等级。
-func (t *WriteFileTool) Metadata() tools.Metadata {
-	return tools.Metadata{SideEffect: tools.SideEffectWrite}
-}
-
-// Name 实现 tools.Tool。
-func (t *WriteFileTool) Name() string { return "write_file" }
-
-// Description 实现 tools.Tool。
-func (t *WriteFileTool) Description() string {
-	return "整体覆盖写入文件：只在创建新文件或确需重写整份内容时使用（覆盖已有文件时，本会话内必须先读过它）。" +
-		"修改已有文件的局部内容一律用「编辑文件」的精确替换（多处改动就一次提交多处替换），" +
-		"覆盖式写入会把整份文件重新计算一遍差异（返回里会给出 +N/-M）。"
-}
-
-// InputSchema 实现 tools.Tool。
-func (t *WriteFileTool) InputSchema() json.RawMessage {
-	return tools.NewSchema().
-		Str("path", "文件路径", true).
-		Str("content", "要写入的完整内容；清空文件请显式传空串，省略该字段会被拒绝", true).
-		Build()
-}
-
-// PreviewDiff 返回本次写入的 Unified Diff。
-func (t *WriteFileTool) PreviewDiff(args json.RawMessage) (string, error) {
-	return t.PreviewDiffCtx(context.Background(), args)
-}
-
-// PreviewDiffCtx 按会话工作区返回本次写入的 Unified Diff。
-func (t *WriteFileTool) PreviewDiffCtx(ctx context.Context, args json.RawMessage) (string, error) {
-	var p struct {
-		Path    string `json:"path"`
-		Content string `json:"content"`
-	}
-	if err := json.Unmarshal(args, &p); err != nil {
-		return "", err
-	}
-	// 与 Execute 同一道守门：未选工作区时 Resolve 会返回进程 CWD 下的相对路径。
-	// PreviewDiff 只在审批时调，但审批卡片展示的正是待写路径 ——
-	// 漏了这道守卫，用户看到的是一份指向 CWD 的 diff。
-	if t.fs.noWorkspaceCtx(ctx) != nil {
-		return "", errors.New("未选择工作区，无法预览 diff")
-	}
-	path, err := t.fs.ResolveCheckedCtx(ctx, p.Path)
-	if err != nil {
-		return "", err
-	}
-	old, _ := t.fs.backend().ReadFile(path)
-	return UnifiedDiff(path, path, string(old), p.Content), nil
-}
-
-// OutsideScope 实现 tools.ScopeChecker。
-func (t *WriteFileTool) OutsideScope(args json.RawMessage) bool { return t.fs.OutsideScopePath(args) }
-
-// OutsideScopeCtx 实现 tools.ScopeCheckerCtx。
-func (t *WriteFileTool) OutsideScopeCtx(ctx context.Context, args json.RawMessage) bool {
-	return t.fs.OutsideScopePathCtx(ctx, args)
-}
-
-// ForgetReads 实现 tools.ReadGate（与 edit_file 共用同一份 FS 登记表）。
-func (t *WriteFileTool) ForgetReads(sessionID string) { t.fs.ForgetReads(sessionID) }
-
-// Execute 实现 tools.Tool。
-func (t *WriteFileTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
-	if r := t.fs.noWorkspaceCtx(ctx); r != nil {
-		return r, nil
-	}
-	var p struct {
-		Path    string  `json:"path"`
-		Content *string `json:"content"`
-	}
-	if err := json.Unmarshal(args, &p); err != nil {
-		return tools.Err("参数解析失败: %v", err), nil
-	}
-	if p.Path == "" {
-		return tools.Err("path 不能为空"), nil
-	}
-	// 区分「显式清空」与「漏传 content」：后者会把已有文件静默抹成空文件。
-	if p.Content == nil {
-		return tools.Err("缺少 content 参数：不写入任何内容。确需清空文件请显式传 content=\"\""), nil
-	}
-	content := *p.Content
-	path, err := t.fs.ResolveCheckedCtx(ctx, p.Path)
-	if err != nil {
-		return tools.Err("%s", errs.FriendlyOr("写入文件", err)), nil
-	}
-	// 这里只需要知道「目标是否已存在」。刻意不取内容：CAS 内部会在临界区里
-	// 读一次并把旧内容一并返回，早先这里再读一份纯属浪费，且那次读不在临界区
-	// 里、值可能已经过期。
-	//
-	// 用 ReadFile 而非 Stat 探测存在性：目标是目录时 Stat 会成功，
-	// 而 ReadFile 失败 —— 后者才是「不是可写文件」的正确判据。
-	_, readErr := t.fs.backend().ReadFile(path)
-	existed := readErr == nil
-	// 全部收进同一把按路径的锁里：读当前 → 比对 → 原子写。
-	// 返回的 before 是临界区内读到的真实旧内容，直接用于改动行数统计 ——
-	// 早先这里另开一次 os.ReadFile，那次读已经不在临界区里，值可能过期。
-	before, casErr := t.fs.casWrite(ctx, path, existed, []byte(content))
-	if casErr != nil {
-		return tools.Err("%s", casErr), nil
-	}
-	undoNote := t.fs.snapshot(ctx, path, before, existed)
-	t.fs.markReadSeen(ctx, path, []byte(content))
-	out := map[string]any{"path": path, "bytes": len(content), "created": !existed}
-	if undoNote != "" {
-		out["undo_note"] = undoNote
-	}
-	if existed {
-		added, removed := LineChurn(string(before), content)
-		out["added"], out["removed"] = added, removed
-		out["lines_before"], out["lines_after"] = len(splitLines(string(before))), len(splitLines(content))
-		if hint := overwriteHint(string(before), content, added, removed); hint != "" {
-			out["hint"] = hint
-		}
-	}
-	return tools.OkMeta(out, map[string]any{"path": path}), nil
-}
-
-// overwriteChurnPercent 是「整文件覆盖」提醒的改动比例阈值（%）。
-// 低于它说明这次覆盖写的确是局部改动，不值得啰嗦；高于它说明
-// 这次提交把大半个文件重排了一遍 —— 通常本可以用几处精确替换完成。
-const overwriteChurnPercent = 60
-
-// overwriteHint 在覆盖式写入抖动过大时给模型一句可执行的提醒。
-// 只提醒、不拦截：整份重写（新建、重构、格式转换）是合法操作。
-func overwriteHint(old, new string, added, removed int) string {
-	oldLines, newLines := len(splitLines(old)), len(splitLines(new))
-	if oldLines == 0 {
-		return ""
-	}
-	if added+removed == 0 {
-		return "写入内容与原文件完全一致，本次没有产生任何改动：确认是否重复写了同一份内容。"
-	}
-	// 抖动比例：全量重写且每行都不同时为 100%（added=newLines, removed=oldLines）。
-	denom := oldLines + newLines
-	pct := (added + removed) * 100 / denom
-	if pct < overwriteChurnPercent {
-		return ""
-	}
-	return fmt.Sprintf(
-		"本次是整文件覆盖：原 %d 行 → 新 %d 行（+ %d / - %d），抖动比例 %d%%。"+
-			"若本意只是局部修改，请改用精确替换（同一文件的多处改动一次提交），"+
-			"避免整份重写带入无关改动、或丢掉本次没读到的内容。",
-		oldLines, newLines, added, removed, pct)
-}
-
-// casEdit 在同一把路径锁内完成「读当前 → 校验 → 替换 → 原子写」。
-//
-// 为什么不能拆成「读 → 算 updated → 写」三步（改造前就是这样）：
-// updated 是从**读到的内容**算出来的，而写发生在之后。若中途有别人改动，
-// 我们会拿着基于旧内容算出的结果去覆盖 —— 而且 applyPairs 很可能匹配失败
-// 或匹配到错误位置。校验放在写之前只能证明「写之前没变过」，不能证明
-// 「我算 updated 时看到的就是我要覆盖的那份」。
-//
-// 收进一个临界区后，「我编辑的对象」与「我校验的对象」是同一份字节。
-func (f *FS) casEdit(ctx context.Context, path string, pairs []editPair) (updated string, count int, before []byte, err error) {
-	mu := f.lockPath(path)
-	mu.Lock()
-	defer mu.Unlock()
-
-	data, readErr := f.backend().ReadFile(path)
-	if readErr != nil {
-		return "", 0, nil, readErr
-	}
-	// edit_file 只处理已存在的文件；这里要求 existed=true，
-	// 顺带把「文件刚被别人删了」也纳入同一套拒绝逻辑。
-	if err := f.casCheckReadGate(ctx, path, data, true); err != nil {
-		return "", 0, nil, err
-	}
-	updated, count, err = applyPairs(string(data), pairs)
-	if err != nil {
-		return "", 0, nil, err
-	}
-	if err := f.atomicWriteFileAt(path, []byte(updated), 0o644); err != nil {
-		return "", 0, nil, err
-	}
-	return updated, count, data, nil
-}
-
-// casRemove 在同一把路径锁内完成「确认存在 → 校验读门禁 → 快照 → 删除」。
-//
-// 改造前是 os.Stat 之后 os.Remove，中间有窗口；而且**完全没有读门禁** ——
-// 删一个没读过的文件与覆盖它是同一类丢数据，且更不可逆。
-func (f *FS) casRemove(ctx context.Context, path string) error {
-	mu := f.lockPath(path)
-	mu.Lock()
-	defer mu.Unlock()
-
-	info, err := f.backend().Stat(path)
-	if err != nil {
-		return tools.NewErrStaleContent(path,
-			"删除时发现该文件已不存在（可能刚被别人删了或重命名）。请先 read_file 确认现状。")
-	}
-	if info.IsDir {
-		return fmt.Errorf("delete_file 不支持删除目录: %s", path)
-	}
-	cur, err := f.backend().ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("无法确认 %s 的内容：%w", path, err)
-	}
-	if err := f.casCheckReadGate(ctx, path, cur, true); err != nil {
-		return err
-	}
-	// 快照必须在删除前记，且记的是刚在锁内读到的内容。
-	f.snapshot(ctx, path, cur, true)
-	if err := f.backend().Remove(path); err != nil {
-		return err
-	}
-	return nil
-}
-
-// ---------------------------------------------------------------------------
-// edit_file
-// ---------------------------------------------------------------------------
-
-// editPair 是一处精确替换。
-type editPair struct {
-	OldString  string `json:"old_string"`
-	NewString  string `json:"new_string"`
-	ReplaceAll bool   `json:"replace_all,omitempty"`
-}
-
-type editArgs struct {
-	Path string `json:"path"`
-	editPair
-	// Edits 一次提交多处替换，按顺序依次生效（后一处在前一处的结果上匹配）。
-	// 提供本字段时忽略顶层的 old_string / new_string。
-	//
-	// 为什么需要它：一次跨多处的改动若只能一处一次调用来回，
-	// 「精确替换」的代价就远高于「覆盖写入整份文件」，模型会理性地选择后者，
-	// 于是出现 +2200/-2170 这种把整份文件重写的提交。补齐多替换能力，
-	// 才是让局部编辑在成本上真正划得来。
-	Edits []editPair `json:"edits,omitempty"`
-}
-
-// EditFileTool 以「读→替换→写」方式编辑文件。
-type EditFileTool struct{ fs *FS }
-
-// NewEditFileTool 构造 edit_file 工具。
-func NewEditFileTool(fs *FS) *EditFileTool { return &EditFileTool{fs: fs} }
-
-// Metadata 声明副作用等级。
-func (t *EditFileTool) Metadata() tools.Metadata {
-	return tools.Metadata{SideEffect: tools.SideEffectWrite}
-}
-
-// Name 实现 tools.Tool。
-func (t *EditFileTool) Name() string { return "edit_file" }
-
-// Description 实现 tools.Tool。
-func (t *EditFileTool) Description() string {
-	return "对文件做精确字符串替换，改已有内容一律用它（本会话内未读过的文件需先读取）。" +
-		"单处替换传 old_string/new_string；同一文件的多处改动放进 edits 数组一次提交（原子：任一处不匹配则整笔不写）。" +
-		"old_string 需与文件原文逐字一致（含缩进与行尾），默认要求唯一匹配，重复时可设 replace_all=true。"
-}
-
-// InputSchema 实现 tools.Tool。
-func (t *EditFileTool) InputSchema() json.RawMessage {
-	return json.RawMessage(`{
-  "type": "object",
-  "properties": {
-    "path": {"type": "string", "description": "文件路径"},
-    "old_string": {"type": "string", "description": "要被替换的原文（需与文件内容完全一致，含缩进）"},
-    "new_string": {"type": "string", "description": "替换后的新文本"},
-    "replace_all": {"type": "boolean", "description": "是否替换全部匹配（默认 false，要求唯一匹配）"},
-    "edits": {
-      "type": "array",
-      "description": "一次提交多处替换，按顺序依次生效；与顶层 old_string 互斥。整笔原子写入：任何一处不匹配则文件不改动。",
-      "items": {
-        "type": "object",
-        "properties": {
-          "old_string": {"type": "string", "description": "要被替换的原文（逐字一致）"},
-          "new_string": {"type": "string", "description": "替换后的新文本"},
-          "replace_all": {"type": "boolean", "description": "是否替换该处的全部匹配"}
-        },
-        "required": ["old_string", "new_string"]
-      }
-    }
-  },
-  "required": ["path"]
-}`)
-}
-
-// normalizeEdits 归一化两种入参形态为统一的替换列表。
-func (p editArgs) normalizeEdits() ([]editPair, error) {
-	if len(p.Edits) > 0 {
-		if p.OldString != "" || p.NewString != "" {
-			return nil, fmt.Errorf("edits 与顶层 old_string/new_string 不能混用，二选一")
-		}
-		for i, pr := range p.Edits {
-			if pr.OldString == "" {
-				return nil, fmt.Errorf("第 %d 处替换的 old_string 为空", i+1)
-			}
-		}
-		return p.Edits, nil
-	}
-	return []editPair{p.editPair}, nil
-}
-
-// PreviewDiff 返回本次编辑的 Unified Diff。
-func (t *EditFileTool) PreviewDiff(args json.RawMessage) (string, error) {
-	return t.PreviewDiffCtx(context.Background(), args)
-}
-
-// PreviewDiffCtx 按会话工作区返回本次编辑的 Unified Diff。
-func (t *EditFileTool) PreviewDiffCtx(ctx context.Context, args json.RawMessage) (string, error) {
-	var p editArgs
-	if err := json.Unmarshal(args, &p); err != nil {
-		return "", err
-	}
-	pairs, err := p.normalizeEdits()
-	if err != nil {
-		return "", err
-	}
-	// 与 Execute 同一道守门，理由同 WriteFileTool.PreviewDiff。
-	if t.fs.noWorkspaceCtx(ctx) != nil {
-		return "", errors.New("未选择工作区，无法预览 diff")
-	}
-	path, err := t.fs.ResolveCheckedCtx(ctx, p.Path)
-	if err != nil {
-		return "", err
-	}
-	old, err := t.fs.backend().ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	updated, _, err := applyPairs(string(old), pairs)
-	if err != nil {
-		return "", err
-	}
-	return UnifiedDiff(path, path, string(old), updated), nil
-}
-
-// OutsideScope 实现 tools.ScopeChecker。
-func (t *EditFileTool) OutsideScope(args json.RawMessage) bool { return t.fs.OutsideScopePath(args) }
-
-// OutsideScopeCtx 实现 tools.ScopeCheckerCtx。
-func (t *EditFileTool) OutsideScopeCtx(ctx context.Context, args json.RawMessage) bool {
-	return t.fs.OutsideScopePathCtx(ctx, args)
-}
-
-// ForgetReads 实现 tools.ReadGate（与 write_file 共用同一份 FS 登记表）。
-func (t *EditFileTool) ForgetReads(sessionID string) { t.fs.ForgetReads(sessionID) }
-
-// Execute 实现 tools.Tool。
-func (t *EditFileTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
-	if r := t.fs.noWorkspaceCtx(ctx); r != nil {
-		return r, nil
-	}
-	var p editArgs
-	if err := json.Unmarshal(args, &p); err != nil {
-		return tools.Err("参数解析失败: %v", err), nil
-	}
-	pairs, err := p.normalizeEdits()
-	if err != nil {
-		return tools.Err("%s", errs.FriendlyOr("编辑文件", err)), nil
-	}
-	path, err := t.fs.ResolveCheckedCtx(ctx, p.Path)
-	if err != nil {
-		return tools.Err("%s", errs.FriendlyOr("编辑文件", err)), nil
-	}
-	// 读、校验、替换、写全部在 casEdit 的一次临界区内完成。
-	// 改造前是「先 os.ReadFile → applyPairs → os.WriteFile」三步裸奔，
-	// updated 基于旧内容算出、写入却无保护。
-	updated, count, data, casErr := t.fs.casEdit(ctx, path, pairs)
-	if casErr != nil {
-		return tools.Err("%s", casErr), nil
-	}
-	undoNote := t.fs.snapshot(ctx, path, data, true)
-	t.fs.markReadSeen(ctx, path, []byte(updated))
-	if undoNote != "" {
-		return tools.OkMeta(map[string]any{
-			"path":         path,
-			"hunks":        len(pairs),
-			"replacements": count,
-			"undo_note":    undoNote,
-		}, map[string]any{"path": path}), nil
-	}
-	added, removed := LineChurn(string(data), updated)
-	return tools.OkMeta(map[string]any{
-		"path":         path,
-		"hunks":        len(pairs),
-		"replacements": count,
-		"added":        added,
-		"removed":      removed,
-		"total_lines":  len(splitLines(updated)),
-	}, map[string]any{"path": path}), nil
-}
-
-// applyPairs 依次应用多处替换；任何一处失败都不产出结果（调用方不落盘）。
-func applyPairs(content string, pairs []editPair) (string, int, error) {
-	out := content
-	total := 0
-	for i, pr := range pairs {
-		next, n, err := applyOne(out, pr)
-		if err != nil {
-			if len(pairs) == 1 {
-				return "", 0, err
-			}
-			return "", 0, fmt.Errorf("第 %d/%d 处替换失败：%v（本次未写入任何改动）", i+1, len(pairs), err)
-		}
-		out, total = next, total+n
-	}
-	return out, total, nil
-}
-
-// applyOne 执行单处替换，带行尾符兼容。
-func applyOne(content string, pr editPair) (string, int, error) {
-	if pr.OldString == "" {
-		return "", 0, fmt.Errorf("old_string 不能为空")
-	}
-	if pr.OldString == pr.NewString {
-		return "", 0, fmt.Errorf("old_string 与 new_string 完全相同，这处替换没有改动")
-	}
-	for _, v := range lineEndingVariants(pr) {
-		count := strings.Count(content, v.OldString)
-		if count == 0 {
-			continue
-		}
-		if count > 1 && !v.ReplaceAll {
-			return "", 0, fmt.Errorf("old_string 在文件中出现 %d 次，不唯一；请扩大上下文或设置 replace_all=true", count)
-		}
-		if v.ReplaceAll {
-			return strings.ReplaceAll(content, v.OldString, v.NewString), count, nil
-		}
-		return strings.Replace(content, v.OldString, v.NewString, 1), 1, nil
-	}
-	return "", 0, fmt.Errorf("未在文件中找到 old_string。%s", nearMissHint(content, pr.OldString))
-}
-
-// lineEndingVariants 生成行尾符兼容的匹配候选。
-//
-// Windows 工作区里的文件常是 CRLF，而模型照抄带行号的读取结果时给出的多行
-// 片段是 \n —— 逐字比对必然失配。失配几次之后模型就会退化成整文件覆盖，
-// 这正是「本该局部编辑却全量重写」的起点，所以在这里兼容掉。
-func lineEndingVariants(pr editPair) []editPair {
-	base := editPair{OldString: pr.OldString, NewString: pr.NewString, ReplaceAll: pr.ReplaceAll}
-	if !strings.Contains(pr.OldString, "\n") {
-		return []editPair{base}
-	}
-	toCRLF := func(s string) string { return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n") }
-	toLF := func(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
-	return []editPair{
-		base,
-		{OldString: toCRLF(pr.OldString), NewString: toCRLF(pr.NewString), ReplaceAll: pr.ReplaceAll},
-		{OldString: toLF(pr.OldString), NewString: toLF(pr.NewString), ReplaceAll: pr.ReplaceAll},
-	}
-}
-
-// nearMissHint 为「找不到 old_string」补一句可执行的排查方向：
-// 只报首行落在第几行，不回吐文件内容（那是模型下一步 read_file 的事）。
-func nearMissHint(content, oldString string) string {
-	head := strings.TrimSpace(strings.SplitN(strings.ReplaceAll(oldString, "\r\n", "\n"), "\n", 2)[0])
-	if head == "" {
-		return "old_string 只有换行，请先读取文件确认原文。"
-	}
-	if utf8.RuneCountInString(head) > 60 {
-		head = string([]rune(head)[:60]) + "…"
-	}
-	lines := splitLines(content)
-	for i, l := range lines {
-		if strings.TrimSpace(l) == head {
-			return fmt.Sprintf("首行内容在文件第 %d 行出现过，多半是缩进或前后文不一致；用 start_line=%d 重新读取该处原文后再替换。",
-				i+1, maxInt(1, i-5))
-		}
-	}
-	return fmt.Sprintf("文件共 %d 行，找不到该片段的起始内容；不要凭记忆改写，先 read_file 确认该处原文。", len(lines))
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-// ---------------------------------------------------------------------------
-// delete_file
-// ---------------------------------------------------------------------------
-
-// DeleteFileTool 删除文件。
-type DeleteFileTool struct{ fs *FS }
-
-// NewDeleteFileTool 构造 delete_file 工具。
-func NewDeleteFileTool(fs *FS) *DeleteFileTool { return &DeleteFileTool{fs: fs} }
-
-// Metadata 声明副作用等级。
-func (t *DeleteFileTool) Metadata() tools.Metadata {
-	return tools.Metadata{SideEffect: tools.SideEffectDestructive}
-}
-
-// Name 实现 tools.Tool。
-func (t *DeleteFileTool) Name() string { return "delete_file" }
-
-// Description 实现 tools.Tool。
-func (t *DeleteFileTool) Description() string {
-	return "删除指定文件（不递归删除目录）。"
-}
-
-// InputSchema 实现 tools.Tool。
-func (t *DeleteFileTool) InputSchema() json.RawMessage {
-	return tools.NewSchema().
-		Str("path", "要删除的文件路径", true).
-		Build()
-}
-
-// OutsideScope 实现 tools.ScopeChecker。
-func (t *DeleteFileTool) OutsideScope(args json.RawMessage) bool { return t.fs.OutsideScopePath(args) }
-
-// OutsideScopeCtx 实现 tools.ScopeCheckerCtx。
-func (t *DeleteFileTool) OutsideScopeCtx(ctx context.Context, args json.RawMessage) bool {
-	return t.fs.OutsideScopePathCtx(ctx, args)
-}
-
-// PreviewDiff 返回删除前的 Unified Diff（全部原内容标为删除行，避免盲批）。
-func (t *DeleteFileTool) PreviewDiff(args json.RawMessage) (string, error) {
-	return t.PreviewDiffCtx(context.Background(), args)
-}
-
-// PreviewDiffCtx 按会话工作区返回删除前的 Unified Diff。
-func (t *DeleteFileTool) PreviewDiffCtx(ctx context.Context, args json.RawMessage) (string, error) {
-	var p struct {
-		Path string `json:"path"`
-	}
-	if err := json.Unmarshal(args, &p); err != nil {
-		return "", err
-	}
-	if t.fs.noWorkspaceCtx(ctx) != nil {
-		return "", errors.New("未选择工作区，无法预览 diff")
-	}
-	path, err := t.fs.ResolveCheckedCtx(ctx, p.Path)
-	if err != nil {
-		return "", err
-	}
-	old, err := t.fs.backend().ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	return UnifiedDiff(path, path, string(old), ""), nil
-}
-
-// Execute 实现 tools.Tool。
-func (t *DeleteFileTool) Execute(ctx context.Context, args json.RawMessage) (*tools.ToolResult, error) {
-	if r := t.fs.noWorkspaceCtx(ctx); r != nil {
-		return r, nil
-	}
-	var p struct {
-		Path string `json:"path"`
-	}
-	if err := json.Unmarshal(args, &p); err != nil {
-		return tools.Err("参数解析失败: %v", err), nil
-	}
-	path, err := t.fs.ResolveCheckedCtx(ctx, p.Path)
-	if err != nil {
-		return tools.Err("%s", errs.FriendlyOr("删除文件", err)), nil
-	}
-	if err := t.fs.casRemove(ctx, path); err != nil {
-		return tools.Err("%s", err), nil
-	}
-	return tools.OkMeta(map[string]any{"path": path, "deleted": true}, map[string]any{"path": path}), nil
 }
 
 // RegisterFS 将全部文件工具注册到注册中心。
@@ -2209,12 +1548,3 @@ var (
 	_ tools.ScopeCheckerCtx = (*EditFileTool)(nil)
 	_ tools.ScopeCheckerCtx = (*DeleteFileTool)(nil)
 )
-
-// skipDir 判断是否跳过某些目录（供检索与遍历共用）。
-func skipDir(name string) bool {
-	switch name {
-	case ".git", "node_modules", "dist", "vendor", ".idea", ".vscode", "__pycache__", ".codeforge":
-		return true
-	}
-	return false
-}

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"container/list"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -439,18 +440,26 @@ func (s *Session) repairDanglingToolUse() []string {
 	return fixed
 }
 
+// defaultMaxCachedSessions 是 History.cache 的默认内存缓存上限（条数）。
+const defaultMaxCachedSessions = 128
+
 // History 负责会话历史的持久化（SQLite）与缓存。
 //
 // workspace 语义：会话按工作区隔离。workspace 为空（未选择工作区）时，
 // 会话挂在空串下、只与空工作区互通；切换工作区即切换数据视图。
 // mu 守护 cache：WS 每连接一个 dispatch goroutine、run goroutine、REST 处理器
 // 都会读写它，map 并发读写是进程级 fatal，不是普通数据竞争。
-// 锁序固定为 h.mu → Session.mu（Get 持 h.mu 时调 normalizeCompression），
+// 锁序固定为 h.mu → Session.mu（evictLocked / DeleteWorkspace 持 h.mu 时读 Session），
 // 反向持锁会死锁。
 type History struct {
-	mu    sync.RWMutex
-	st    *store.Store
-	cache map[string]*Session
+	mu            sync.RWMutex
+	st            *store.Store
+	cache         map[string]*Session
+	maxCache      int
+	lru           *list.List
+	lruNodes      map[string]*list.Element
+	pinned        map[string]int
+	activeChecker func(string) bool
 
 	// onDelete 是「会话被删除」时的副作用钩子（main.go 注入，用来清掉
 	// 该会话的工具结果外置目录）。
@@ -469,6 +478,153 @@ func (h *History) SetOnDelete(fn func(sessionID string)) {
 	h.mu.Unlock()
 }
 
+// SetActiveChecker 注册外部活跃会话判定钩子（如 Agent.running 检查）。
+// 判定函数不得回调 History 的任何方法，避免锁序反转。
+func (h *History) SetActiveChecker(fn func(sessionID string) bool) {
+	h.mu.Lock()
+	h.activeChecker = fn
+	h.mu.Unlock()
+}
+
+// SetMaxCachedSessions 设置内存缓存会话数上限（<=0 时恢复默认值），并立即逐出多余空闲会话。
+func (h *History) SetMaxCachedSessions(n int) {
+	if n <= 0 {
+		n = defaultMaxCachedSessions
+	}
+	h.mu.Lock()
+	h.ensureCacheLocked()
+	h.maxCache = n
+	h.evictLocked("")
+	h.mu.Unlock()
+}
+
+// MaxCachedSessions 返回当前内存缓存会话数上限。
+func (h *History) MaxCachedSessions() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if h.maxCache <= 0 {
+		return defaultMaxCachedSessions
+	}
+	return h.maxCache
+}
+
+// CachedLen 返回当前缓存在内存中的会话数。
+func (h *History) CachedLen() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.cache)
+}
+
+// Pin 增加指定会话的缓存固定引用计数，避免在活跃运行期间被 LRU 逐出。
+// 允许嵌套配对调用，需与 Unpin 一一对应。
+func (h *History) Pin(id string) {
+	if id == "" {
+		return
+	}
+	h.mu.Lock()
+	h.ensureCacheLocked()
+	h.pinned[id]++
+	if _, ok := h.cache[id]; ok {
+		h.touchLocked(id)
+	}
+	h.mu.Unlock()
+}
+
+// Unpin 释放一次会话缓存固定；计数归零且超出上限时尝试逐出多余空闲会话。
+func (h *History) Unpin(id string) {
+	if id == "" {
+		return
+	}
+	h.mu.Lock()
+	h.ensureCacheLocked()
+	if cur := h.pinned[id]; cur <= 1 {
+		delete(h.pinned, id)
+	} else {
+		h.pinned[id] = cur - 1
+	}
+	h.evictLocked("")
+	h.mu.Unlock()
+}
+
+func (h *History) ensureCacheLocked() {
+	if h.cache == nil {
+		h.cache = map[string]*Session{}
+	}
+	if h.lru == nil {
+		h.lru = list.New()
+	}
+	if h.lruNodes == nil {
+		h.lruNodes = map[string]*list.Element{}
+	}
+	if h.pinned == nil {
+		h.pinned = map[string]int{}
+	}
+	if h.maxCache <= 0 {
+		h.maxCache = defaultMaxCachedSessions
+	}
+}
+
+func (h *History) touchLocked(id string) {
+	if el, ok := h.lruNodes[id]; ok {
+		h.lru.MoveToBack(el)
+		return
+	}
+	h.lruNodes[id] = h.lru.PushBack(id)
+}
+
+func (h *History) removeCacheLocked(id string) {
+	delete(h.cache, id)
+	if el, ok := h.lruNodes[id]; ok {
+		h.lru.Remove(el)
+		delete(h.lruNodes, id)
+	}
+}
+
+// isProtectedLocked 判断会话当前是否不可被 LRU 逐出（被 Pin、外部判定活跃、或持有进程内进行中状态）。
+// 调用方已持 h.mu，此处遵循 h.mu → Session.mu 锁序。
+func (h *History) isProtectedLocked(id string, s *Session) bool {
+	if h.pinned[id] > 0 {
+		return true
+	}
+	if h.activeChecker != nil && h.activeChecker(id) {
+		return true
+	}
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	active := (s.goal != nil && s.goal.Goal != "") || len(s.engaged) > 0 || s.continueHint != ""
+	s.mu.RUnlock()
+	return active
+}
+
+func (h *History) evictLocked(keepID string) {
+	if h.maxCache <= 0 || h.lru == nil {
+		return
+	}
+	for el := h.lru.Front(); len(h.cache) > h.maxCache && el != nil; {
+		next := el.Next()
+		id := el.Value.(string)
+		if id == keepID {
+			el = next
+			continue
+		}
+		s, ok := h.cache[id]
+		if !ok {
+			h.lru.Remove(el)
+			delete(h.lruNodes, id)
+			el = next
+			continue
+		}
+		if h.isProtectedLocked(id, s) {
+			el = next
+			continue
+		}
+		h.removeCacheLocked(id)
+		el = next
+	}
+}
+
 func (h *History) fireDelete(id string) {
 	h.mu.RLock()
 	fn := h.onDelete
@@ -480,7 +636,14 @@ func (h *History) fireDelete(id string) {
 
 // NewHistory 构造会话历史管理器（st 为已打开的 SQLite 存储）。
 func NewHistory(st *store.Store) *History {
-	return &History{st: st, cache: map[string]*Session{}}
+	return &History{
+		st:       st,
+		cache:    map[string]*Session{},
+		maxCache: defaultMaxCachedSessions,
+		lru:      list.New(),
+		lruNodes: map[string]*list.Element{},
+		pinned:   map[string]int{},
+	}
 }
 
 // Create 新建一个会话（挂到 workspace 下）。
@@ -494,7 +657,10 @@ func (h *History) Create(workspace, title string) (*Session, error) {
 		return nil, err
 	}
 	h.mu.Lock()
+	h.ensureCacheLocked()
 	h.cache[s.ID] = s
+	h.touchLocked(s.ID)
+	h.evictLocked(s.ID)
 	h.mu.Unlock()
 	return s, nil
 }
@@ -511,12 +677,15 @@ func (h *History) CreateProject(workspace, name string) (string, error) {
 
 // Get 读取一个会话（优先命中缓存）。
 func (h *History) Get(id string) (*Session, bool) {
-	h.mu.RLock()
-	s, ok := h.cache[id]
-	h.mu.RUnlock()
-	if ok {
+	h.mu.Lock()
+	h.ensureCacheLocked()
+	if s, ok := h.cache[id]; ok {
+		h.touchLocked(id)
+		h.evictLocked(id)
+		h.mu.Unlock()
 		return s, true
 	}
+	h.mu.Unlock()
 	row, ok, err := h.st.GetSession(id)
 	if err != nil || !ok {
 		return nil, false
@@ -545,7 +714,15 @@ func (h *History) Get(id string) (*Session, bool) {
 	}
 	sess.normalizeCompression()
 	h.mu.Lock()
+	h.ensureCacheLocked()
+	if existing, ok := h.cache[id]; ok {
+		h.touchLocked(id)
+		h.mu.Unlock()
+		return existing, true
+	}
 	h.cache[id] = sess
+	h.touchLocked(id)
+	h.evictLocked(id)
 	h.mu.Unlock()
 	return sess, true
 }
@@ -555,9 +732,13 @@ func (h *History) Save(id string) error { return h.savePending(id, nil) }
 
 // savePending 在副作用发生前保存完整协议对，未知结果仅进入磁盘快照。
 func (h *History) savePending(id string, pending []llm.ToolCall) error {
-	h.mu.RLock()
+	h.mu.Lock()
+	h.ensureCacheLocked()
 	s, ok := h.cache[id]
-	h.mu.RUnlock()
+	if ok {
+		h.touchLocked(id)
+	}
+	h.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("会话不存在: %s", id)
 	}
@@ -673,7 +854,7 @@ func (h *History) ListPinnedWorkspaces() ([]store.PinnedWorkspaceRow, error) {
 // Archive 归档一个会话。
 func (h *History) Archive(id string) error {
 	h.mu.Lock()
-	delete(h.cache, id) // 归档会话从活跃缓存移除（避免继续续聊）
+	h.removeCacheLocked(id) // 归档会话从活跃缓存移除（避免继续续聊）
 	h.mu.Unlock()
 	return h.st.ArchiveSession(id)
 }
@@ -824,7 +1005,8 @@ func (h *History) WorkspaceName(workspace string) string {
 // Delete 删除一个会话。
 func (h *History) Delete(id string) error {
 	h.mu.Lock()
-	delete(h.cache, id)
+	h.removeCacheLocked(id)
+	delete(h.pinned, id)
 	h.mu.Unlock()
 	err := h.st.DeleteSession(id)
 	if err == nil {
@@ -845,7 +1027,8 @@ func (h *History) DeleteWorkspace(workspace string) error {
 		match := s.Workspace == workspace
 		s.mu.RUnlock()
 		if match {
-			delete(h.cache, id)
+			h.removeCacheLocked(id)
+			delete(h.pinned, id)
 			removed = append(removed, id)
 		}
 	}

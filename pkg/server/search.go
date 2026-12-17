@@ -17,12 +17,26 @@ import (
 )
 
 const (
-	searchDefaultLimit  = 40
-	searchMaxLimit      = 100
-	searchMaxQueryRunes = 500
-	searchFileMaxWalk   = 5000
-	searchFileTimeout   = 150 * time.Millisecond
+	searchDefaultLimit        = 40
+	searchMaxLimit            = 100
+	searchMaxQueryRunes       = 500
+	searchFileMaxWalk         = 5000
+	searchFileTimeout         = 150 * time.Millisecond
+	searchFileCacheTTL        = 2 * time.Second
+	searchFileCacheMaxEntries = 8
 )
+
+type cachedWalkFile struct {
+	name     string
+	relSlash string
+	fullPath string
+}
+
+type fileWalkCacheEntry struct {
+	files     []cachedWalkFile
+	truncated bool
+	expiresAt time.Time
+}
 
 var searchTypeOrder = []string{"project", "session", "message", "memory", "skill", "file"}
 
@@ -506,12 +520,76 @@ func (s *Server) searchFiles(ctx context.Context, query string, hasWS bool, ws s
 	}
 
 	wsName := store.WorkspaceDisplayName(root, s.agent.History().WorkspaceName(root))
+	files, walkTrunc := s.walkWorkspaceFiles(ctx, root)
+
+	hits := make([]searchResultItem, 0, min(limit, 32))
+	totalMatched := 0
+	for _, f := range files {
+		nameScore, okName := store.MatchQuery(f.name, query)
+		pathScore, okPath := store.MatchQuery(f.relSlash, query)
+		if !okName && !okPath {
+			continue
+		}
+		best := nameScore
+		if okPath {
+			ps := max(1, pathScore-5)
+			if !okName || ps > best {
+				best = ps
+			}
+		}
+		totalMatched++
+		hits = append(hits, searchResultItem{
+			Type:          "file",
+			ID:            f.relSlash,
+			Title:         f.name,
+			Subtitle:      f.relSlash,
+			Snippet:       f.relSlash,
+			Workspace:     root,
+			WorkspaceName: wsName,
+			Path:          f.relSlash,
+			FullPath:      f.fullPath,
+			Score:         best,
+		})
+	}
+
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].Score != hits[j].Score {
+			return hits[i].Score > hits[j].Score
+		}
+		return hits[i].Path < hits[j].Path
+	})
+	trunc := walkTrunc || totalMatched > limit
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	return hits, totalMatched, trunc
+}
+
+func (s *Server) walkNow() time.Time {
+	if s.fileWalkNow != nil {
+		return s.fileWalkNow()
+	}
+	return time.Now()
+}
+
+func (s *Server) walkWorkspaceFiles(ctx context.Context, root string) ([]cachedWalkFile, bool) {
+	if ctx.Err() != nil {
+		return nil, true
+	}
+	now := s.walkNow()
+	if files, trunc, ok := s.getCachedWalk(root, now); ok {
+		return files, trunc
+	}
+
+	maxWalk := searchFileMaxWalk
+	if s.fileWalkLimit > 0 {
+		maxWalk = s.fileWalkLimit
+	}
 	wctx, cancel := context.WithTimeout(ctx, searchFileTimeout)
 	defer cancel()
 
-	hits := make([]searchResultItem, 0, min(limit, 32))
+	files := make([]cachedWalkFile, 0, 64)
 	visited := 0
-	totalMatched := 0
 	walkTrunc := false
 
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
@@ -529,7 +607,7 @@ func (s *Server) searchFiles(ctx context.Context, query string, hasWS bool, ws s
 			return nil
 		}
 		visited++
-		if visited > searchFileMaxWalk {
+		if visited > maxWalk {
 			walkTrunc = true
 			return filepath.SkipAll
 		}
@@ -537,48 +615,67 @@ func (s *Server) searchFiles(ctx context.Context, query string, hasWS bool, ws s
 		if relErr != nil {
 			return nil
 		}
-		relSlash := filepath.ToSlash(rel)
-		nameScore, okName := store.MatchQuery(d.Name(), query)
-		pathScore, okPath := store.MatchQuery(relSlash, query)
-		if !okName && !okPath {
-			return nil
-		}
-		best := nameScore
-		if okPath {
-			ps := max(1, pathScore-5)
-			if !okName || ps > best {
-				best = ps
-			}
-		}
-		totalMatched++
-		if len(hits) < limit*2 {
-			hits = append(hits, searchResultItem{
-				Type:          "file",
-				ID:            relSlash,
-				Title:         d.Name(),
-				Subtitle:      relSlash,
-				Snippet:       relSlash,
-				Workspace:     root,
-				WorkspaceName: wsName,
-				Path:          relSlash,
-				FullPath:      p,
-				Score:         best,
-			})
-		}
+		files = append(files, cachedWalkFile{
+			name:     d.Name(),
+			relSlash: filepath.ToSlash(rel),
+			fullPath: p,
+		})
 		return nil
 	})
 
-	sort.Slice(hits, func(i, j int) bool {
-		if hits[i].Score != hits[j].Score {
-			return hits[i].Score > hits[j].Score
-		}
-		return hits[i].Path < hits[j].Path
-	})
-	trunc := walkTrunc || totalMatched > limit
-	if len(hits) > limit {
-		hits = hits[:limit]
+	// 仅在调用方上下文未取消时写入缓存，避免中途 abort 将残缺列表缓存给后续请求。
+	if ctx.Err() == nil {
+		s.putCachedWalk(root, files, walkTrunc, s.walkNow())
 	}
-	return hits, totalMatched, trunc
+	return files, walkTrunc
+}
+
+func (s *Server) getCachedWalk(root string, now time.Time) ([]cachedWalkFile, bool, bool) {
+	s.fileWalkMu.Lock()
+	defer s.fileWalkMu.Unlock()
+	if s.fileWalkCache == nil {
+		return nil, false, false
+	}
+	ent, ok := s.fileWalkCache[root]
+	if !ok {
+		return nil, false, false
+	}
+	if !now.Before(ent.expiresAt) {
+		delete(s.fileWalkCache, root)
+		return nil, false, false
+	}
+	return ent.files, ent.truncated, true
+}
+
+func (s *Server) putCachedWalk(root string, files []cachedWalkFile, truncated bool, now time.Time) {
+	s.fileWalkMu.Lock()
+	defer s.fileWalkMu.Unlock()
+	if s.fileWalkCache == nil {
+		s.fileWalkCache = make(map[string]fileWalkCacheEntry, searchFileCacheMaxEntries)
+	}
+	for k, v := range s.fileWalkCache {
+		if !now.Before(v.expiresAt) {
+			delete(s.fileWalkCache, k)
+		}
+	}
+	if _, exists := s.fileWalkCache[root]; !exists && len(s.fileWalkCache) >= searchFileCacheMaxEntries {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, v := range s.fileWalkCache {
+			if oldestKey == "" || v.expiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = v.expiresAt
+			}
+		}
+		if oldestKey != "" {
+			delete(s.fileWalkCache, oldestKey)
+		}
+	}
+	s.fileWalkCache[root] = fileWalkCacheEntry{
+		files:     files,
+		truncated: truncated,
+		expiresAt: now.Add(searchFileCacheTTL),
+	}
 }
 
 func (s *Server) isAllowedSearchWorkspace(target string) bool {

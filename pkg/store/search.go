@@ -469,7 +469,7 @@ func (s *Store) SearchMessages(ctx context.Context, filter SearchFilter) ([]Mess
 	        FROM messages m
 	        JOIN sessions s ON s.id = m.session_id
 	        LEFT JOIN workspace_names n ON n.workspace = s.workspace
-	       WHERE 1=1`
+	       WHERE INSTR(m.content, '"text"') > 0`
 	var args []any
 	switch f.Archived {
 	case "0":
@@ -480,6 +480,10 @@ func (s *Store) SearchMessages(ctx context.Context, filter SearchFilter) ([]Mess
 	if f.HasWorkspace {
 		q += ` AND s.workspace = ?`
 		args = append(args, f.Workspace)
+	}
+	for _, pat := range messageSearchLikePatterns(f.Query) {
+		q += ` AND m.content LIKE ? ESCAPE '\'`
+		args = append(args, pat)
 	}
 	q += ` ORDER BY s.updated_at DESC, m.seq DESC`
 
@@ -565,6 +569,68 @@ func (s *Store) SearchMessages(ctx context.Context, filter SearchFilter) ([]Mess
 		hits = hits[:f.Limit]
 	}
 	return hits, totalMatched, truncated, nil
+}
+
+const maxMessageSearchPrefilterTerms = 16
+
+// messageSearchLikePatterns 从查询提取可安全下推到 SQLite LIKE 的纯 ASCII 字面词模式。
+//
+// 仅下推不含 JSON 转义字符（" \ < > &）与控制字符的纯 ASCII 词，避免：
+//   - Go json.Marshal 将 < > & 转义为 \u003c/\u003e/\u0026 导致漏查；
+//   - SQLite LOWER()/LIKE 仅折叠 ASCII 大小写导致的非 ASCII 大小写漏查；
+//   - LIKE 通配符 % _ 未转义导致的误匹配。
+func messageSearchLikePatterns(query string) []string {
+	terms := strings.Fields(strings.TrimSpace(query))
+	if len(terms) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(terms))
+	patterns := make([]string, 0, min(len(terms), maxMessageSearchPrefilterTerms))
+	for _, term := range terms {
+		if !isSafeSQLASCIITerm(term) {
+			continue
+		}
+		key := strings.ToLower(term)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		patterns = append(patterns, "%"+escapeSQLLike(term)+"%")
+		if len(patterns) >= maxMessageSearchPrefilterTerms {
+			break
+		}
+	}
+	return patterns
+}
+
+func isSafeSQLASCIITerm(term string) bool {
+	if term == "" {
+		return false
+	}
+	for i := 0; i < len(term); i++ {
+		b := term[i]
+		if b < 0x20 || b >= 0x7f {
+			return false
+		}
+		switch b {
+		case '"', '\\', '<', '>', '&':
+			return false
+		}
+	}
+	return true
+}
+
+func escapeSQLLike(s string) string {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b == '\\' || b == '%' || b == '_' {
+			sb.WriteByte('\\')
+		}
+		sb.WriteByte(b)
+	}
+	return sb.String()
 }
 
 func extractMessageText(blocks []llm.ContentBlock) string {

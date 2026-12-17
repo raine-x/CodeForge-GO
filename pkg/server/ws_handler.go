@@ -19,6 +19,9 @@ import (
 	"codeforge/pkg/tools"
 )
 
+// maxWSMessageBytes 限制单条客户端上行 WebSocket 帧的字节上限（4 MiB），防止恶意或异常超大帧导致 OOM。
+const maxWSMessageBytes = 4 << 20
+
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
 	WriteBufferSize: 4096,
@@ -254,6 +257,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		logx.Errorf("升级失败: %v", err)
 		return
 	}
+	conn.SetReadLimit(maxWSMessageBytes)
 	client := &wsClient{srv: s, conn: conn, pageHidden: true}
 	s.approvals.RegisterClient(client)
 

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"testing"
 )
 
@@ -148,5 +149,48 @@ func TestWorkspacePinnedEndpoint(t *testing.T) {
 	_ = json.Unmarshal(recGet2.Body.Bytes(), &resp)
 	if len(resp.Pinned) != 0 {
 		t.Fatalf("全部取消置顶后应为空，实际 %+v", resp.Pinned)
+	}
+
+	// 非空路径在 POST 与 DELETE 时按 filepath.Clean 规范化；空白串仍保留为 ""（不变成 "."）。
+	unclean := d.dir + string(filepath.Separator) + "sub" + string(filepath.Separator) + ".." + string(filepath.Separator)
+	clean := filepath.Clean(d.dir)
+	postUnclean, _ := json.Marshal(map[string]any{"workspace": unclean})
+	recNormPost := serveDeps(t, d, http.MethodPost, "/api/workspaces/pinned", string(postUnclean))
+	if recNormPost.Code != http.StatusOK {
+		t.Fatalf("POST 规范化路径失败 %d: %s", recNormPost.Code, recNormPost.Body.String())
+	}
+	var normResp struct {
+		Workspace string `json:"workspace"`
+	}
+	_ = json.Unmarshal(recNormPost.Body.Bytes(), &normResp)
+	if normResp.Workspace != clean {
+		t.Fatalf("POST 应返回 Clean 后路径 %q，实际 %q", clean, normResp.Workspace)
+	}
+
+	recNormBlank := serveDeps(t, d, http.MethodPost, "/api/workspaces/pinned", `{"workspace":"   "}`)
+	if recNormBlank.Code != http.StatusOK {
+		t.Fatalf("POST 空白工作区失败 %d: %s", recNormBlank.Code, recNormBlank.Body.String())
+	}
+	_ = json.Unmarshal(recNormBlank.Body.Bytes(), &normResp)
+	if normResp.Workspace != "" {
+		t.Fatalf("空白工作区应保留空串，实际 %q", normResp.Workspace)
+	}
+
+	recNormDel := serveDeps(t, d, http.MethodDelete, "/api/workspaces/pinned?workspace="+url.QueryEscape(unclean), "")
+	if recNormDel.Code != http.StatusOK {
+		t.Fatalf("DELETE 规范化路径失败 %d: %s", recNormDel.Code, recNormDel.Body.String())
+	}
+	_ = json.Unmarshal(recNormDel.Body.Bytes(), &normResp)
+	if normResp.Workspace != clean {
+		t.Fatalf("DELETE 应返回 Clean 后路径 %q，实际 %q", clean, normResp.Workspace)
+	}
+	if rec := serveDeps(t, d, http.MethodDelete, "/api/workspaces/pinned?workspace=%20%20", ""); rec.Code != http.StatusOK {
+		t.Fatalf("DELETE 空白工作区失败 %d: %s", rec.Code, rec.Body.String())
+	}
+
+	recGet3 := serveDeps(t, d, http.MethodGet, "/api/workspaces/pinned", "")
+	_ = json.Unmarshal(recGet3.Body.Bytes(), &resp)
+	if len(resp.Pinned) != 0 {
+		t.Fatalf("规范化 DELETE 后应取消全部置顶，实际 %+v", resp.Pinned)
 	}
 }

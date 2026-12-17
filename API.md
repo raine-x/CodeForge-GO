@@ -103,7 +103,7 @@ Web 端通过同源静态资源 `/openrender.wasm`（application/wasm）加载 O
 | `/api/workspaces` | `GET` | Cookie | 列出全部项目（工作区）分组及其显示名与置顶时间戳（已置顶项目优先） | — | `{items}` |
 | `/api/workspaces` | `PATCH` | Cookie | 修改项目显示名、置顶/取消置顶，或归档/恢复该项目下全部会话 | `{workspace, new_name?(*string), pinned?(*bool), archive?(*bool)}` | `{ok: true, pinned?, pinned_at?}` |
 | `/api/workspaces/pinned` | `GET` | Cookie | 列出全部已置顶项目（按 `pinned_at` 倒序） | — | `{pinned:[{workspace, workspace_name, pinned_at}]}` |
-| `/api/workspaces/pinned` | `POST` | Cookie | 置顶或取消置顶指定项目并广播 `sessions` 事件 | `{workspace, pinned?(默认 true)}` | `{ok: true, workspace, pinned, pinned_at, pinned_items}` |
+| `/api/workspaces/pinned` | `POST` | Cookie | 置顶或取消置顶指定项目（非空路径按 `filepath.Clean` 归一化）并广播 `sessions` 事件 | `{workspace, pinned?(默认 true)}` | `{ok: true, workspace, pinned, pinned_at, pinned_items}` |
 | `/api/workspaces/pinned` | `DELETE` | Cookie | 取消置顶指定项目并广播 `sessions` 事件 | Query: `workspace` | `{ok: true, workspace, pinned: false, pinned_at: 0}` |
 | `/api/workspaces` | `DELETE` | Cookie | 删除整个项目及其全部会话（仅当该目标工作区有运行中会话时返回 409；如为当前默认工作区则清空运行态） | Query: `workspace` | `{ok: true}` |
 | `/api/tree` | `GET` | Cookie | 懒加载目录树（默认限制在工作区内；`picker=1` 允许浏览区外目录以选工作区） | Query: `path?`, `depth?(1~5)`, `picker?(1)` | `{root, path, items:[{name,path,is_dir,size,children?}], parent, read_error?}` |
@@ -173,7 +173,7 @@ Web 端通过同源静态资源 `/openrender.wasm`（application/wasm）加载 O
 
 ## 3. WebSocket 实时协议
 
-- **端点**：`GET /ws`（需 `codeforge_token` Cookie；`Origin` 校验采用严格 URL 解析：允许空 Origin、与 `r.Host` 完全同源（原生支持局域网 IP 访问），或请求与来源主机均为严格本机回环地址）。
+- **端点**：`GET /ws`（需 `codeforge_token` Cookie；单条上行消息上限 4 MiB；`Origin` 校验采用严格 URL 解析：允许空 Origin、与 `r.Host` 完全同源（原生支持局域网 IP 访问），或请求与来源主机均为严格本机回环地址）。
 - **源码位置**：`pkg/server/ws_handler.go`、`pkg/server/approval_broker.go`、`pkg/agent/agent.go`。
 - **并发与断连语义**：同一条 WS 连接支持同工作区内多会话并行运行；HITL 审批由服务端 `ApprovalBroker` 托管，页面刷新或存在其它标签页时不会丢失未决审批；运行事件均带 `session_id` 与会话单调递增 `event_seq`（支持断线重连 `replay` 补放）。
 

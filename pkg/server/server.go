@@ -166,6 +166,12 @@ type Server struct {
 	// termux-tools 安装状态（安卓 Termux 平台的建议弹窗用，见 termux.go）。
 	termuxState atomic.Int32
 	termuxErr   atomic.Value // 最近一次失败的输出尾部（string）
+
+	// fileWalkCache 短时缓存工作区文件列表，避免输入防抖期间反复全量 WalkDir。
+	fileWalkMu    sync.Mutex
+	fileWalkCache map[string]fileWalkCacheEntry
+	fileWalkNow   func() time.Time // 测试可注入时钟，nil 时使用 time.Now
+	fileWalkLimit int              // 测试可覆盖单次遍历上限，<=0 时使用 searchFileMaxWalk
 }
 
 // SetPluginManager 注入插件管理器（供 /api/plugins 热加载）。
@@ -199,10 +205,7 @@ func New(cfg *config.Config, ag *agent.Agent, executor *tools.Executor, registry
 	if s.agent != nil {
 		s.agent.SetModelPool(s.modelPool)
 		s.agent.SetTitleUpdatedCallback(func(_, _ string) {
-			s.approvals.Broadcast(map[string]any{
-				"type":  "sessions",
-				"items": s.agent.History().List("", false),
-			})
+			s.broadcastSessions()
 		})
 	}
 	// 把旧 models.yaml（每条模型各自保存 base_url + 密钥）归并成供应商。

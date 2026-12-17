@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"codeforge/pkg/agent"
 	"codeforge/pkg/llm"
@@ -226,5 +229,75 @@ func TestSearchEndpointBalancedLimit(t *testing.T) {
 	}
 	if !seenTypes["session"] || !seenTypes["message"] || !seenTypes["memory"] {
 		t.Fatalf("多类目混合检索应均衡保留各类命中，实际类型分布=%v", seenTypes)
+	}
+}
+
+func TestSearchFilesCacheAndTruncation(t *testing.T) {
+	d := newTestDeps(t)
+	s := d.newServer()
+	now := time.Unix(1_700_000_000, 0)
+	s.fileWalkNow = func() time.Time { return now }
+
+	if err := os.WriteFile(filepath.Join(d.dir, "alpha_one.go"), []byte("package a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) 上下文已取消时不得污染缓存，随后正常查询应能命中磁盘文件。
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if items, _, trunc := s.searchFiles(cancelledCtx, "alpha", false, "", 10); len(items) != 0 || !trunc {
+		t.Fatalf("已取消查询应返回空且 trunc=true，实际 len=%d trunc=%v", len(items), trunc)
+	}
+
+	items, total, trunc := s.searchFiles(context.Background(), "alpha", false, "", 10)
+	if len(items) != 1 || total != 1 || trunc {
+		t.Fatalf("首次查询期望命中 1 条且 trunc=false，实际 len=%d total=%d trunc=%v", len(items), total, trunc)
+	}
+
+	// 2) TTL 有效期内新增磁盘文件应命中缓存（不重复 WalkDir）。
+	if err := os.WriteFile(filepath.Join(d.dir, "beta_two.go"), []byte("package b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(searchFileCacheTTL / 2)
+	if got, gotTotal, _ := s.searchFiles(context.Background(), "beta", false, "", 10); len(got) != 0 || gotTotal != 0 {
+		t.Fatalf("TTL 内应复用缓存而非重新遍历磁盘，实际命中 %+v", got)
+	}
+	if got, _, _ := s.searchFiles(context.Background(), "alpha", false, "", 10); len(got) != 1 {
+		t.Fatalf("TTL 内原文件仍应可从缓存命中，实际 %+v", got)
+	}
+
+	// 3) TTL 过期后重新遍历并发现新文件。
+	now = now.Add(searchFileCacheTTL)
+	gotAfter, totalAfter, truncAfter := s.searchFiles(context.Background(), "beta", false, "", 10)
+	if len(gotAfter) != 1 || totalAfter != 1 || truncAfter {
+		t.Fatalf("TTL 过期后应重新遍历并命中 beta_two.go，实际 len=%d total=%d trunc=%v", len(gotAfter), totalAfter, truncAfter)
+	}
+
+	// 4) walkTrunc 在冷遍历与缓存命中两次调用中都必须保留。
+	s2 := d.newServer()
+	s2.fileWalkNow = func() time.Time { return now }
+	s2.fileWalkLimit = 2
+	for i := 0; i < 4; i++ {
+		name := fmt.Sprintf("item_%d.txt", i)
+		if err := os.WriteFile(filepath.Join(d.dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _, truncCold := s2.searchFiles(context.Background(), "alpha", false, "", 20)
+	_, _, truncCached := s2.searchFiles(context.Background(), "alpha", false, "", 20)
+	if !truncCold || !truncCached {
+		t.Fatalf("超过遍历上限时冷查询与缓存命中均应保持 truncated=true，cold=%v cached=%v", truncCold, truncCached)
+	}
+
+	// 5) 缓存容量受 searchFileCacheMaxEntries 约束，不无限增长。
+	for i := 0; i < searchFileCacheMaxEntries+4; i++ {
+		now = now.Add(time.Millisecond)
+		s2.putCachedWalk(fmt.Sprintf("root-%d", i), nil, false, now)
+	}
+	s2.fileWalkMu.Lock()
+	cacheLen := len(s2.fileWalkCache)
+	s2.fileWalkMu.Unlock()
+	if cacheLen > searchFileCacheMaxEntries {
+		t.Fatalf("缓存条数超过上限 %d: %d", searchFileCacheMaxEntries, cacheLen)
 	}
 }

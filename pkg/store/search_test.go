@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -164,4 +165,87 @@ func TestStoreSearchGlobal(t *testing.T) {
 	if err != nil || len(wsAMems) != 0 {
 		t.Fatalf("限定工作区 A 时不应命中工作区 B 的记忆: %+v (err=%v)", wsAMems, err)
 	}
+}
+
+func TestSearchMessagesSQLPrefilterAndEscaping(t *testing.T) {
+	// 1) 校验 SQL 下推模式构造：转义 % _，跳过含 < > & " \ 控制字符及非 ASCII 的词，大小写去重。
+	gotPats := messageSearchLikePatterns(`Auth auth 100% foo_bar <script> a&b "quote" c:\dir 登录 Café`)
+	wantPats := []string{"%Auth%", `%100\%%`, `%foo\_bar%`}
+	if !reflect.DeepEqual(gotPats, wantPats) {
+		t.Fatalf("messageSearchLikePatterns 期望 %v，实际 %v", wantPats, gotPats)
+	}
+	if pats := messageSearchLikePatterns("a>b \x01ctrl 中文"); len(pats) != 0 {
+		t.Fatalf("无安全 ASCII 词时应返回空切片，实际 %v", pats)
+	}
+
+	// 2) 端到端验证数据库检索在各种转义、通配符与多语种组合下既不漏查也不误命中。
+	s := openTestStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	ws := `C:\work\escape-test`
+	if err := s.CreateSession("s-esc", ws, "转义测试", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateSession("s-noise", ws, "干扰项", now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.SaveSession(SessionRow{
+		ID: "s-esc", Workspace: ws, Title: "转义测试", CreatedAt: now, UpdatedAt: now,
+		Messages: []llm.Message{
+			{Role: llm.RoleUser, Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "进度 100% 完成，指标 foo_bar 正常"}}},
+			{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockText, Text: `检查 <tag> & "quoted" 路径 c:\work\main.go`}}},
+			{Role: llm.RoleUser, Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "AUTH 模块 登录 接口 排查 Café"}}},
+			{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
+				{Type: llm.BlockText, Text: "firstPart"},
+				{Type: llm.BlockText, Text: "secondPart"},
+			}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveSession(SessionRow{
+		ID: "s-noise", Workspace: ws, Title: "干扰项", CreatedAt: now, UpdatedAt: now,
+		Messages: []llm.Message{
+			{Role: llm.RoleUser, Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "进度 100x 完成，指标 fooxbar 正常"}}},
+			{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "other 登录 接口"}}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	assertMatch := func(query string, wantSession string, wantCount int) {
+		t.Helper()
+		hits, total, _, err := s.SearchMessages(ctx, SearchFilter{Query: query})
+		if err != nil {
+			t.Fatalf("query=%q 检索失败: %v", query, err)
+		}
+		if total != wantCount || len(hits) != wantCount {
+			t.Fatalf("query=%q 期望命中 %d 条，实际 total=%d len=%d hits=%+v", query, wantCount, total, len(hits), hits)
+		}
+		if wantCount > 0 && hits[0].SessionID != wantSession {
+			t.Fatalf("query=%q 期望命中会话 %q，实际 %q", query, wantSession, hits[0].SessionID)
+		}
+	}
+
+	// % 与 _ 不得退化为 LIKE 通配符匹配 100x / fooxbar。
+	assertMatch("100%", "s-esc", 1)
+	assertMatch("foo_bar", "s-esc", 1)
+	assertMatch("100% foo_bar", "s-esc", 1)
+
+	// JSON 转义字符 < > & " \ 必须能正确命中。
+	assertMatch("<tag>", "s-esc", 1)
+	assertMatch("tag>", "s-esc", 1)
+	assertMatch("a<tag>", "", 0)
+	assertMatch("&", "s-esc", 1)
+	assertMatch(`"quoted"`, "s-esc", 1)
+	assertMatch(`c:\work\main.go`, "s-esc", 1)
+	assertMatch(`检查 <tag> & "quoted"`, "s-esc", 1)
+
+	// 混合大小写 ASCII + 中文 + 跨块多词 + 非 ASCII 大小写折叠（Café / CAFÉ）。
+	assertMatch("auth 登录", "s-esc", 1)
+	assertMatch("Auth 接口", "s-esc", 1)
+	assertMatch("CAFÉ", "s-esc", 1)
+	assertMatch("auth CAFÉ", "s-esc", 1)
+	assertMatch("firstpart secondpart", "s-esc", 1)
 }
