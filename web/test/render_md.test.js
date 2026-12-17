@@ -3264,7 +3264,7 @@ check('去掉顶栏「已完成」字样，工作耗时随回复操作栏渲染'
   !wbJsSrc.includes("done: '已完成'") &&
   chatJsSrc.includes('act-worked') &&
   uiSrc.includes('syncActionWorkTime') &&
-  uiSrc.includes('const workedText = formatWorked(ms)'));
+  uiSrc.includes('const workedText = formatWorked(currentMs)'));
 check('思考折叠条与正文之间不再画横穿全栏的分割线',
   !/\.wb-result-body\s*\{[^}]*border-top/.test(wbCss));
 check('上下文占比环绕 #composer 且在高度/宽度变化时通过 ResizeObserver 重绘路径',
@@ -3277,6 +3277,11 @@ check('底部思考关闭档位「Disable」显示中文且侧栏提供归档快
   uiSrc.includes("return label === 'Disable' ? '关闭思考' : label;") &&
   htmlSrc.includes('id="open-archived-btn"') &&
   uiSrc.includes("openSettingsToPage('archived')"));
+check('WS ready 与 context 到达时同步模型信息并回填操作栏模型标签（防止重开页面退回 --）',
+  uiSrc.includes('applyConfigModel(ev.config)') &&
+  uiSrc.includes('function effectiveModelInfo()') &&
+  extractFunction(uiSrc, 'loadModels').includes('syncActionWorkTime()') &&
+  extractFunction(uiSrc, 'renderCtxUsage').includes('syncActionWorkTime()'));
 
 console.log('\n' + '-'.repeat(52));
 if (failures.length) {

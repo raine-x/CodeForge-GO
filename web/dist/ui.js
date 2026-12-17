@@ -210,6 +210,16 @@
     } catch (_) { /* 服务不可达：保留旧快照 */ }
   }
 
+  function applyConfigModel(cfg) {
+    if (!cfg || typeof cfg !== 'object') return;
+    if (cfg.model != null) model = String(cfg.model).trim();
+    if (cfg.display_name != null || cfg.model_display_name != null) {
+      modelName = String(cfg.display_name || cfg.model_display_name || '').trim();
+    }
+    if (cfg.model_in_library != null) modelInLib = cfg.model_in_library !== false;
+    if (cfg.thinking) defaultThinkingSpec = cfg.thinking;
+  }
+
   // 从后端拉取配置：模型 + 模型库 + 思考分级规格（首次展开时执行一次）
   async function loadModels() {
     if (modelsLoaded) return;
@@ -217,17 +227,14 @@
     try {
       const res = await fetch('/api/config');
       if (res.ok) {
-        const cfg = await res.json();
-        model = (cfg.model || '').trim();
-        modelName = (cfg.display_name || cfg.model_display_name || '').trim(); // 预留显示名字段
-        modelInLib = cfg.model_in_library !== false; // 缺省 true 兼容旧后端
-        defaultThinkingSpec = cfg.thinking || { mode: 'none' };
+        applyConfigModel(await res.json());
       }
     } catch (_) { /* 拉取失败按无模型处理 */ }
     await fetchModelChoices();
     refreshThinkingSpec();
     renderModelBtn();
     renderModelPop();
+    syncActionWorkTime();
   }
 
   function capitalizeFirst(s) {
@@ -2010,13 +2017,29 @@
   function resetPlanActions() { actionPanelShown = false; }
 
   // 回复结束后的操作栏：复制 / 重新生成 / 模型名 / 工作耗时
-  function syncActionWorkTime(workedMs) {
-    const bars = messagesEl.querySelectorAll?.('.msg-actions');
-    const last = bars && bars[bars.length - 1];
-    if (last && typeof last._renderActions === 'function') last._renderActions(workedMs);
+  function effectiveModelInfo() {
+    const hasOverride = !!(sessionID && sessionModelId);
+    const sameCtx = ctxUsage && (!ctxUsage.session_id || ctxUsage.session_id === sessionID);
+    const ctxId = sameCtx ? String(ctxUsage.model_id || '').trim() : '';
+    const ctxName = sameCtx ? String(ctxUsage.model || '').trim() : '';
+    const effId = hasOverride ? sessionModelId : (model || ctxId);
+    const ctxMatchesEff = ctxName && (!effId || !ctxId || ctxId === effId);
+    const effName = hasOverride
+      ? (sessionModelName || sessionModelId)
+      : (modelName || (ctxMatchesEff ? ctxName : '') || model || ctxName || ctxId);
+    return { id: effId, name: effName };
   }
 
-  function addActions(replyText, workedMs) {
+  function syncActionWorkTime(workedMs, force) {
+    const bars = messagesEl.querySelectorAll?.('.msg-actions');
+    const last = bars && bars[bars.length - 1];
+    if (!last || typeof last._renderActions !== 'function') return;
+    if (typeof workedMs === 'number' || force || last.dataset.hasModel !== '1' || last.dataset.fromReplay === '1') {
+      last._renderActions(workedMs);
+    }
+  }
+
+  function addActions(replyText, workedMs, fromReplay) {
     const col = ensureCol();
     const goal = lastAddedUserRow();
     let resultBody = null;
@@ -2030,6 +2053,7 @@
     // 时间线再挂一份只是把正文回复往下挤。
     const bar = document.createElement('div');
     bar.className = 'msg-actions';
+    if (fromReplay) bar.dataset.fromReplay = '1';
 
     function regenerate() {
       if (anyRunning() || !lastUserText || !wsReady) return;
@@ -2056,15 +2080,18 @@
         thinking: thinkingVal
       });
     }
-    const initialMs = typeof workedMs === 'number'
+    let currentMs = typeof workedMs === 'number'
       ? workedMs
       : (workElapsed != null ? workElapsed : Number(workLastBySession[sessionID]) || 0);
     bar._renderActions = function (ms) {
-      const workedText = formatWorked(ms);
-      render(h(ReplyActions, { replyText, modelName, model, workedText, regenerate,
+      if (typeof ms === 'number') currentMs = ms;
+      const eff = effectiveModelInfo();
+      bar.dataset.hasModel = eff.name || eff.id ? '1' : '0';
+      const workedText = formatWorked(currentMs);
+      render(h(ReplyActions, { replyText, modelName: eff.name, model: eff.id, workedText, regenerate,
         onError: () => showBanner('复制失败，请检查剪贴板权限。', 'error') }), bar);
     };
-    bar._renderActions(initialMs);
+    bar._renderActions(currentMs);
     ensureCol().appendChild(bar);
     scrollBottom();
   }
@@ -2350,10 +2377,18 @@
     ctxUsage = d || null;
     workbench?.setContext(ctxUsage);
     if (ctxUsage && (!ctxUsage.session_id || ctxUsage.session_id === sessionID)) {
+      if (!model && ctxUsage.default_model_id) model = String(ctxUsage.default_model_id).trim();
       sessionModelId = (ctxUsage.session_model_id || '').trim();
       sessionModelName = sessionModelId ? (ctxUsage.model || sessionModelId) : '';
+      if (!sessionModelId) {
+        if (!model && ctxUsage.model_id) model = String(ctxUsage.model_id).trim();
+        if (!modelName && ctxUsage.model && (!model || !ctxUsage.model_id || model === String(ctxUsage.model_id).trim())) {
+          modelName = String(ctxUsage.model).trim();
+        }
+      }
       refreshThinkingSpec();
       renderModelBtn();
+      syncActionWorkTime();
     }
     const pct = ctxUsage ? Math.max(0, Number(ctxUsage.percent) || 0) : 0;
     ctxFill.style.width = Math.min(100, pct) + '%'; // 条宽封顶 100%，数字照实显示
@@ -3785,7 +3820,7 @@
       if (st.text) appendText(st.text, true);
     }
     if (lastReply && !runningHere) {
-      addActions(lastReply, workElapsed != null ? workElapsed : Number(workLastBySession[sessionID]) || 0);
+      addActions(lastReply, workElapsed != null ? workElapsed : Number(workLastBySession[sessionID]) || 0, true);
     }
     // 切会话/回放历史后一律回到「跟随最新」状态：用户对新会话的默认预期是看最新内容，
     // 而不是继承上一个会话「当时翻到了中间」的跟随状态。
@@ -4068,6 +4103,11 @@
       switch (ev.type) {
         case 'ready':
           sessionState.ready(ev.running_sessions);
+          if (ev.config) {
+            applyConfigModel(ev.config);
+            refreshThinkingSpec();
+            renderModelBtn();
+          }
           syncSendBtn();
           renderSessions(ev.sessions || []);
           // ready 帧带着各会话最近一轮的耗时：刷新页面后前端是空的，

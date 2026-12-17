@@ -221,6 +221,15 @@ async function exercise() {
   await Promise.resolve();
   check(num.value === '2' && !num.disabled, 'rollback');
   const emit = data => ws.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(data) }));
+  sessionID = 'm-reopen';
+  emit({ type: 'ready', config: { model: 'deepseek-flash', display_name: 'DeepSeek-V4.1-Flash', model_in_library: true }, sessions: [], worked: { 'm-reopen': 1200 } });
+  replayHistory({ session_id: 'm-reopen', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }, { role: 'assistant', content: [{ type: 'text', text: 'hello' }] }] });
+  check(q('.msg-actions .act-model')?.textContent === 'DeepSeek-V4.1-Flash', 'reopen ready config populates action bar model immediately');
+  model = ''; modelName = '';
+  replayHistory({ session_id: 'm-reopen', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi2' }] }, { role: 'assistant', content: [{ type: 'text', text: 'hello2' }] }] });
+  check(q('.msg-actions .act-model')?.textContent === '--', 'missing model initially falls back cleanly');
+  renderCtxUsage({ session_id: 'm-reopen', default_model_id: 'm-late', model_id: 'm-late', model: 'Late Model', used: 10, budget: 100, percent: 10 });
+  check(q('.msg-actions .act-model')?.textContent === 'Late Model', 'context event heals action bar model label');
   replayHistory({ session_id: 'a', messages: [] });
   emit({ type: 'busy', session_id: 'a' });
   emit({ type: 'reasoning', session_id: 'a', text: 'reason' });
