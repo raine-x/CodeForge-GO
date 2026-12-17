@@ -4,7 +4,7 @@
 
 1. 检查 [GitHub Releases](https://github.com/raine-x/CodeForge-GO/releases)、`git tag --list` 和 `git ls-remote --tags github`。确认版本号可用，并核对 GitHub 账号对 `raine-x/CodeForge-GO` 有写入权限。
 2. 确认要发布的提交。以干净检出的提交为构建来源，使 GitHub 标签、源码归档和二进制对应同一个版本。确认后将提交推送到 GitHub。
-3. 在仓库根目录用 Go 1.25 或更新版本执行 `go vet ./...`、`go test ./...` 和 `make test-web`。没有 Make 时直接用 Node 运行 `web/test/` 下的三个 `*.test.js` 文件。
+3. 在仓库根目录用 Go 1.25 或更新版本执行 `go vet ./...`、`go test ./...`、`make test-web` 和 `make test-browser`。没有 Make 时可用 Node 依次运行 `web/test/` 下的五个 `*.test.js` 回归套件及 `browser.test.js`。
 
 ## 生成附件
 

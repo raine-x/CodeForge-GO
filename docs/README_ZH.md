@@ -1,187 +1,191 @@
-# CodeForge-Go 中文文档
+# CodeForge-Go 完整使用指南
 
-[项目首页](../README.md) · [English](README_EN.md) · [接口清单](../API.md) · [Releases](https://github.com/raine-x/CodeForge-GO/releases)
-
-CodeForge-Go 是自托管的本地编码智能体，启动后在浏览器中提供完整的项目工作台，支持 Windows x64、Linux x64 与 Android ARM64（Termux）。
-
-![CodeForge-Go 工作台截图](media/codeforge-demo.png)
-
-## 目录
-
-- [功能说明](#功能说明)
-- [快速开始](#快速开始)
-- [命令行选项](#命令行选项)
-- [部署方式](#部署方式)
-- [配置与密钥](#配置与密钥)
-- [开发与测试](#开发与测试)
-- [许可](#许可)
+<div align="center">
+  <a href="media/codeforge-demo.png">
+    <img src="media/codeforge-demo.gif" alt="CodeForge-Go 实时工作台演示" width="880">
+  </a>
+  <p><sub><a href="media/codeforge-demo.png">查看高清截图 (1280×760)</a> · <a href="../README.md">返回仓库主页</a> · <a href="README_EN.md">English Guide</a> · <a href="特性.md">特性与验证边界</a> · <a href="../API.md">权威接口清单</a></sub></p>
+</div>
 
 ---
 
-## 功能说明
+## 1. 概述与架构
 
-### 工作台与运行形态
-- 单个可执行文件内嵌网页界面，不需要桌面环境或前端构建工具。本机、SSH 隧道后的无界面服务器、容器与 Android Termux 使用同一套交互。
-- 右侧检视栏集中展示文件变更 Diff、检查点回滚、终端输出、任务清单与上下文占用；任务头实时记录本轮工作耗时，刷新或重启后保留最近一轮耗时。
-- 探索类只读操作自动折叠分组，命令结果按轮次收进「执行过程」折叠块；回复中的静态 `svg` 围栏与单系列 `chart` JSON（`bar` / `line` / `pie`）会安全渲染为行内图片。
+CodeForge-Go 是一个用 Go 1.25+ 编写、以单文件静态二进制（`CGO_ENABLED=0`）交付的自托管 AI 编码智能体工作台。核心设计目标：
 
-### 权限、审批与文件回滚
-- 权限模式支持运行期热切换：`readonly`（只读）、`ask`（默认询问）、`accept_edits`（工作区内写/改自动放行，删除与命令仍需审批）、`auto`（自主，危险命令黑名单仍生效）。
-- 需人工确认的文件改动会先展示 Diff 预览；审批请求托管在服务端，刷新页面或跨标签页可继续处理，并区分用户拒绝与超时。
-- 所有写入遵循工作区围栏与先读后写约束，每步变更自动生成检查点，可回退到任意步骤之前或回滚整轮改动。
+1. **零外部运行时依赖**：前端无 Webpack/Vite 构建步骤，Preact 10.26.4 与 OpenRender Core WASM（`web/dist/openrender.wasm`）通过 `go:embed` 直接内嵌进可执行文件。
+2. **原生并发与工作区隔离**：浏览器在同一 WebSocket 连接内支持同项目、跨项目多任务并发运行；每个会话持有独立的工作区根路径、模型绑定、工具围栏（`SessionScope`）、文件撤销栈、阅读指纹及事件序列号（`event_seq`）。
+3. **可审查、可回溯的本地控制**：所有文件写入、编辑、删除与 Shell 命令都经统一 `Executor` 做安全策略判定、路径锁内 CAS 校验与增量 Diff 预览；每一步均产生 SQLite 检查点。
 
-### 多模型、思考强度与上下文
-- 在设置页管理供应商与模型库，支持 OpenAI 兼容接口与 Anthropic 协议，可测试连通性、探测真实上下文窗口、配置每模型 RPM 限流及图片/视频能力。
-- 支持全局默认模型、每会话独立绑定模型与输入栏常用模型固定，切换模型时自动适配历史消息格式。
-- 思考强度支持 8 个可选档位（`Disable`、`Minimal`、`Low`、`Medium`、`High`、`Xhigh`、`Max`、`Ultra`），全局默认启用 `Disable / Low / Medium / High / Xhigh / Max`，可在常规设置统一调整，也可在单个模型详情中单独覆盖。
-- 上下文按模型独立校准并按需自动压缩，完整历史始终保留；超长工具输出自动落盘外置，智能体按需分段读取。常规页提供系统自检与按模型用量/缓存命中率统计。
+完整调用链：
 
-### 执行控制与防护
-- 同一工作区内支持多会话并发运行，会话间的运行状态、已读记录与撤销记录相互隔离；跨项目切换在有任务运行时会被拦截，防止任务落错目录。
-- 运行中支持中途转向、随时打断、断点续跑（不截断历史）以及编辑历史提问并连带回滚文件重发。
-- 内置连续工具失败保护：单轮内连续以相同参数重复失败时，第 2、3 次提醒模型换思路，第 5 次自动停止本轮（可在 `config/default.yaml` 中用 `agent.disable_loop_guard: true` 关闭）。
-- 新会话首次请求完成后，后台静默生成简短会话标题并刷新侧栏，不覆盖用户手动修改的标题。
-
-### 扩展能力
-- **内置插件**：可在设置页开关与配置，包含技能创建（`skill_creator`）、并行子智能体（`multi_agent`，继承委派步骤模型且仅回传正文摘要）、计划模式（`@plan`，只读约束）、目标模式（`@goal_mode`，完成前须通过 `goal_verify` 实跑校验）、漏洞挖掘（`@vuln_hunt`）与逆向分析（`@reverse_analysis`）。
-- **技能系统**：按内置、用户全局（`~/.codeforge/skills`）、兼容目录（`.claude/skills` / `.agents/skills`）与工作区（`.codeforge/skills`）四层加载；支持设置页新建、编辑、启停、删除与 `.zip` 导入导出，以及附属参考文档按需读取。
-- **外部插件**：支持 MCP stdio、MCP Streamable HTTP、HTTP Webhook 与 WASM 插件热加载。
-
----
-
-## 快速开始
-
-### 获取可执行文件
-
-可直接从 [Releases](https://github.com/raine-x/CodeForge-GO/releases) 下载对应平台产物，或使用 Go 1.25+ 从源码构建：
-
-```powershell
-# Windows (PowerShell)
-$env:CGO_ENABLED = '0'
-go build -trimpath -ldflags '-s -w' -o bin/codeforge.exe ./cmd/agent
+```text
+浏览器工作台 (web/dist)
+   ├── HTTP REST / WebSocket (/ws, event_seq 重放)
+   v
+pkg/server (ApprovalBroker 审批托管 / 会话工作区映射)
+   v
+pkg/agent (ReAct 主循环 / 只读并发 / 四档压缩 / Plan & Goal 钩子 / 子智能体)
+   ├── pkg/llm (ModelPool 热池 / SSE 适配器 / 客户端预约式 RPM 限流)
+   └── pkg/tools.Executor
+          ├── pkg/security (Policy 判定 / JSONL 审计日志)
+          ├── pkg/tools/builtin (FS CAS 围栏 / 17 个内置工具) -> pkg/backend
+          └── pkg/tools/plugins (MCP stdio / MCP Streamable HTTP / HTTP / wazero WASM)
 ```
 
+---
+
+## 2. 工作台交互特性
+
+### 左侧多项目导航与工作区管理
+- **跨项目真并发**：左侧按工作区目录分组管理会话；在同一浏览器页面内打开多个项目或同项目多个任务并发执行，各任务互不干扰。
+- **快捷检索与归档**：常用项目与任务支持置顶排序，不常用的任务可随时归档，也可用 `Ctrl+K` 跨项目定位历史消息与工作区文件。
+
+### 对话区与输入区
+- **OpenRender WASM + 原生可视化**：实时流式输出 Markdown、代码高亮、对齐表格、LaTeX 公式、SVG 矢量图及单系列统计图表（```` ```chart ```` 支持 `bar` / `line` / `pie`）。
+- **围绕输入框的上下文进度边框**：输入区外沿圆角边框根据当前会话的压缩占比实时绘制平滑进度环（随 `ResizeObserver` 自适应宽高变化；接近阈值时转为暖色提醒，达到压缩预算即闭环并自动触发摘要压缩）。
+- **动作栏工时与模型标签**：回复左下动作条直接显示本轮实际模型与服务端精确统计的耗时（`工作了 X 时间`），移除多余顶栏状态杂音。
+- **快捷引用与编辑**：
+  - `@` 唤起文件选择器、技能、内置插件或同项目历史结论引用；
+  - 空白输入框按 `↑` 快速编辑最新可重发提问并连带回滚后续文件改动；
+  - 任务运行中直接发消息默认转为 `steer`（在下一个步骤边界平滑并入上下文）。
+
+### 右侧任务检视栏（`Ctrl+\`）
+- **紧凑可调宽度**：桌面端默认以 `280px` 最小宽度贴靠显示，收放时采用平滑滑出/加宽过渡；拖拽左侧边线可在 `280px ~ 640px` 之间无级调节宽度。
+- **四大实用面板**：
+  1. **变更**：自动索引本会话改动的全部文件，按需计算并预览 Unified Diff（含执行前待审批 Diff 预览），支持逐步骤将工作区文件回滚至检查点之前；
+  2. **终端**：集中展示 `run_command` 历史命令、退出码、耗时与输出片段；
+  3. **计划**：实时同步智能体维护的结构化 `todo` 清单进度；
+  4. **上下文**：展示生效模型、输入窗口、压缩预算、提示词缓存命中率，以及「立即压缩上下文」手动触发入口。
+
+### 设置与扩展管理
+通过左下角「设置」打开全屏/居中面板（统一样式，仅在「设置 → MCP 服务」保留外部插件入口）：
+- **常规设置**：执行运行时自检（`/api/doctor`）、查看持久化按模型 Token 用量与缓存统计（`/api/cost`），调整重试次数、退避模式、最大步数及全局默认思考等级。
+- **模型与供应商管理**：左（供应商 + 6 大官方预设）、中（模型清单 + 一键发现 + 批量添加）、右（连接协议、密钥来源、视觉/视频三态开关、RPM 限流、`probe_context` 窗口实测）三栏管理，修改即热生效。
+- **记忆 / 技能 / 内置插件 / 子智能体 / 外观**：支持用户记忆 CRUD、四层技能在线编辑与 `.zip` 安全导入导出、内置插件开关与动态表单（如 Goal Mode 轮数上限）、子智能体并发与写删权限策略，以及浅色/深色/自定义背景图和输入框外观调节。
+
+---
+
+## 3. 快速安装与启动
+
+### 方式一：本地源码构建
+
+环境要求：**Go 1.25 或更高版本**（验证与前端测试需 Node.js 20+）。
+
 ```bash
-# Linux / Android Termux
+git clone https://github.com/raine-x/CodeForge-GO.git
+cd CodeForge-GO
+
+# Linux / macOS
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/codeforge ./cmd/agent
-
-# 交叉编译三平台
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o bin/codeforge-windows-amd64.exe ./cmd/agent
-CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o bin/codeforge-linux-amd64 ./cmd/agent
-CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bin/codeforge-android-arm64 ./cmd/agent
-```
-
-### 设置密钥并启动
-
-API Key 推荐通过系统环境变量提供（程序不读取 `.env` 文件）：
-
-```bash
-# Linux / Termux
-export CODEFORGE_API_KEY="sk-..."
-./bin/codeforge -config /path/to/config -workdir /path/to/project
+./bin/codeforge -config config
 ```
 
 ```powershell
-# Windows (PowerShell)
-setx CODEFORGE_API_KEY "sk-..."
+# Windows PowerShell
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/codeforge.exe ./cmd/agent
 .\bin\codeforge.exe -config config
 ```
 
-启动后访问 `http://127.0.0.1:8420/`，在界面中选择项目目录并在「设置 → 模型」中配置模型即可开始对话。
-
----
-
-## 命令行选项
-
-```text
-codeforge [start]  [-config DIR] [-workdir DIR] [-no-open] [-continue] [-resume TARGET]
-codeforge stop     [-config DIR]
-codeforge restart  [-config DIR] [-workdir DIR] [-no-open] [-continue] [-resume TARGET]
-```
-
-| 选项 | 说明 |
-|---|---|
-| `-config DIR` | 配置目录，默认 `config` |
-| `-workdir DIR` | 初始工作区目录（绝对路径），默认当前目录 |
-| `-no-open` | 启动后不自动打开浏览器（无图形界面与 Termux 使用） |
-| `-continue` | 恢复当前工作区最近更新的会话 |
-| `-resume TARGET` | 按会话 ID、前缀、标题或 `last` 恢复指定会话（跨项目时自动切换工作区） |
-
----
-
-## 部署方式
-
-### 无界面服务器与容器
-
-默认只监听 `127.0.0.1:8420`，推荐通过 SSH 端口转发访问：
+### 方式二：Makefile（带 Make 工具环境）
 
 ```bash
-# 服务器端
-./codeforge-linux-amd64 -no-open -config /srv/codeforge/config -workdir /srv/myproject
-
-# 本机转发后打开 http://127.0.0.1:8420
-ssh -L 8420:127.0.0.1:8420 user@server
+make build           # 编译本机可执行文件到 bin/
+make run             # 编译并启动（默认加载 config/）
+make stop            # 调用 /api/shutdown 优雅关闭运行中实例
+make restart         # 停止旧实例并重新构建启动
+make all-platforms   # 交叉编译 Windows amd64 / Linux amd64 / Android ARM64
 ```
 
-确需局域网直连时，可在 `config/default.yaml` 中将 `server.host` 改为 `0.0.0.0`。服务通过随机令牌与 HttpOnly Cookie 鉴权，仅建议在可信内网开放。
+### CLI 子命令与参数完整说明
 
-使用 systemd 常驻时，通过 `EnvironmentFile` 注入环境变量（权限设 `600`）：
+| 命令 / 参数 | 默认值 | 说明 |
+|---|---|---|
+| `codeforge [start]` | 默认子命令 | 启动服务并托管 Web 工作台；若同配置实例已在运行且带有续跑参数则直接打开目标会话 |
+| `codeforge stop` | — | 读取运行信息并优雅停止实例 |
+| `codeforge restart` | — | 停止旧实例并重启 |
+| `-config DIR` | `config` | 配置目录（若当前目录不存在则尝试从可执行文件同级目录回退） |
+| `-workdir DIR` | 自动解析 | 指定启动默认打开的工作区绝对目录 |
+| `-no-open` | `false` | 启动后不自动弹出浏览器（适用于服务器、容器与 Termux） |
+| `-continue` | `false` | 续跑当前工作区最近一次会话（等同于 `-resume last`） |
+| `-resume TARGET` | 空 | 按 `last`、会话 ID/唯一前缀或会话标题继续已有任务 |
 
-```ini
-[Unit]
-Description=CodeForge
-After=network.target
+---
 
-[Service]
-ExecStart=/usr/local/bin/codeforge -no-open -config /srv/codeforge/config -workdir /srv/myproject
-EnvironmentFile=/etc/codeforge/env
-Restart=on-failure
+## 4. 部署场景指南
 
-[Install]
-WantedBy=multi-user.target
-```
+### 局域网与远程服务器部署（SSH / 端口转发 / systemd）
 
-### Android Termux
+1. 默认配置只监听本机回环 `127.0.0.1:8420`。通过 SSH 访问远程主机最安全的方式是端口转发：
+   ```bash
+   ssh -L 8420:127.0.0.1:8420 user@your-server
+   # 随后在服务器上以无浏览器模式启动：
+   ./codeforge -config config -no-open -workdir /path/to/repo
+   ```
+2. 如需直接暴露给受信任的局域网 IP 访问，可在 `config/local.yaml` 修改 `server.host: "0.0.0.0"`（服务内置会话 Cookie 与严格 Origin 校验）。生产公网建议挂载在带 TLS 反向代理（Nginx/Caddy）与额外访问控制之后。
+
+### Android Termux（ARM64）
 
 ```bash
 chmod +x codeforge-android-arm64
-termux-setup-storage
-./codeforge-android-arm64 -no-open
+./codeforge-android-arm64 -config config -no-open
 ```
 
-随后在手机浏览器打开 `http://127.0.0.1:8420/`，内置目录选择器可直接浏览存储路径。
+- 启动后在手机浏览器打开终端输出的地址即可完整操作工作台。
+- 若使用安卓内置扩展，内置页面「设置 → 常规」支持一键检查/安装 `termux-tools` 并申请存储权限；配套移动应用经验接口位于 `/api/memory/phone`。
 
 ---
 
-## 配置与密钥
+## 5. 配置与密钥管理
 
-| 文件 | 用途 |
-|---|---|
-| `config/default.yaml` | 仓库内置默认配置 |
-| `config/local.yaml` | 手工本地覆盖（已忽略，不提交） |
-| `config/providers.yaml` / `config/models.yaml` | 设置页管理的供应商与模型库（已忽略，不提交） |
-| `~/.codeforge/state.yaml` | 界面修改的运行态配置投影 |
-| `~/.codeforge/data.db` | 会话、检查点、记忆、Todo、插件态与用量库 |
+仓库内的 [`config/default.yaml`](../config/default.yaml) 存放缺省安全基线；**个人本地覆盖请写在 `config/local.yaml`（已被 `.gitignore` 忽略）**。
 
-`providers.yaml`、`models.yaml` 与 `local.yaml` 均支持 `${VAR}` 引用环境变量，加载时仅在内存中展开。未显式指定密钥时按 `CODEFORGE_API_KEY` → `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` → `LLM_API_KEY` 顺序读取。
+```yaml
+# config/local.yaml 示例
+server:
+  port: 8420
+
+llm:
+  provider: "openai"                   # openai | anthropic
+  base_url: "https://api.deepseek.com"
+  model: "deepseek-chat"
+  # 密钥建议直接留空，程序会自动读取环境变量或模型库中的引用变量
+
+agent:
+  context_compress_ratio: 0.90         # 上下文压缩阈值 = (窗口 - 输出预留) × 比例
+  tool_out_spill_bytes: 8192           # 大结果外置阈值
+
+web:
+  enabled: true
+  search_provider: tavily              # tavily | searxng
+  api_key_env: "TAVILY_API_KEY"
+```
+
+- **密钥加载规则**：出于安全约定，CodeForge-Go **不会扫描 `.env` 文件**。请通过操作系统环境变量注入（如 `CODEFORGE_API_KEY`、`ANTHROPIC_API_KEY`、`OPENAI_API_KEY`、`TAVILY_API_KEY`），或在浏览器设置页中配置每条供应商/模型所引用的 `${ENV_VAR}`。
+- **YAML 环境变量展开**：所有 YAML 配置均支持 `${VAR}` 占位符，未设置时安全视为空值并在启动日志提示，不会阻断启动。
 
 ---
 
-## 开发与测试
+## 6. 开发与完整测试流程
+
+凡改动代码或对外能力，提交前请完整运行下列验证（零外部费用，不访问真实大模型）：
 
 ```bash
-gofmt -l .
-go vet ./...
-go test ./...
-make test-web
+gofmt -l .                 # 检查 Go 代码格式化
+go vet ./...               # 静态语法与类型检查
+go test ./...              # 全部 16 个 Go 模块单元测试与并发压力测试
+make test-web              # 全部 5 组前端零依赖 Node 回归测试（含 OpenRender WASM）
+make test-browser          # 基于本机 Edge/Chromium 的无头浏览器端到端 UI 交互回归测试
 ```
 
-对外 HTTP 路由、WebSocket 协议、CLI 参数与插件接口的完整定义见 [API.md](../API.md)，仓库协作约定与分层边界见 [AGENTS.md](../AGENTS.md)。
+- **说明**：`make test-web` 会依次运行 `openrender.test.js`、`render_md.test.js`、`attachments.test.js`、`picker.test.js` 和 `sessions.test.js`；若仅在无 `make` 的 Windows PowerShell 下运行，可执行：
+  ```powershell
+  Get-ChildItem web/test/*.test.js | ForEach-Object { node $_.FullName; if ($LASTEXITCODE -ne 0) { throw "Failed: $_" } }
+  ```
+- **端到端真实模型测试（默认跳过）**：`CODEFORGE_E2E=1 go test ./pkg/server/ -run TestE2ELiveLLM -v -timeout 600s`（需设置真实 API Key 并按需启用）。
 
 ---
 
-## 许可
+## 7. 开源协议
 
-**GPL-3.0 附加限制（禁止商业使用；商业使用须获得书面授权）。**
-
-非标准 SPDX 许可，详见 [LICENSE](../LICENSE) 第 2 条与第 6 条。
+本项目基于 [GNU General Public License v3.0 (GPL-3.0) + 禁止商用附加条款](LICENSE) 许可，详见仓库根目录 [`LICENSE`](../LICENSE)。
