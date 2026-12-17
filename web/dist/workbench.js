@@ -178,7 +178,7 @@
       get('wb-workspace-path').textContent = view.root || '';
       get('wb-workspace-path').title = view.root || '';
       const status = renderPending() ? '' : view.status;
-      const statusLabel = { running: '运行中', sending: '正在提交', done: '已完成', cancelled: '已中断', error: '执行未完成' };
+      const statusLabel = { running: '运行中', sending: '正在提交', cancelled: '已中断', error: '执行未完成' };
       const statusElement = get('wb-state');
       statusElement.hidden = !statusLabel[status];
       statusElement.dataset.status = status || '';

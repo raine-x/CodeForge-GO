@@ -144,7 +144,7 @@
           this.timer = setTimeout(() => this.setState({ copied: false }), 1200);
         } catch (_) { this.props.onError(); }
       }
-      render({ modelName, model, regenerate }, { copied }) {
+      render({ modelName, model, workedText, regenerate }, { copied }) {
         const icon = (path, extra) => h('svg', { viewBox: '0 0 24 24', width: 14, height: 14,
           fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8, 'stroke-linecap': 'round',
           'stroke-linejoin': 'round' }, h('path', { d: path }), extra);
@@ -153,9 +153,10 @@
             'aria-label': '复制', onClick: () => this.copy() },
             icon('M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1',
               h('rect', { x: 9, y: 9, width: 12, height: 12, rx: 2 }))),
-          h('span', { class: 'act-model', title: model || '' }, modelName || model || '--'),
           h('button', { type: 'button', class: 'act-btn', title: '重新生成', 'aria-label': '重新生成',
-            onClick: regenerate }, icon('M21 12a9 9 0 1 1-2.64-6.36M21 3V9H15')));
+            onClick: regenerate }, icon('M21 12a9 9 0 1 1-2.64-6.36M21 3V9H15')),
+          h('span', { class: 'act-model', title: model || '' }, modelName || model || '--'),
+          !!workedText && h('span', { class: 'act-worked' }, workedText));
       }
     }
 

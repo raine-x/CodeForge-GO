@@ -475,8 +475,15 @@ body.bg-dark {
   #sidebar .sidebar-footer { order: 4; margin: 0; padding: 7px 3px 0; gap: 2px; }
   #sidebar .sidebar-footer .ctx-anchor { display: none; }
   #sidebar .settings-btn { margin-right: auto; width: auto; flex: 1; justify-content: flex-start; }
+  #sidebar .wb-footer-link {
+    display: inline-flex; align-items: center; flex: none;
+    border: 0; background: transparent; color: var(--text-dim);
+    padding: 5px 9px; border-radius: var(--r-md);
+    font: inherit; font-size: 12px; cursor: pointer;
+  }
+  #sidebar .wb-footer-link:hover { background: var(--bg-elev-2); color: var(--text); }
   #sidebar .sidebar-section-label { padding: 4px 8px; font-size: 12px; font-weight: 650; }
-  #sidebar #new-chat-btn { position: absolute; inset: 0 0 auto auto; width: auto; padding: 4px 7px; justify-content: flex-start; background: transparent; color: var(--text-dim); border: 0; font-size: 11px; font-weight: 500; }
+  #sidebar #new-chat-btn { position: absolute; inset: 0 0 auto auto; width: auto; padding: 4px 8px; border-radius: var(--r-sm); justify-content: flex-start; background: transparent; color: var(--text-dim); border: 0; font-size: 11.5px; font-weight: 500; }
   #sidebar #new-chat-btn:hover { background: var(--bg-elev-2); color: var(--text); }
   #sidebar .ws-group-head { border-radius: var(--r-md); }
   #sidebar .ws-name { font-weight: 620; }
@@ -667,7 +674,8 @@ body.bg-dark {
   #messages .msg-user.wb-editing { display: block; }
   #messages .msg-user.wb-editing .bubble { max-width: none; }
   #messages .msg-assistant { margin: 4px 0; line-height: 1.75; }
-  #messages .wb-result-body { padding: 12px 0 8px; border-top: 1px solid var(--border); }
+  #messages .wb-result-body { padding: 6px 0; }
+  #messages .msg-reasoning[open] .reason-body { margin-top: 6px; padding-left: 12px; border-left: 2px solid var(--wb-line); }
   #messages .msg-thinking, #messages .msg-reasoning, #messages .msg-explore, #messages .wb-tool-row { position: relative; margin: 0 0 0 8px; padding-left: 18px; }
   #messages :is(.msg-thinking, .msg-reasoning, .msg-explore, .wb-tool-row)::before { content: ''; position: absolute; z-index: 1; top: 11px; left: 0; width: 7px; height: 7px; border: 1px solid var(--wb-line); border-radius: 50%; background: var(--bg); }
   /* 时间线竖线：思考块不再参与（左线不要），探索与工具行保留。 */
@@ -718,10 +726,15 @@ body.bg-dark {
   .wb-empty-view #composer .composer-bottom { padding-top: 12px; margin-top: 8px; border-top: 1px solid var(--border); }
   .wb-empty-view #composer textarea, .wb-empty-view #composer .input-mirror { font-size: 15px; }
   #composer:focus-within, .wb-empty-view #composer:focus-within {
-    border-color: color-mix(in srgb, var(--accent) 50%, var(--wb-line));
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 7%, transparent), var(--wb-composer-shadow);
+    border-color: color-mix(in srgb, var(--accent) 32%, var(--wb-line));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 5%, transparent), var(--wb-composer-shadow);
   }
-  #composer #model-btn { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 3px 7px; max-width: min(210px, 30vw); text-align: left; }
+  #composer #perm-btn, #composer #model-btn { border-radius: var(--r-sm); padding: 4px 8px; }
+  #composer #perm-btn:hover, #composer #model-btn:hover { background: var(--bg-elev-2); color: var(--text); }
+  #composer #perm-btn::after, #composer #model-btn:not(.no-model)::after {
+    content: '▾'; font-size: 10px; opacity: .55; margin-left: 2px; line-height: 1;
+  }
+  #composer #model-btn { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 3px 6px; max-width: min(230px, 34vw); text-align: left; }
   #composer #model-name { order: -1; max-width: min(150px, 21vw); font-size: 12px; }
   #composer #model-level { color: var(--text-dim); font-size: 11px; }
   #composer #model-level:empty { display: none; }

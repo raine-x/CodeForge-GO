@@ -1893,7 +1893,7 @@ check('工作计时在服务端算：busy 带 started_at，idle / work_done 带 
   })());
 check('前端只显示服务端的计时，不自己计时',
   /function fmtWork\(ms\)/.test(uiSrc) &&
-  /'工作了 ' \+ fmtWork\(workElapsed\)/.test(uiSrc) &&
+  /'工作了 ' \+ fmtWork\(ms\)/.test(uiSrc) &&
   /startWorkTimer\(ev\.started_at\)/.test(uiSrc) &&
   /stopWorkTimer\(ev\.worked_ms\)/.test(uiSrc));
 check('命令出了结果就折进「执行过程」折叠块（折，不是删）',
@@ -3249,6 +3249,7 @@ check('splitHighlightParts 正确转义正则特殊字符并高亮命中片段',
 
 group('新建任务浅蓝配色与检视上下文修复');
 const wbJsSrc = fs.readFileSync(path.join(DIST, 'workbench.js'), 'utf8');
+const chatJsSrc = fs.readFileSync(path.join(DIST, 'chat.js'), 'utf8');
 check('新建任务按钮在浅色与深色模式下使用浅蓝高亮配色',
   /\.wb-new-task\s*\{[^}]*background:\s*#e3efff[^}]*color:\s*var\(--accent\)/.test(wbCss) &&
   /body\.bg-dark\s+\.wb-new-task\s*\{/.test(wbCss));
@@ -3257,6 +3258,25 @@ check('检视面板上下文区以 VNode 渲染压缩控件并在面板渲染前
   !wbJsSrc.includes('this.base.appendChild(actions.ctxCompressBox())') &&
   !wbJsSrc.includes('占满就自动把早期历史压成摘要') &&
   wbJsSrc.indexOf("tabList.style.setProperty('--tab-offset'") < wbJsSrc.indexOf('render(h(panels[state.tab]'));
+
+group('工作台完成态收敛、单轮耗时内联与发送框环绕进度');
+check('去掉顶栏「已完成」字样，工作耗时随回复操作栏渲染',
+  !wbJsSrc.includes("done: '已完成'") &&
+  chatJsSrc.includes('act-worked') &&
+  uiSrc.includes('syncActionWorkTime') &&
+  uiSrc.includes('const workedText = formatWorked(ms)'));
+check('思考折叠条与正文之间不再画横穿全栏的分割线',
+  !/\.wb-result-body\s*\{[^}]*border-top/.test(wbCss));
+check('上下文占比环绕 #composer 且在高度/宽度变化时通过 ResizeObserver 重绘路径',
+  htmlSrc.includes('id="composer-ctx-ring"') &&
+  uiSrc.includes('roundedRectPerimeterPath') &&
+  uiSrc.includes('syncComposerCtxRingLayout') &&
+  /new ResizeObserver\(syncComposerCtxRingLayout\)\.observe\(composerBox\)/.test(uiSrc) &&
+  /\.composer-ctx-ring\s*\{[^}]*inset:\s*-1px/.test(css));
+check('底部思考关闭档位「Disable」显示中文且侧栏提供归档快捷入口',
+  uiSrc.includes("return label === 'Disable' ? '关闭思考' : label;") &&
+  htmlSrc.includes('id="open-archived-btn"') &&
+  uiSrc.includes("openSettingsToPage('archived')"));
 
 console.log('\n' + '-'.repeat(52));
 if (failures.length) {

@@ -73,6 +73,7 @@
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.09a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
           <span>设置</span>
         </button>
+        <button type="button" id="open-archived-btn" class="wb-footer-link" title="查看已归档项目与会话">归档</button>
         <!-- 上下文占用进度条（底部栏右侧空位）：条宽 = 已用 token / 压缩预算，
              点击向上弹出明细（模型窗口、已用、预算、占比、消息条数）。 -->
         <div class="pop-anchor ctx-anchor">
@@ -136,6 +137,9 @@
           <div class="todo-body" id="todo-body"></div>
         </div>
         <form id="composer">
+          <svg id="composer-ctx-ring" class="composer-ctx-ring" aria-hidden="true" hidden>
+            <path id="composer-ctx-path" class="ctx-ring-fill" fill="none" pathLength="100" />
+          </svg>
           <!-- 可复用操作选择面板（输入框上方）：多选项 / 用户输入 / 多页。
                当前由 @plan 计划书回复完成后弹出「直接发送 / 取消」。 -->
           <div id="action-panel"></div>

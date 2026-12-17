@@ -233,8 +233,11 @@ async function exercise() {
   check(q('.msg-assistant')?.textContent === 'second', 'restore stream');
   emit({ type: 'idle', session_id: 'a' });
   check(viewRunning() && !runningSessions.has('a'), 'background idle');
-  emit({ type: 'idle', session_id: 'b' });
-  check(!anyRunning() && q('.msg-actions .act-btn'), 'reply actions');
+  emit({ type: 'done', session_id: 'b' });
+  emit({ type: 'idle', session_id: 'b', worked_ms: 2300 });
+  workbench.updateView({ id: 'b', root: workspaceRoot, activeRoot: workspaceRoot, sessions: [], empty: false, status: 'done', ready: true });
+  check(!anyRunning() && q('.msg-actions .act-btn') && q('.msg-actions .act-worked')?.textContent === '工作了 2 秒', 'reply actions with work duration');
+  check(q('#wb-state').hidden && q('#wb-work').hidden, 'header hides done label and finished timer');
   addSteer('next', false);
   markSteerMerged();
   check(q('.msg-steer .bubble').dataset.rawText === 'next', 'steer');
@@ -373,13 +376,19 @@ async function exercise() {
   window.fetch = async (url, init) => {
     const body = init && init.body ? JSON.parse(init.body) : {};
     pinCalls.push({ url, body });
+    const respond = payload => ({
+      ok: true, status: 200,
+      text: async () => JSON.stringify(payload),
+      json: async () => payload
+    });
     if (url === '/api/sessions/pinned') {
-      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, id: body.id, pinned: !!body.pinned, pinned_at: body.pinned ? 500 : 0 }) };
+      return respond({ ok: true, id: body.id, pinned: !!body.pinned, pinned_at: body.pinned ? 500 : 0 });
     }
     if (url === '/api/workspaces/pinned') {
-      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, workspace: body.workspace, pinned: !!body.pinned, pinned_at: body.pinned ? 600 : 0 }) };
+      return respond({ ok: true, workspace: body.workspace, pinned: !!body.pinned, pinned_at: body.pinned ? 600 : 0 });
     }
-    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+    if (String(url).startsWith('/api/sessions')) return respond({ items: [] });
+    return respond({ ok: true, items: [] });
   };
   renderSessions([
     { id: 'u-norm', title: 'Normal Session', workspace: '/ws-a', workspace_name: 'Alpha', pinned_at: 0, workspace_pinned_at: 0 },
@@ -394,6 +403,28 @@ async function exercise() {
   await toggleWorkspacePin('/ws-a', true);
   check(pinCalls.some(c => c.url === '/api/workspaces/pinned' && c.body.workspace === '/ws-a' && c.body.pinned === true), 'pin workspace calls API');
   check(document.querySelectorAll('.ws-group.pinned').length === 2, 'pinned workspace updates immediately');
+  renderCtxUsage({ used: 500, budget: 1000, percent: 50 });
+  const ring = q('#composer-ctx-ring');
+  const vb0 = ring.getAttribute('viewBox');
+  check(!ring.hidden && ring.style.getPropertyValue('--ctx-ring-pct') === '50', 'composer context ring at 50%');
+  q('#input').style.height = '136px';
+  syncComposerCtxRingLayout();
+  const vb1 = ring.getAttribute('viewBox');
+  check(vb1 && vb1 !== vb0, 'composer context ring adapts to variable height');
+  q('#input').style.height = '';
+  renderCtxUsage({ used: 1200, budget: 1000, percent: 120, compressed: true });
+  check(ring.classList.contains('full') && ring.classList.contains('danger') && ring.style.getPropertyValue('--ctx-ring-pct') === '100', 'composer context ring full loop at limit');
+  renderCtxUsage(null);
+  model = 'm'; modelName = 'Demo'; modelInLib = true;
+  thinkingSpec = { mode: 'steps', steps: [{ value: 'disable', label: 'Disable' }, { value: 'high', label: 'High' }] };
+  thinkingVal = 'disable';
+  renderModelBtn();
+  check(q('#model-level').textContent === '关闭思考', 'disable thinking label localized');
+  q('#open-archived-btn').click();
+  await Promise.resolve();
+  check(!q('#settings-overlay').classList.contains('hidden') && q('#page-archived').classList.contains('active'), 'archive shortcut opens archived page');
+  q('#nav-back').click();
+  q('#settings-overlay').dispatchEvent(Object.assign(new Event('animationend'), { animationName: 'uiFadeOut' }));
   check(document.querySelectorAll('.settings-page.active').length === 1, 'single page');
   if (!document.title.startsWith('FAIL')) document.title = 'PASS ' + count;
 }

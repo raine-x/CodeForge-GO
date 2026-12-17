@@ -244,7 +244,11 @@
     if (!thinkingSpec) return '';
     if (thinkingSpec.mode === 'steps') {
       const hit = (thinkingSpec.steps || []).find(function (s) { return s.value === thinkingVal; });
-      if (hit) return hit.label || capitalizeFirst(hit.value);
+      if (hit) {
+        const label = hit.label || capitalizeFirst(hit.value);
+        return label === 'Disable' ? '关闭思考' : label;
+      }
+      if (thinkingVal === 'disable') return '关闭思考';
       return thinkingVal ? capitalizeFirst(thinkingVal) : '';
     }
     if (thinkingSpec.mode === 'range') {
@@ -1107,16 +1111,18 @@
     return Math.floor(m / 60) + ' 小时 ' + (m % 60) + ' 分';
   }
 
+  function formatWorked(ms) {
+    return ms > 0 ? '工作了 ' + fmtWork(ms) : '';
+  }
+
   function renderWorkTimer() {
     const el = document.getElementById('wb-work');
     if (!el) return;
-    if (workElapsed !== null) {
-      el.textContent = '工作了 ' + fmtWork(workElapsed);
-      el.hidden = false;
+    if (workElapsed !== null || !workStartedAt) {
+      el.hidden = true;
       el.classList.remove('running');
       return;
     }
-    if (!workStartedAt) { el.hidden = true; return; }
     el.textContent = '工作中 ' + fmtWork(Date.now() - workStartedAt);
     el.hidden = false;
     el.classList.add('running');
@@ -2003,8 +2009,14 @@
   // 发送新消息时重置 ActionPanel 触发状态（下一条 @plan 仍能弹）
   function resetPlanActions() { actionPanelShown = false; }
 
-  // 回复结束后的操作栏：复制 / 模型名 / 重新生成
-  function addActions(replyText) {
+  // 回复结束后的操作栏：复制 / 重新生成 / 模型名 / 工作耗时
+  function syncActionWorkTime(workedMs) {
+    const bars = messagesEl.querySelectorAll?.('.msg-actions');
+    const last = bars && bars[bars.length - 1];
+    if (last && typeof last._renderActions === 'function') last._renderActions(workedMs);
+  }
+
+  function addActions(replyText, workedMs) {
     const col = ensureCol();
     const goal = lastAddedUserRow();
     let resultBody = null;
@@ -2044,8 +2056,15 @@
         thinking: thinkingVal
       });
     }
-    render(h(ReplyActions, { replyText, modelName, model, regenerate,
-      onError: () => showBanner('复制失败，请检查剪贴板权限。', 'error') }), bar);
+    const initialMs = typeof workedMs === 'number'
+      ? workedMs
+      : (workElapsed != null ? workElapsed : Number(workLastBySession[sessionID]) || 0);
+    bar._renderActions = function (ms) {
+      const workedText = formatWorked(ms);
+      render(h(ReplyActions, { replyText, modelName, model, workedText, regenerate,
+        onError: () => showBanner('复制失败，请检查剪贴板权限。', 'error') }), bar);
+    };
+    bar._renderActions(initialMs);
     ensureCol().appendChild(bar);
     scrollBottom();
   }
@@ -2249,7 +2268,47 @@
   const ctxFill = $('#ctx-fill');
   const ctxPct = $('#ctx-pct');
   const ctxPop = $('#ctx-pop');
+  const composerCtxRing = document.getElementById('composer-ctx-ring');
+  const composerCtxPath = document.getElementById('composer-ctx-path');
+  const composerBox = composerCtxRing?.parentElement || document.getElementById('composer');
   let ctxUsage = null;   // 最近一次下发的上下文占用数据
+
+  function roundedRectPerimeterPath(w, h, radius, inset) {
+    const x0 = inset;
+    const y0 = inset;
+    const x1 = w - inset;
+    const y1 = h - inset;
+    const cx = w / 2;
+    const rx = Math.max(0, Math.min(radius, (x1 - x0) / 2, (y1 - y0) / 2));
+    return [
+      'M', cx, y0,
+      'L', x1 - rx, y0,
+      'A', rx, rx, 0, 0, 1, x1, y0 + rx,
+      'L', x1, y1 - rx,
+      'A', rx, rx, 0, 0, 1, x1 - rx, y1,
+      'L', x0 + rx, y1,
+      'A', rx, rx, 0, 0, 1, x0, y1 - rx,
+      'L', x0, y0 + rx,
+      'A', rx, rx, 0, 0, 1, x0 + rx, y0,
+      'L', cx, y0,
+      'Z'
+    ].join(' ');
+  }
+
+  function syncComposerCtxRingLayout() {
+    if (!composerCtxRing || !composerCtxPath || !composerBox) return;
+    const w = composerBox.offsetWidth;
+    const h = composerBox.offsetHeight;
+    if (w <= 4 || h <= 4) return;
+    const radius = Math.max(0, (parseFloat(getComputedStyle(composerBox).borderTopLeftRadius) || 16) - 0.5);
+    composerCtxRing.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+    composerCtxPath.setAttribute('d', roundedRectPerimeterPath(w, h, radius, 1));
+  }
+
+  if (typeof ResizeObserver === 'function' && composerBox) {
+    new ResizeObserver(syncComposerCtxRingLayout).observe(composerBox);
+  }
+  window.addEventListener('resize', syncComposerCtxRingLayout);
 
   // ---------- 网页内顶部通知横幅（可复用，**不用浏览器 Notification**）----------
   const topBanner = document.getElementById('top-banner');
@@ -2304,6 +2363,17 @@
     ctxMeter.classList.toggle('compressed', !!(ctxUsage && ctxUsage.compressed));
     ctxMeter.title = '上下文使用：' + fmtTokens(ctxUsage && ctxUsage.used) + ' / ' +
       fmtTokens(ctxUsage && ctxUsage.budget) + ' tokens（' + pct.toFixed(1) + '%，达 100% 自动摘要压缩）';
+    if (composerCtxRing) {
+      const hasUsage = !!(ctxUsage && (Number(ctxUsage.used) > 0 || pct > 0));
+      const ringPct = hasUsage ? Math.min(100, pct >= 100 ? 100 : Math.max(0.8, pct)) : 0;
+      composerCtxRing.hidden = !hasUsage;
+      composerCtxRing.classList.toggle('warn', pct >= 70 && pct < 90);
+      composerCtxRing.classList.toggle('danger', pct >= 90);
+      composerCtxRing.classList.toggle('full', pct >= 100);
+      composerCtxRing.classList.toggle('compressed', !!(ctxUsage && ctxUsage.compressed));
+      composerCtxRing.style.setProperty('--ctx-ring-pct', String(ringPct));
+      if (hasUsage) syncComposerCtxRingLayout();
+    }
     if (!ctxPop.classList.contains('hidden')) renderCtxPop();
   }
 
@@ -3714,7 +3784,9 @@
       if (st.reason) appendReason(st.reason);
       if (st.text) appendText(st.text, true);
     }
-    if (lastReply && !runningHere) addActions(lastReply);
+    if (lastReply && !runningHere) {
+      addActions(lastReply, workElapsed != null ? workElapsed : Number(workLastBySession[sessionID]) || 0);
+    }
     // 切会话/回放历史后一律回到「跟随最新」状态：用户对新会话的默认预期是看最新内容，
     // 而不是继承上一个会话「当时翻到了中间」的跟随状态。
     followTail = true;
@@ -4028,7 +4100,11 @@
             workLastBySession = ev.worked;
             if (!workStartedAt) {
               const last = workLastBySession[sessionID];
-              if (last) { workElapsed = Number(last); renderWorkTimer(); }
+              if (last) {
+                workElapsed = Number(last);
+                renderWorkTimer();
+                syncActionWorkTime(workElapsed);
+              }
             }
           }
           break;
@@ -5661,6 +5737,7 @@
       syncToBottomBtn();
     }
     queueWorkbenchView();
+    syncComposerCtxRingLayout();
     if (empty === composerCentered) return;
     composerCentered = empty;
     const snap = composerSnap;
@@ -5684,6 +5761,7 @@
   // ---------- 设置：左导航 + 右内容（皮肤即时应用） ----------
   const settingsOverlay = $('#settings-overlay');
   const openSettingsBtn = $('#open-settings');
+  document.getElementById('open-archived-btn')?.addEventListener('click', () => openSettingsToPage('archived'));
 
   // 「任务完成通知」开关：读服务端当前偏好并回填；切换时写回并落盘 config/local.yaml。
   function refreshNotifySwitch() {
