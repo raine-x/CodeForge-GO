@@ -24,7 +24,7 @@ endif
 LOCALBIN := bin/$(BINARY)$(BINEXT)
 
 .PHONY: all build windows linux-amd64 linux-arm64 android-arm64 all-platforms \
-        run stop restart test test-go test-web test-llm test-e2e vet fmt clean
+        run stop restart test test-go test-web test-browser test-llm test-e2e vet fmt clean
 
 all: build
 
@@ -83,6 +83,10 @@ test-web:
 	$(NODE) web/test/attachments.test.js
 	$(NODE) web/test/picker.test.js
 	$(NODE) web/test/sessions.test.js
+
+## 无头浏览器交互回归测试（需本机 Edge / Chromium；可传 NODE=...）
+test-browser:
+	$(NODE) web/test/browser.test.js
 
 ## LLM 端点协议测试（pytest，读取系统环境变量 CODEFORGE_API_KEY）
 test-llm:

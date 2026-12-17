@@ -16,7 +16,23 @@
   const MOBILE_MQ = window.matchMedia
     ? window.matchMedia('(max-width: 820px), (max-height: 520px)')
     : null;
-  if (MOBILE_MQ && MOBILE_MQ.matches) return;
+  let desktopWidth = '';
+
+  function syncViewportMode() {
+    if (!MOBILE_MQ) return;
+    if (MOBILE_MQ.matches) {
+      if (sidebar.style.width) desktopWidth = sidebar.style.width;
+      sidebar.style.removeProperty('width');
+      if (dragging) {
+        dragging = false;
+        setActive(false);
+        document.removeEventListener('mousemove', onMouseMove);
+        document.removeEventListener('mouseup', onMouseUp);
+      }
+    } else if (desktopWidth && !sidebar.style.width) {
+      sidebar.style.width = desktopWidth;
+    }
+  }
 
   const MAX = () => Math.max(MIN, Math.floor(window.innerWidth * 0.4));
 
@@ -34,12 +50,21 @@
   }
 
   function moveTo(clientX) {
+    if (MOBILE_MQ && MOBILE_MQ.matches) return;
     const w = Math.max(MIN, Math.min(clientX - appPad(), MAX()));
-    sidebar.style.width = w + 'px';
+    desktopWidth = w + 'px';
+    sidebar.style.width = desktopWidth;
+  }
+
+  if (MOBILE_MQ) {
+    syncViewportMode();
+    if (typeof MOBILE_MQ.addEventListener === 'function') MOBILE_MQ.addEventListener('change', syncViewportMode);
+    else if (typeof MOBILE_MQ.addListener === 'function') MOBILE_MQ.addListener(syncViewportMode);
   }
 
   // ---- 鼠标 ----
   handle.addEventListener('mousedown', (e) => {
+    if (MOBILE_MQ && MOBILE_MQ.matches) return;
     dragging = true;
     setActive(true);
     e.preventDefault();
@@ -60,6 +85,7 @@
 
   // ---- 触摸（手机无鼠标） ----
   handle.addEventListener('touchstart', (e) => {
+    if (MOBILE_MQ && MOBILE_MQ.matches) return;
     dragging = true;
     setActive(true);
     const t = e.touches[0];

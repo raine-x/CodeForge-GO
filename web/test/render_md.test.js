@@ -63,7 +63,7 @@ function composerScrollHandler() {
 }
 
 function loadRenderer() {
-  const src = fs.readFileSync(UI_PATH, 'utf8');
+  const src = [UI_PATH, path.join(DIST, 'search.js')].map(f => fs.readFileSync(f, 'utf8')).join('\n');
   // 注意：新增纯函数必须同时改两处 —— 这里的截取列表，以及文件下方的顶层 let 声明。
   // 漏改后者不会报「哪个函数缺了」，而是整段注入执行时 ReferenceError，
   // 表现成「无法从 ui.js 加载 renderMD」，极易误判。
@@ -296,7 +296,7 @@ check('样式契约：子智能体卡片三终态（运行 spinner / 完成绿 /
 // 易回归点：项目行 li.ws-group 也挂在 #session-list 下，会话行三点若用
 // `#session-list li` / `#session-list .dots-btn` 限定，会把项目头部的 ⋯ 一起
 // 绝对定位到整组中点（表现为「项目的三点渲染到会话里去了」）。
-const uiSrc = [UI_PATH, path.join(DIST, 'chat.js'), path.join(DIST, 'settings.js'), path.join(DIST, 'sessions.js'), path.join(DIST, 'app.js')].map(file => fs.readFileSync(file, 'utf8')).join('\n');
+const uiSrc = [UI_PATH, path.join(DIST, 'api.js'), path.join(DIST, 'search.js'), path.join(DIST, 'models.js'), path.join(DIST, 'settings_pages.js'), path.join(DIST, 'chat.js'), path.join(DIST, 'settings.js'), path.join(DIST, 'sessions.js'), path.join(DIST, 'app.js')].map(file => fs.readFileSync(file, 'utf8')).join('\n');
 check('SVG 和 Markdown 表格共用流式与回放入口', /appendText\(b\.text/.test(uiSrc) && /renderMD\(textBuffer, true\)/.test(uiSrc));
 const htmlSrc = fs.readFileSync(path.join(DIST, 'index.html'), 'utf8');
 
@@ -434,7 +434,7 @@ check('输入框上方的工作区标签已移除（选工作区只在「新建�
 check('项目 ⋯ 菜单里「恢复默认名」只在设过自定义名时出现',
   /if \(list\[0\]\.workspace_name\) items\.push\(\{ label: '恢复默认名'/.test(uiSrc));
 check('「恢复默认名」用 new_name 空串清除（后端据此删记录）',
-  /function clearWorkspaceName\(ws\)[\s\S]{0,220}?JSON\.stringify\(\{ workspace: ws, new_name: '' \}\)/.test(uiSrc));
+  /function clearWorkspaceName\(ws\)[\s\S]{0,220}?body:\s*\{\s*workspace: ws,\s*new_name: ''\s*\}/.test(uiSrc));
 check('重命名输入框留空仍是「取消」（不会误清显示名）',
   uiSrc.includes('if (!cancel && value && value !== this.props.value) this.props.save(value)'));
 
@@ -444,7 +444,7 @@ check('重命名输入框留空仍是「取消」（不会误清显示名）',
 // 悄悄落进上一个项目下。所以这条链路必须显式检查状态码。
 group('工作区切换的失败处理');
 check('setWorkspace 把状态码暴露成 {ok, error}',
-  /return \{ ok: r\.ok, sessionID: d\?\.session_id, error: \(d && d\.error\) \|\| '' \};/.test(uiSrc));
+  /ok:\s*r\.ok,\s*sessionID:\s*d\?\.session_id,\s*error:\s*d\.error \|\|/.test(uiSrc));
 check('newSessionInWorkspace 先看 res.ok 再建会话',
   /setWorkspace\(ws, undefined, false\)\.then\(function \(res\) \{\s*\n\s*if \(!res\.ok\)/.test(uiSrc));
 check('切换失败时报错并回滚 workspaceRoot',
@@ -482,7 +482,7 @@ check('明细弹层向左取齐、向右生长（贴右锚定会被顶出侧栏�
   /\.ctx-anchor\s+\.ctx-pop\s*\{[^}]*max-width/.test(css));
 check('上下文面板提供「立即压缩上下文」动作（含后端接口与结果说明）',
   /function ctxCompressBox\(\)/.test(uiSrc) &&
-  /fetch\('\/api\/context\/compress'/.test(uiSrc) &&
+  /api\('\/api\/context\/compress'/.test(uiSrc) &&
   /立即压缩上下文/.test(uiSrc) &&
   /\.ctx-pop \.ctx-compress:disabled/.test(css));
 check('主动压缩的结果与失败原因存成状态并回写面板（不静默、不被占用重绘冲掉）',
@@ -567,7 +567,7 @@ check('1200000 → 1.2M', fmtTokens(1200000) === '1.2M');
 // doNewSession（WS）。不等待就会抢跑，新会话被挂到**上一个项目**下。
 group('新建项目：弹窗与清空工作区、建会话的先后');
 check('setWorkspace 返回 Promise 供调用方等待',
-  /const done = fetch\('\/api\/workspace'/.test(extractFunction(uiSrc, 'setWorkspace')) &&
+  /const done = api\('\/api\/workspace'/.test(extractFunction(uiSrc, 'setWorkspace')) &&
   /return done;/.test(extractFunction(uiSrc, 'setWorkspace')));
 check('「新建项目」先弹窗（工作区/项目名/默认权限），确认才创建',
   /openNewProjectDialog\(\);/.test(uiSrc) &&
@@ -590,7 +590,7 @@ check('弹窗文案含建议安装 termux-tools 与跳过/不再提示/安装按
 check('「不再提示」写 localStorage（跳过只关本次）',
   /localStorage\.setItem\(TH_NEVER_KEY, 'never'\)/.test(uiSrc));
 check('安装走 POST + 轮询 GET，装好显示已安装并自动关窗',
-  /fetch\('\/api\/termux\/tools', \{ method: 'POST' \}\)/.test(uiSrc) &&
+  /api\('\/api\/termux\/tools', \{ method: 'POST' \}\)/.test(uiSrc) &&
   /function startThPolling\(\)/.test(uiSrc) &&
   /renderThInstall\('已安装 ✓', true\)/.test(uiSrc));
 check('失败可重试：错误显示在弹窗内，按钮恢复',
@@ -601,7 +601,7 @@ check('失败可重试：错误显示在弹窗内，按钮恢复',
 // Termux 上选择器起始目录（~ 等）在工作区外，tree 不带 picker 会 403 → 列表空。
 group('内置选择器 picker 模式');
 check('browse 请求带 picker=1（选工作区必须能浏览工作区外目录）',
-  /fetch\('\/api\/tree\?depth=1&picker=1'/.test(uiSrc));
+  /api\('\/api\/tree\?depth=1&picker=1'/.test(uiSrc));
 check('tree 返回错误时显示错误而非静默渲染成「无子目录」',
   uiSrc.includes("render(message(data.error || '浏览失败'), list)"));
 
@@ -709,7 +709,7 @@ check('用户发言走平滑下放（submit 清掉落位标记后 addUser）',
 // ② 分组标题被当成可选项（上下键会把标题算进去）。
 group('输入框 @ 提及：技能 + 内置插件');
 check('同时拉技能与内置插件列表（不含 MCP 服务）',
-  /fetch\('\/api\/skills'\)/.test(uiSrc) && /fetch\('\/api\/builtin-plugins'\)/.test(uiSrc));
+  /api\('\/api\/skills'\)/.test(uiSrc) && /api\('\/api\/builtin-plugins'\)/.test(uiSrc));
 
 group('内置目录选择器：层级与层级可见性');
 
@@ -1209,15 +1209,15 @@ check('菜单名为「Skills和技能」（子菜单确实两类都列）',
   /id="more-skills"[\s\S]{0,200}?<span>Skills和技能<\/span>/.test(htmlSrc) &&
   !/<span>Skills<\/span>/.test(htmlSrc));
 check('子菜单两类都列：技能（@slug）+ 内置插件（@id）',
-  /fetch\('\/api\/skills'\)/.test(extractFunction(uiSrc, 'renderMoreSkills')) &&
-  /fetch\('\/api\/builtin-plugins'\)/.test(extractFunction(uiSrc, 'renderMoreSkills')) &&
+  /api\('\/api\/skills'\)/.test(extractFunction(uiSrc, 'renderMoreSkills')) &&
+  /api\('\/api\/builtin-plugins'\)/.test(extractFunction(uiSrc, 'renderMoreSkills')) &&
   uiSrc.includes("at: ['@' + sk.name, ...reqArgs]") && uiSrc.includes("insertIntoInput(item.at)"));
 check('Skills和技能 子菜单向右展开',
   /popup popup-right/.test(htmlSrc) && /\.popup\.popup-right\s*\{[^}]*left:\s*calc\(100% \+/.test(css));
 check('添加文件按平台分流：Windows 资源管理器 / 其他内置选择器',
-  /fetch\('\/api\/pick_file'/.test(uiSrc) &&
-  /if \(res\.data\.builtin\)/.test(uiSrc) &&
-  /openBuiltinPicker\(res\.data\.start_path \|\| '', 'file', insertPickedFile\)/.test(uiSrc));
+  /api\('\/api\/pick_file'/.test(uiSrc) &&
+  /if \(d\.builtin\)/.test(uiSrc) &&
+  /openBuiltinPicker\(d\.start_path \|\| '', 'file', insertPickedFile\)/.test(uiSrc));
 check('内置选择器支持文件模式（文件可点选 + 确认键禁用态）',
   /pickerMode === 'file' \? '选择此文件' : '选择当前目录'/.test(uiSrc) &&
   /okBtn\.disabled = pickerMode === 'file'/.test(uiSrc));
@@ -1242,7 +1242,7 @@ check('确认键禁用条件不得写成反向比较（dir 模式会被置灰点
   !/okBtn\.disabled = pickerMode !==/.test(uiSrc) &&
   !/okBtn\.disabled = !pickerMode/.test(uiSrc));
 check('选中后把路径插到输入框光标处',
-  /function insertIntoInput/.test(uiSrc) && /insertPickedFile\(res\.data\.path\)/.test(uiSrc));
+  /function insertIntoInput/.test(uiSrc) && /insertPickedFile\(d\.path\)/.test(uiSrc));
 check('工作区外文件给出提示（代理默认读不到）',
   /代理默认只能读工作区内的文件/.test(uiSrc));
 // 关闭路径要走全局机制（点空白处 mousedown → closeAllPops、打开权限/模型弹层时互斥），
@@ -1275,10 +1275,9 @@ check('open 事件里主动上报一次可见性',
 // 设置页「任务完成通知」开关：读 /api/notify 回填、切换写回；样式契约随开关组件
 check('设置页通知开关会读回服务端偏好',
   /function refreshNotifySwitch/.test(uiSrc) &&
-  /fetch\('\/api\/notify'\)/.test(uiSrc));
+  /api\('\/api\/notify'\)/.test(uiSrc));
 check('通知开关切换后写回服务端（失败回滚）',
-  /fetch\('\/api\/notify',\s*\{[\s\S]{0,80}method: 'POST'/.test(uiSrc) &&
-  /JSON\.stringify\(\{ enabled: want \}\)/.test(uiSrc) &&
+  /api\('\/api\/notify',\s*\{[\s\S]{0,80}method: 'POST',\s*body:\s*\{\s*enabled: want\s*\}/.test(uiSrc) &&
   /el\.checked = !want/.test(uiSrc));
 check('通知开关 DOM 与样式契约',
   /id="settings-notify"/.test(htmlSrc) &&
@@ -1303,8 +1302,8 @@ check('子智能体设置页存在且四项控件齐全',
   /id="sub-allow-memory"/.test(htmlSrc));
 check('子智能体设置读写服务端 /api/subagents',
   /function loadSubagentSettings/.test(uiSrc) &&
-  /fetch\('\/api\/subagents'\)/.test(uiSrc) &&
-  /fetch\('\/api\/subagents',\s*\{[\s\S]{0,80}method: 'POST'/.test(uiSrc));
+  /api\('\/api\/subagents'\)/.test(uiSrc) &&
+  /api\('\/api\/subagents',\s*\{[\s\S]{0,80}method: 'POST'/.test(uiSrc));
 // 部分更新：只提交被改动的一项，避免用界面旧值覆盖别处刚改的开关
 check('子智能体改动按单项提交（部分更新语义）',
   /postSubagentSetting\(\{ enabled: want \}/.test(uiSrc) &&
@@ -1336,8 +1335,8 @@ check('旧三 Tab 残迹清零（HTML 无 mtab，ui.js 无 showMTab / renderMode
   !/showMTab/.test(uiSrc) &&
   !/renderModelItems|renderProviders/.test(uiSrc));
 check('「模型」导航项：自己切页面高亮并拉取三栏数据',
-  /\$\('#nav-models'\)\.addEventListener\('click'/.test(uiSrc) &&
-  /nav-models'\)\.addEventListener\('click'[\s\S]{0,560}?CFGApp\.navigate\('models'\)[\s\S]{0,90}?loadModelViews\(\)/.test(uiSrc));
+  /\$\('#nav-models'\)\?\.addEventListener\('click'/.test(uiSrc) &&
+  /nav-models'\)\?\.addEventListener\('click'[\s\S]{0,560}?CFGApp\.navigate\('models'\)[\s\S]{0,90}?loadModelViews\(\)/.test(uiSrc));
 check('供应商侧栏：全部模型 + 未归属伪分组，齿轮进供应商详情',
   /function renderProvSide/.test(uiSrc) &&
   /provItem\(ALL, '全部模型'/.test(uiSrc) &&
@@ -1367,7 +1366,7 @@ check('批量保存逐条走 /api/models/save，未指明字段沿用条目现�
 check('批量能力是四态（不修改 / 不声明 / 支持 / 不支持），「不修改」不下发字段',
   /function buildCapSeg4/.test(uiSrc) &&
   uiSrc.includes("choices.unshift(['keep', '不修改', undefined])") &&
-  uiSrc.includes('let state = batch ? undefined : value ?? null'));
+  uiSrc.includes('let selState = batch ? undefined : value ?? null'));
 check('批量删除有内联确认，且提示「包含当前生效模型」',
   /function batchDelete/.test(uiSrc) &&
   /其中包含当前生效模型/.test(uiSrc) &&
@@ -1395,7 +1394,8 @@ check('上下文档位：1M/512K/256K/128K 与 384K/256K/128K 预设，chips 同
   /function buildCtxPicker/.test(uiSrc) &&
   uiSrc.includes("Number(value) === v ? ' on' : ''"));
 check('刷新出口：refreshModelViews 置假 modelsLoaded 并同步主界面；loadModelViews 不动它',
-  /function refreshModelViews\(\) \{\s*modelsLoaded = false;/.test(uiSrc) &&
+  /function refreshModelViews\(\) \{\s*resetModelsCache\(\);/.test(uiSrc) &&
+  uiSrc.includes('resetModelsCache: () => { modelsLoaded = false; }') &&
   /function loadModelViews\(\) \{\s*return loadLibrary\(\)/.test(uiSrc) &&
   /return loadModels\(\);/.test(uiSrc));
 check('正在编辑的表单不被刷新打断（d-form 在场就不重绘详情）',
@@ -1564,12 +1564,12 @@ check('归档页按项目分组渲染（arch-group）',
 check('组头有「恢复整个项目」按钮',
   uiSrc.includes("onClick: () => restoreWorkspace(ws, list.length) }, '恢复整个项目'"));
 check('恢复走 /api/workspaces + archive:false',
-  /function restoreWorkspace\(ws, n\)[\s\S]{0,300}?JSON\.stringify\(\{ workspace: ws, archive: false \}\)/.test(uiSrc));
+  /function restoreWorkspace\(ws, n\)[\s\S]{0,300}?body:\s*\{\s*workspace: ws,\s*archive: false\s*\}/.test(uiSrc));
 check('恢复后刷新归档页与侧栏，失败有提示',
   /addInfo\('已把 ' \+ \(n \? n \+ ' 条' : ''\) \+ '会话恢复到侧栏'\)/.test(uiSrc) &&
-  /addError\('恢复项目失败，请重试'\)/.test(uiSrc));
+  /恢复项目失败/.test(uiSrc));
 check('侧栏「归档」仍发 archive:true（指针改动没破坏它）',
-  /JSON\.stringify\(\{ workspace: ws, archive: true \}\)/.test(uiSrc));
+  /body:\s*\{\s*workspace: ws,\s*archive: true\s*\}/.test(uiSrc));
 check('单条会话仍可单独恢复',
   /label: '恢复到侧栏'/.test(uiSrc) && /id: s\.id, archived: false/.test(uiSrc));
 check('样式契约：组头 / 项目名 / 计数 / 恢复按钮',
@@ -1881,7 +1881,7 @@ check('内置插件条目：设置表单另起一行（标题不再被挤成竖�
   /\.bp-item \{[\s\S]*?flex-wrap: wrap;/.test(css) &&
   /\.bp-item \.bp-schema-list \{[\s\S]*?flex: 1 0 100%;/.test(css));
 check('令牌失效自愈：401 时重试一次（服务端已在 401 响应里带回新 Cookie）',
-  /if \(r\.status === 401\) return fetch\(url, opts\)\.then\(unpack\);/.test(uiSrc));
+  /if \(r && r\.status === 401\) return fetch\(url, opts\)\.then\(unpack\);/.test(uiSrc));
 check('重命名失败会提示原因，不静默回退成旧名字',
   /重命名失败/.test(uiSrc) && uiSrc.includes("renameEntry('/api/sessions'") &&
   uiSrc.includes("api(url, { method: 'PATCH', body })"));
@@ -2210,7 +2210,7 @@ group('模型与供应商管理');
 check('「供应商机制」说明横幅已删除',
   !/供应商机制/.test(htmlSrc) && !/只在供应商上维护一份/.test(htmlSrc));
 check('「添加供应商」直接进详情栏的新建分支（不再需要哨兵防「自动选第一个」吃掉）',
-  /\$\('#m-prov-new'\)\.addEventListener\('click', function \(\) \{ openProviderDetail\(null\); \}\)/.test(uiSrc) &&
+  /\$\('#m-prov-new'\)\?\.addEventListener\('click', function \(\) \{ openProviderDetail\(null\); \}\)/.test(uiSrc) &&
   !/PROV_NEW/.test(uiSrc));
 check('详情区对 null 走「新建供应商」分支（不会当成某个供应商）',
   /function openProviderDetail\(id\)[\s\S]{0,200}?var isNew = !id/.test(uiSrc) &&
@@ -2230,7 +2230,7 @@ check('模型列表：行内展示 id · 上下文 · RPM · 归属（组内一�
   /provider\.name \|\| m\.provider_id : '未归属'/.test(uiSrc));
 check('模型列表：当前生效模型置顶，未归属分组独立成组',
   /list\.sort\(function \(a, b\)/.test(uiSrc) &&
-  /a\.id === activeModelId \? 0 : 1/.test(uiSrc) &&
+  /a\.id === state\.activeModelId \? 0 : 1/.test(uiSrc) &&
   /title = '未归属供应商';/.test(uiSrc));
 check('编辑模型走右栏详情表单（openModelDetail），不再有独立的就地编辑器',
   /function openModelDetail/.test(uiSrc) &&
@@ -2248,7 +2248,7 @@ check('密钥编辑是显式提交：动过才带 key_value（未归属条目）
 group('模型库视图刷新走单一出口');
 check('存在统一出口，一次取数后重绘三栏 + 置假 modelsLoaded 并同步主界面',
   /function refreshModelViews\(\)/.test(uiSrc) &&
-  /modelsLoaded = false;[\s\S]{0,400}?loadLibrary\(\)\.then\(function \(\) \{[\s\S]{0,400}?renderProvSide\(\);[\s\S]{0,200}?renderModelList\(\)/.test(uiSrc) &&
+  /resetModelsCache\(\);[\s\S]{0,400}?loadLibrary\(\)\.then\(function \(\) \{[\s\S]{0,400}?renderProvSide\(\);[\s\S]{0,200}?renderModelList\(\)/.test(uiSrc) &&
   /return loadModels\(\);/.test(uiSrc));
 check('两个 render 都不自带 loadLibrary（纯渲染，避免重复取数）',
   !/function renderProvSide\(\)[\s\S]{0,600}?loadLibrary\(\)/.test(uiSrc) &&
@@ -2267,7 +2267,7 @@ check('没有任何取数点自带「取完就刷视图」的组合', (function 
   return bad === 0;
 })());
 check('两个出口职责分开：refreshModelViews 刷全部并同步主界面，loadModelViews 只重绘',
-  /function refreshModelViews\(\) \{\s*\n\s*modelsLoaded = false;/.test(uiSrc) &&
+  /function refreshModelViews\(\) \{\s*\n\s*resetModelsCache\(\);/.test(uiSrc) &&
   /function loadModelViews\(\) \{\s*return loadLibrary\(\)/.test(uiSrc) &&
   /function loadModelViews\(\)[\s\S]{0,500}?m3Show\('prov'\)/.test(uiSrc));
 check('无条件重绘三栏，不按当前栏条件刷',
@@ -2570,7 +2570,7 @@ check('存取两侧都带上压缩状态',
 
 // 载入后先自愈再入缓存（中间隔着 cache 的加锁代码，用 [\s\S] 跨越）。
 check('恢复后立即自愈越界状态（历史可能被回退或整体替换过）',
-  /sess\.normalizeCompression\(\)[\s\S]{0,120}?h\.cache\[id\] = sess/.test(agentHistSrc));
+  /sess\.normalizeCompression\(\)[\s\S]{0,300}?h\.cache\[id\] = sess/.test(agentHistSrc));
 
 check('⚠️ 切换模型装不下时**先压缩**，不再直接拦下来',
   /if _, err := s\.agent\.CompressNow\(r\.Context\(\), req\.SessionID\); err != nil/.test(serverModelsSrc) &&
@@ -2658,7 +2658,7 @@ check('图层是 body 的首个子节点（DOM 顺序决定它垫在最下）',
 // 后端已修（pkg/server/appearance_test.go 锁住），前端再加一层兜底防复发。
 group('背景图选择：不信任「已落库」，拿不到确认就自己补保存');
 check('saveBg 返回 Promise（补保存要等它完成再应用）',
-  /function saveBg\(patch\) \{[\s\S]{0,200}?return fetch\('\/api\/appearance'/.test(uiSrc));
+  /function saveBg\(patch\) \{[\s\S]{0,200}?return api\('\/api\/appearance'/.test(uiSrc));
 check('服务端确认 background:true 时直接生效',
   /if \(d\.background\) \{ applyBgImage\(true\); return; \}/.test(uiSrc));
 check('未确认时先补保存、**等它完成**再 applyBgImage（否则请求赶在落库前照样 404）',
@@ -3282,6 +3282,21 @@ check('WS ready 与 context 到达时同步模型信息并回填操作栏模型�
   uiSrc.includes('function effectiveModelInfo()') &&
   extractFunction(uiSrc, 'loadModels').includes('syncActionWorkTime()') &&
   extractFunction(uiSrc, 'renderCtxUsage').includes('syncActionWorkTime()'));
+
+group('统一网络封装、设计令牌与无障碍交互回归');
+check('前端业务模块统一走 CFGApi/CFGDownload，无裸 fetch(/api/...)',
+  ['ui.js', 'models.js', 'search.js', 'settings_pages.js', 'drag.js', 'workbench.js']
+    .every(name => !/\bfetch\(/.test(fs.readFileSync(path.join(DIST, name), 'utf8'))) &&
+  fs.readFileSync(path.join(DIST, 'api.js'), 'utf8').includes('root.CFGDownload = download'));
+check('CSS token（--bg-elev-3 / --border-soft / --text-faint）在 app.css 与 workbench.css 均已声明',
+  ['--bg-elev-3:', '--border-soft:', '--text-faint:'].every(tok => css.includes(tok) && wbCss.includes(tok)));
+check('提供上下文百分比胶囊开关、横屏提示关闭键与全局搜索焦点环回及扁平化操作按钮',
+  htmlSrc.includes('id="composer-ctx-pill"') &&
+  htmlSrc.includes('id="rotate-hint-dismiss"') &&
+  uiSrc.includes('trapSearchFocus') &&
+  uiSrc.includes('aria-activedescendant') &&
+  uiSrc.includes('wb-search-row-wrap') &&
+  !uiSrc.includes("class: 'wb-search-row-action',\n          role: 'button'"));
 
 console.log('\n' + '-'.repeat(52));
 if (failures.length) {

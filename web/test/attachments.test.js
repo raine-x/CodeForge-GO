@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const src = fs.readFileSync(path.join(__dirname, '../dist/ui.js'), 'utf8');
+const apiSrc = fs.readFileSync(path.join(__dirname, '../dist/api.js'), 'utf8');
 
 function extract(name) {
   const start = src.search(new RegExp('^  (?:async )?function ' + name + '\\(', 'm'));
@@ -91,7 +92,7 @@ function harness() {
     'submitMessage', 'wsSend', 'viewRunning', 'anyRunning', 'streamOf', 'setWorkspace', 'loadSession', 'doNewSession',
     'deleteWorkspace', 'connectWS'];
   c.sessionState = require('../dist/sessions.js')();
-  vm.runInContext(state + '\n' + src.match(/  const MENTION_SPLIT = .*;/)[0] + '\n' +
+  vm.runInContext(apiSrc + '\nconst api = CFGApi;\n' + state + '\n' + src.match(/  const MENTION_SPLIT = .*;/)[0] + '\n' +
     'const fileAlias = new Map(); let workspaceRoot = "C:/work";\n' +
     'const {runningSessions, streams, lastSeqBySession} = sessionState;\n' +
     names.map(extract).join('\n') + '\n' +

@@ -188,14 +188,16 @@ async function exercise() {
   q('#nav-models').click();
   await Promise.resolve();
   check(q('#page-models.active'), 'navigation');
-  providersCache = [{ id: 'p', name: 'P' }];
-  modelsCache = [{ id: 'm', provider_id: 'p' }];
-  provSel = ALL;
-  batchMode = true;
+  modelsCtl.patchState({
+    providersCache: [{ id: 'p', name: 'P' }],
+    modelsCache: [{ id: 'm', provider_id: 'p' }],
+    provSel: ALL,
+    batchMode: true
+  });
   renderProvSide();
   renderModelList();
   q('.row-check').click();
-  check(batchSel.m, 'batch');
+  check(modelsCtl.state.batchSel.m, 'batch');
   toggleBatchPanel('del');
   check(!q('#m-batch-panel button').disabled, 'selected item');
   q('.row-check').click();
@@ -295,7 +297,7 @@ async function exercise() {
   ws.readyState = WebSocket.OPEN;
   ws.send = text => sent.push(JSON.parse(text));
   window.fetch = async () => ({ ok: true, json: async () => ({ session_id: 'created', items: [] }),
-    text: async () => '{}' });
+    text: async () => JSON.stringify({ session_id: 'created', items: [] }) });
   await confirmNewProject();
   check(sent.length === 1 && sent[0].type === 'load_session' && sent[0].session_id === 'created', 'reuse first session');
   wsReady = false;
@@ -340,11 +342,12 @@ async function exercise() {
     return {
       ok: true, status: 200,
       text: async () => JSON.stringify({
-        ok: true, query: 'needle', total: 2, truncated: false,
-        counts: { session: 1, message: 1 },
+        ok: true, query: 'needle', total: 3, truncated: false,
+        counts: { session: 1, message: 1, skill: 1 },
         results: [
           { type: 'session', id: 's-hit', session_id: 's-hit', title: 'Session needle', subtitle: 'Demo', score: 90 },
-          { type: 'message', id: 's-hit:1', session_id: 's-hit', seq: 1, role: 'assistant', title: 'Session needle', subtitle: 'Demo · 回复', snippet: 'hit needle here', score: 80 }
+          { type: 'message', id: 's-hit:1', session_id: 's-hit', seq: 1, role: 'assistant', title: 'Session needle', subtitle: 'Demo · 回复', snippet: 'hit needle here', score: 80 },
+          { type: 'skill', id: 'sk:needle', skill_name: 'needle-skill', title: 'Skill needle', subtitle: 'Demo skill', enabled: true, score: 70 }
         ]
       })
     };
@@ -353,7 +356,9 @@ async function exercise() {
   searchState.query = 'needle';
   await executeGlobalSearch();
   check(searchURLs.some(u => u.includes('/api/search?') && u.includes('q=needle')), 'search API called');
-  check(q('#search-overlay mark')?.textContent === 'needle' && document.querySelectorAll('.wb-search-row').length === 2, 'render search hits');
+  check(q('#search-overlay mark')?.textContent === 'needle' && document.querySelectorAll('.wb-search-row').length === 3, 'render search hits');
+  const skillActionBtn = q('.wb-search-row-wrap button.wb-search-row-action');
+  check(skillActionBtn && !skillActionBtn.closest('button[role="option"]'), 'skill manage button is flat sibling button');
   q('#gs-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
   check(document.querySelectorAll('.wb-search-row')[1].classList.contains('sel'), 'arrow selects message hit');
   const jumpSent = [];
@@ -414,8 +419,15 @@ async function exercise() {
   check(document.querySelectorAll('.ws-group.pinned').length === 2, 'pinned workspace updates immediately');
   renderCtxUsage({ used: 500, budget: 1000, percent: 50 });
   const ring = q('#composer-ctx-ring');
+  const pill = q('#composer-ctx-pill');
   const vb0 = ring.getAttribute('viewBox');
   check(!ring.hidden && ring.style.getPropertyValue('--ctx-ring-pct') === '50', 'composer context ring at 50%');
+  check(pill && !pill.hidden && pill.textContent.includes('50%'), 'composer context pill visible at 50%');
+  pill.click();
+  check(!q('#wb-inspector').hidden && q('#wb-tab-context')?.getAttribute('aria-selected') === 'true', 'composer context pill opens context inspector');
+  workbench.closeInspector();
+  q('#rotate-hint-dismiss')?.click();
+  check(q('#rotate-hint')?.classList.contains('dismissed'), 'rotate hint can be dismissed');
   q('#input').style.height = '136px';
   syncComposerCtxRingLayout();
   const vb1 = ring.getAttribute('viewBox');

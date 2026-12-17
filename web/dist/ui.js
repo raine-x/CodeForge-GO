@@ -4,7 +4,12 @@
   // ---------- 工具 ----------
   function $(sel) { return document.querySelector(sel); }
   const { h, render, Component } = window.preact;
+  const api = window.CFGApi;
+  const download = window.CFGDownload;
   let workbench = null;
+  document.getElementById('rotate-hint-dismiss')?.addEventListener('click', function () {
+    document.getElementById('rotate-hint')?.classList.add('dismissed');
+  });
 
   // hideWithAnim 统一退场：先播 .leaving 动画（约 .1s），结束后再真正 hidden。
   // 动画被 prefers-reduced-motion 关闭时 animationend 不触发，兜底 setTimeout 照常隐藏；
@@ -78,15 +83,12 @@
 
   // 每次展开都向服务端实时查询当前权限状态
   async function refreshPerm() {
-    try {
-      const res = await fetch('/api/perm');
-      if (res.ok) {
-        const d = await res.json();
-        const m = (d.mode || 'ask').trim();
-        if (m !== perm) { perm = m; renderPerm(false); }
-        else renderPerm(false);
-      }
-    } catch (_) { /* 拉取失败保持本地展示 */ }
+    const res = await api('/api/perm');
+    if (res.ok && res.data) {
+      const m = (res.data.mode || 'ask').trim();
+      perm = m;
+      renderPerm(false);
+    }
   }
 
   permBtn.addEventListener('click', function (e) {
@@ -107,19 +109,16 @@
       const target = b.dataset.perm;
       hideWithAnim(permPop); // 选中即收起（带退场动画）
       if (target === perm) return;
-      fetch('/api/perm', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: target })
-      }).then(function (r) { return r.json(); }).then(function (d) {
-        if (d.ok) {
+      api('/api/perm', { method: 'POST', body: { mode: target } }).then(function (res) {
+        const d = res.data || {};
+        if (res.ok && d.ok) {
           perm = d.mode || target;
           renderPerm(true); // 带切换动画
         } else {
-          alert('切换权限失败：' + (d.error || '未知错误'));
+          showBanner('切换权限失败：' + (d.error || '未知错误'), 'error');
           refreshPerm(); // 失败时回查真实状态
         }
-      }).catch(function () { refreshPerm(); });
+      });
     });
   });
   renderPerm(false);
@@ -200,14 +199,11 @@
   // 拉取模型库快照：失败时保留上一次结果，不打断当前生效配置的加载。
   // 新增 / 删除 / 切换模型后由调用方置 modelsLoaded=false 再走 loadModels 刷新。
   async function fetchModelChoices() {
-    try {
-      const res = await fetch('/api/models/list');
-      if (res.ok) {
-        const d = await res.json();
-        modelChoices = d.models || [];
-        pinnedModels = Array.isArray(d.pinned) ? d.pinned : [];
-      }
-    } catch (_) { /* 服务不可达：保留旧快照 */ }
+    const res = await api('/api/models/list');
+    if (res.ok && res.data) {
+      modelChoices = res.data.models || [];
+      pinnedModels = Array.isArray(res.data.pinned) ? res.data.pinned : [];
+    }
   }
 
   function applyConfigModel(cfg) {
@@ -224,12 +220,8 @@
   async function loadModels() {
     if (modelsLoaded) return;
     modelsLoaded = true;
-    try {
-      const res = await fetch('/api/config');
-      if (res.ok) {
-        applyConfigModel(await res.json());
-      }
-    } catch (_) { /* 拉取失败按无模型处理 */ }
+    const res = await api('/api/config');
+    if (res.ok && res.data) applyConfigModel(res.data);
     await fetchModelChoices();
     refreshThinkingSpec();
     renderModelBtn();
@@ -424,11 +416,12 @@
       modelProvFilter = m.provider_id;
       provListOpen = false;
     }
-    fetch('/api/models/apply', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: id, session_id: sessionID })
-    }).then(function (r) { return r.json(); }).then(function (d) {
-      if (!d.ok) {
+    api('/api/models/apply', {
+      method: 'POST',
+      body: { model: id, session_id: sessionID }
+    }).then(function (res) {
+      const d = res.data || {};
+      if (!res.ok || !d.ok) {
         // 上下文护栏命中（context_overflow）：用顶部横幅阻断并给出引导，
         // 不弹浏览器 alert —— 横幅可复用、且不阻塞页面。
         if (d.code === 'context_overflow') {
@@ -2297,8 +2290,16 @@
   const ctxPop = $('#ctx-pop');
   const composerCtxRing = document.getElementById('composer-ctx-ring');
   const composerCtxPath = document.getElementById('composer-ctx-path');
+  const composerCtxPill = document.getElementById('composer-ctx-pill');
   const composerBox = composerCtxRing?.parentElement || document.getElementById('composer');
   let ctxUsage = null;   // 最近一次下发的上下文占用数据
+
+  if (composerCtxPill) {
+    composerCtxPill.addEventListener('click', function () {
+      workbench?.showInspector?.('context');
+      wsSend({ type: 'context', session_id: sessionID });
+    });
+  }
 
   function roundedRectPerimeterPath(w, h, radius, inset) {
     const x0 = inset;
@@ -2391,25 +2392,38 @@
       syncActionWorkTime();
     }
     const pct = ctxUsage ? Math.max(0, Number(ctxUsage.percent) || 0) : 0;
-    ctxFill.style.width = Math.min(100, pct) + '%'; // 条宽封顶 100%，数字照实显示
-    ctxPct.textContent = ctxUsage ? pct.toFixed(1) + '%' : '—';
-    ctxMeter.classList.toggle('warn', pct >= 70 && pct < 90);
-    ctxMeter.classList.toggle('danger', pct >= 90);
-    ctxMeter.classList.toggle('compressed', !!(ctxUsage && ctxUsage.compressed));
-    ctxMeter.title = '上下文使用：' + fmtTokens(ctxUsage && ctxUsage.used) + ' / ' +
-      fmtTokens(ctxUsage && ctxUsage.budget) + ' tokens（' + pct.toFixed(1) + '%，达 100% 自动摘要压缩）';
+    const hasUsage = !!(ctxUsage && (Number(ctxUsage.used) > 0 || pct > 0));
+    const compressed = !!(ctxUsage && ctxUsage.compressed);
+    if (ctxMeter && ctxMeter.offsetParent !== null) {
+      ctxFill.style.width = Math.min(100, pct) + '%'; // 条宽封顶 100%，数字照实显示
+      ctxPct.textContent = ctxUsage ? pct.toFixed(1) + '%' : '—';
+      ctxMeter.classList.toggle('warn', pct >= 70 && pct < 90);
+      ctxMeter.classList.toggle('danger', pct >= 90);
+      ctxMeter.classList.toggle('compressed', compressed);
+      ctxMeter.title = '上下文使用：' + fmtTokens(ctxUsage && ctxUsage.used) + ' / ' +
+        fmtTokens(ctxUsage && ctxUsage.budget) + ' tokens（' + pct.toFixed(1) + '%，达 100% 自动摘要压缩）';
+    }
     if (composerCtxRing) {
-      const hasUsage = !!(ctxUsage && (Number(ctxUsage.used) > 0 || pct > 0));
       const ringPct = hasUsage ? Math.min(100, pct >= 100 ? 100 : Math.max(0.8, pct)) : 0;
       composerCtxRing.hidden = !hasUsage;
       composerCtxRing.classList.toggle('warn', pct >= 70 && pct < 90);
       composerCtxRing.classList.toggle('danger', pct >= 90);
       composerCtxRing.classList.toggle('full', pct >= 100);
-      composerCtxRing.classList.toggle('compressed', !!(ctxUsage && ctxUsage.compressed));
+      composerCtxRing.classList.toggle('compressed', compressed);
       composerCtxRing.style.setProperty('--ctx-ring-pct', String(ringPct));
       if (hasUsage) syncComposerCtxRingLayout();
     }
-    if (!ctxPop.classList.contains('hidden')) renderCtxPop();
+    if (composerCtxPill) {
+      const label = pct >= 10 ? Math.round(pct) + '%' : pct.toFixed(1) + '%';
+      composerCtxPill.hidden = !hasUsage;
+      composerCtxPill.textContent = hasUsage ? ('上下文 ' + label) : '';
+      composerCtxPill.classList.toggle('warn', pct >= 70 && pct < 90);
+      composerCtxPill.classList.toggle('danger', pct >= 90);
+      composerCtxPill.classList.toggle('compressed', compressed);
+      composerCtxPill.title = '上下文使用：' + fmtTokens(ctxUsage && ctxUsage.used) + ' / ' +
+        fmtTokens(ctxUsage && ctxUsage.budget) + ' tokens（' + pct.toFixed(1) + '%，点击查看明细或手动压缩）';
+    }
+    if (ctxPop && !ctxPop.classList.contains('hidden')) renderCtxPop();
   }
 
   function renderCtxPop() {
@@ -2448,47 +2462,51 @@
   // 压缩成功后会主动拉一次占用，回包会重绘整个面板，只写进节点的话那句结果
   // 会在几十毫秒内被默认文案冲掉 —— 用户点了按钮却看不到国果。
   // 记住它属于哪条会话：切到别的会话时不该把上一条的压缩结果带过去。
-  let ctxManualNote = '', ctxManualNoteFor = '';
+  let ctxManualNote = '', ctxManualNoteFor = '', ctxCompressing = false;
 
   function ctxCompressBox() {
     const message = (ctxManualNoteFor === sessionID && ctxManualNote) || '占比到 100% 时会自动压缩；也可以现在手动腾出窗口。';
     return h('div', { key: sessionID, class: 'ctx-act' },
-      h('button', { type: 'button', class: 'ctx-compress', title: '把较早的历史并入摘要，最近几轮保留原文；会调用一次模型生成摘要',
-        onClick: e => compressContextNow(e.currentTarget, e.currentTarget.nextElementSibling) }, '立即压缩上下文'),
+      h('button', { type: 'button', class: 'ctx-compress', disabled: ctxCompressing, title: '把较早的历史并入摘要，最近几轮保留原文；会调用一次模型生成摘要',
+        onClick: () => compressContextNow() }, ctxCompressing ? '压缩中…' : '立即压缩上下文'),
       h('div', { class: 'ctx-act-hint' }, message));
   }
 
-  async function compressContextNow(btn, hint) {
-    btn.disabled = true;
-    btn.textContent = '压缩中…';
+  function refreshCtxDisplays() {
+    if (workbench && typeof workbench.refreshContext === 'function') workbench.refreshContext();
+    if (ctxPop && !ctxPop.classList.contains('hidden')) renderCtxPop();
+  }
+
+  async function compressContextNow() {
+    if (ctxCompressing) return;
+    ctxCompressing = true;
+    refreshCtxDisplays();
     const owner = sessionID;
     try {
-      const r = await fetch('/api/context/compress', {
+      const res = await api('/api/context/compress', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: sessionID })
+        body: { session_id: owner },
+        allowError: true
       });
-      const d = await r.json().catch(function () { return {}; });
-      if (r.ok && d.ok) {
+      const d = (res.data && typeof res.data === 'object') ? res.data : {};
+      if (res.ok && d.ok) {
         const saved = Math.max(0, (Number(d.before) || 0) - (Number(d.after) || 0));
         ctxManualNote = '已并入 ' + (Number(d.added) || 0) + ' 条历史：' +
           fmtTokens(d.before) + ' → ' + fmtTokens(d.after) + ' tokens（省 ' + fmtTokens(saved) + '）。';
         ctxManualNoteFor = owner;
         showBanner('上下文已压缩：' + ctxManualNote, 'info');
-        wsSend({ type: 'context', session_id: sessionID }); // 拉最新占用，进度条要跟着降下来
+        wsSend({ type: 'context', session_id: owner }); // 拉最新占用，进度条要跟着降下来
       } else {
         // 409（任务在跑 / 没有较早历史）与 502（摘要失败）都照实说明原因
-        ctxManualNote = (d && d.error) || ('压缩未完成（HTTP ' + r.status + '）');
+        ctxManualNote = (d && d.error) || ('压缩未完成（HTTP ' + res.status + '）');
         ctxManualNoteFor = owner;
-        hint.textContent = ctxManualNote;
       }
     } catch (e) {
       ctxManualNote = '压缩请求失败：' + (e.message || '服务不可达');
       ctxManualNoteFor = owner;
-      hint.textContent = ctxManualNote;
     } finally {
-      btn.disabled = false;
-      btn.textContent = '立即压缩上下文';
+      ctxCompressing = false;
+      refreshCtxDisplays();
     }
   }
 
@@ -2648,19 +2666,6 @@
     openMenu = menu;
   }
 
-  // SVG 图标工厂（三点菜单等，替代字符 ⋯ 避免字体渲染不一致）
-  function svgIcon(d, size) {
-    const ns = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('width', size || 14);
-    svg.setAttribute('height', size || 14);
-    svg.setAttribute('fill', 'currentColor');
-    const path = document.createElementNS(ns, 'path');
-    path.setAttribute('d', d);
-    svg.appendChild(path);
-    return svg;
-  }
   const ICON_DOTS = 'M5 12h.01M12 12h.01M19 12h.01'; // 三点（stroke 版本见调用处）
 
   // 渲染侧栏：项目 = 按工作区分组；项目行 = 折叠箭头 + 项目名 + ＋（新建会话）+ ⋯（项目操作）
@@ -2753,6 +2758,7 @@
     render({ session: s }, { editing }) {
       const active = s.id === sessionID;
       const running = runningSessions.has(s.id);
+      const awaiting = !!(workbench && workbench.approvalsFor(s.id).length);
       const pinned = (s.pinned_at || 0) > 0;
       const title = s.title || '未命名会话';
       const open = () => {
@@ -2765,7 +2771,7 @@
         { label: '归档', fn: () => archiveSession(s) },
         { label: '永久删除', danger: true, confirmDelete: true, fn: () => deleteSession(s) }
       ]);
-      return h('li', { class: 'session-item' + (active ? ' active' : '') + (running ? ' running' : '') + (pinned ? ' pinned' : ''),
+      return h('li', { class: 'session-item' + (active ? ' active' : '') + (running ? ' running' : '') + (awaiting ? ' awaiting' : '') + (pinned ? ' pinned' : ''),
         'data-id': s.id, tabIndex: 0, title: title + '（' + (s.message_count || 0) + ' 条消息）',
         'aria-current': active ? 'true' : null, onClick: open,
         onKeyDown: e => {
@@ -2850,6 +2856,7 @@
       h('ul', { class: 'wb-pinned-list' }, pinned.map(s => {
         const active = s.id === sessionID;
         const running = runningSessions.has(s.id);
+        const awaiting = !!(workbench && workbench.approvalsFor(s.id).length);
         const title = s.title || '未命名会话';
         const projectName = wsDisplayName(s.workspace || '', s.workspace_name);
         const open = () => {
@@ -2858,7 +2865,7 @@
         };
         return h('li', {
           key: s.id,
-          class: 'wb-pinned-item' + (active ? ' active' : '') + (running ? ' running' : ''),
+          class: 'wb-pinned-item' + (active ? ' active' : '') + (running ? ' running' : '') + (awaiting ? ' awaiting' : ''),
           'data-id': s.id,
           tabIndex: 0,
           title: title + ' · ' + projectName,
@@ -2915,7 +2922,10 @@
 
   // 在指定工作区新建会话：该工作区成为当前工作区（发消息时挂在它下面）
   function newSessionInWorkspace(ws) {
-    if (anyRunning()) return;
+    if (anyRunning()) {
+      addInfo('当前有任务正在运行，请等待当前任务结束后再新建会话');
+      return;
+    }
     if (ws !== workspaceRoot) {
       // 先切换工作区，再新建会话（服务端 Create 挂当前工作区）。
       // ⚠️ 必须看 res.ok：目录已被删除时服务端会拒绝，若照样往下走，
@@ -2959,7 +2969,10 @@
   // 侧栏「新建项目」：先弹窗选好 工作区 / 项目名 / 默认权限，确认后才真正创建。
   // （不再一键直建 —— 直接点一下就建好会跳过所有项目级设置。）
   document.getElementById('new-chat-btn').addEventListener('click', function () {
-    if (anyRunning()) return;
+    if (anyRunning()) {
+      addInfo('当前有任务正在运行，请等待当前任务结束后再新建项目');
+      return;
+    }
     openNewProjectDialog();
   });
 
@@ -2982,12 +2995,11 @@
     npEl('np-create').disabled = false;
     setNpError('');
     renderNpWs();
-    fetch('/api/perm').then(function (r) { return r.json(); })
-      .then(function (d) { npPermInit = d.mode || 'ask'; })
-      .catch(function () { npPermInit = 'ask'; })
-      .then(function () {
-        if (!npPermTouched) { npPerm = npPermInit; renderNpPerm(); }
-      });
+    api('/api/perm').then(function (res) {
+      npPermInit = (res.ok && res.data && res.data.mode) || 'ask';
+    }).then(function () {
+      if (!npPermTouched) { npPerm = npPermInit; renderNpPerm(); }
+    });
     npOverlay.classList.remove('leaving', 'hidden');
     setTimeout(function () { npEl('np-name').focus(); }, 60);
   }
@@ -3002,18 +3014,16 @@
     // 选工作区：与左上角工作区标签同一套入口（Windows 系统对话框 / 其他平台内置选择器），
     // 区别是这里只把路径记在弹窗里，确认创建时才真正切换。
     npEl('np-ws-pick').addEventListener('click', function () {
-      fetch('/api/pick_folder', { method: 'POST' })
-        .then(function (r) { return r.json().then(function (d) { return { status: r.status, data: d }; }); })
-        .then(function (res) {
-          if (res.status !== 200) { openBuiltinPicker('', 'dir', setNpWs); return; }
-          if (res.data.builtin) {
-            openBuiltinPicker(res.data.start_path || '', 'dir', setNpWs);
-          } else if (res.data.ok && res.data.path) {
-            setNpWs(res.data.path); // Windows 资源管理器对话框选中
-          }
-          // res.data.ok === false：用户在系统对话框点了取消，无需任何动作
-        })
-        .catch(function () { openBuiltinPicker('', 'dir', setNpWs); });
+      api('/api/pick_folder', { method: 'POST', allowError: true }).then(function (res) {
+        if (!res.ok) { openBuiltinPicker('', 'dir', setNpWs); return; }
+        const d = res.data || {};
+        if (d.builtin) {
+          openBuiltinPicker(d.start_path || '', 'dir', setNpWs);
+        } else if (d.ok && d.path) {
+          setNpWs(d.path); // Windows 资源管理器对话框选中
+        }
+        // d.ok === false：用户在系统对话框点了取消，无需任何动作
+      });
     });
     npEl('np-ws-clear').addEventListener('click', function () { setNpWs(''); });
     npEl('np-perm-seg').querySelectorAll('button').forEach(function (b) {
@@ -3098,13 +3108,12 @@
   const TH_NEVER_KEY = 'cf_termux_tools_hint'; // localStorage：不再提示
 
   function maybeShowTermuxHint() {
-    fetch('/api/termux/tools').then(function (r) { return r.json(); })
-      .then(function (d) {
-        if (!d || !d.termux || d.installed || d.installing) return;
-        if (localStorage.getItem(TH_NEVER_KEY) === 'never') return;
-        openTermuxHint();
-      })
-      .catch(function () {}); // 探测失败静默：弹窗只是建议，不该打扰
+    api('/api/termux/tools').then(function (res) {
+      const d = res.ok && res.data;
+      if (!d || !d.termux || d.installed || d.installing) return;
+      if (localStorage.getItem(TH_NEVER_KEY) === 'never') return;
+      openTermuxHint();
+    }); // 探测失败静默：弹窗只是建议，不该打扰
   }
 
   function thEl(id) { return thOverlay.querySelector('#' + id); }
@@ -3144,18 +3153,16 @@
   function requestTermuxInstall() {
     thEl('th-error').textContent = '';
     renderThInstall('安装中…', true);
-    fetch('/api/termux/tools', { method: 'POST' })
-      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
-      .then(function (res) {
-        if (!res.ok) {
-          thFail(res.data.error || '无法启动安装');
-          return;
-        }
-        if (res.data.installed) { thDone(); return; }
-        thInstalling = true;
-        startThPolling();
-      })
-      .catch(function () { thFail('无法连接服务端，请重试'); });
+    api('/api/termux/tools', { method: 'POST' }).then(function (res) {
+      if (!res.ok) {
+        if (res.status === 0) thFail('无法连接服务端，请重试');
+        else thFail((res.data && res.data.error) || '无法启动安装');
+        return;
+      }
+      if (res.data && res.data.installed) { thDone(); return; }
+      thInstalling = true;
+      startThPolling();
+    });
   }
 
   // 轮询安装状态：装好 →「已安装 ✓」并自动关窗；失败 → 显示错误并允许重试。
@@ -3164,14 +3171,14 @@
     if (thTimer) return;
     const started = Date.now();
     thTimer = setInterval(function () {
-      fetch('/api/termux/tools').then(function (r) { return r.json(); })
-        .then(function (d) {
-          if (d.installed) { thDone(); return; }
-          if (!d.installing || Date.now() - started > 15 * 60 * 1000) {
-            thFail(d.error || '安装失败，请稍后重试');
-          }
-        })
-        .catch(function () {}); // 单次轮询失败不打断，下个周期再试
+      api('/api/termux/tools').then(function (res) {
+        if (!res.ok) return; // 单次轮询失败不打断，下个周期再试
+        const d = res.data || {};
+        if (d.installed) { thDone(); return; }
+        if (!d.installing || Date.now() - started > 15 * 60 * 1000) {
+          thFail(d.error || '安装失败，请稍后重试');
+        }
+      });
     }, 2000);
   }
 
@@ -3201,75 +3208,6 @@
   // 页面就绪后稍作延迟再探测：避免与首屏渲染 / 会话回放抢资源
   setTimeout(maybeShowTermuxHint, 1200);
 
-  // ---------- 全局搜索弹窗（新建任务上方入口 / Ctrl+K） ----------
-  const SEARCH_FILTERS = [
-    { key: 'all', label: '全部' },
-    { key: 'session', label: '任务' },
-    { key: 'message', label: '消息' },
-    { key: 'project', label: '项目' },
-    { key: 'memory', label: '记忆' },
-    { key: 'skill', label: '技能' },
-    { key: 'file', label: '文件' }
-  ];
-  const SEARCH_TYPE_LABELS = {
-    project: '项目', session: '任务', message: '消息', memory: '记忆', skill: '技能', file: '文件'
-  };
-  let searchOverlay = null;
-  let searchReqSeq = 0;
-  let searchTimer = null;
-  let searchReturnFocus = null;
-  const searchState = {
-    query: '', type: 'all', includeArchived: true, currentProjectOnly: false,
-    loading: false, error: '', results: [], counts: {}, total: 0, truncated: false, activeIdx: 0
-  };
-  function gsEl(id) { return searchOverlay ? searchOverlay.querySelector('#' + id) : null; }
-
-  function splitHighlightParts(text, query) {
-    const raw = String(text || '');
-    const q = String(query || '').trim();
-    if (!raw || !q) return [{ text: raw, hit: false }];
-    const terms = [q];
-    q.split(/\s+/).forEach(function (t) {
-      if (t && terms.indexOf(t) < 0) terms.push(t);
-    });
-    terms.sort(function (a, b) { return b.length - a.length; });
-    const pat = terms.map(function (t) { return t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }).join('|');
-    if (!pat) return [{ text: raw, hit: false }];
-    const re = new RegExp('(' + pat + ')', 'gi');
-    const out = [];
-    let last = 0, m;
-    while ((m = re.exec(raw)) !== null) {
-      if (!m[0]) { re.lastIndex++; continue; }
-      if (m.index > last) out.push({ text: raw.slice(last, m.index), hit: false });
-      out.push({ text: m[0], hit: true });
-      last = m.index + m[0].length;
-    }
-    if (last < raw.length) out.push({ text: raw.slice(last), hit: false });
-    return out.length ? out : [{ text: raw, hit: false }];
-  }
-
-  function HighlightText({ text, query }) {
-    return splitHighlightParts(text, query).map((part, i) =>
-      part.hit ? h('mark', { key: i }, part.text) : part.text);
-  }
-
-  function searchRecentItems() {
-    return sessionsCache.filter(s => !blankSession(s)).slice(0, 6).map(s => ({
-      type: 'session',
-      id: s.id,
-      session_id: s.id,
-      title: s.title || '未命名任务',
-      subtitle: wsDisplayName(s.workspace || '', s.workspace_name),
-      workspace: s.workspace || '',
-      message_count: s.message_count || 0,
-      archived: !!s.archived_at
-    }));
-  }
-
-  function visibleSearchItems() {
-    return searchState.query.trim() ? searchState.results : searchRecentItems();
-  }
-
   function openSettingsToPage(page) {
     openSettingsBtn.click();
     if (!page || page === 'general') return;
@@ -3277,353 +3215,44 @@
     if (navItem) navItem.click();
   }
 
-  function scrollToSearchHit(seq, query) {
-    let target = typeof seq === 'number' ? messagesEl.querySelector('[data-msg-seq="' + seq + '"]') : null;
-    if (!target && query) {
-      const needle = String(query).trim().toLowerCase();
-      if (needle) {
-        const rows = messagesEl.querySelectorAll('.msg-user, .msg-assistant');
-        for (let i = 0; i < rows.length; i++) {
-          if ((rows[i].textContent || '').toLowerCase().includes(needle)) {
-            target = rows[i];
-            break;
-          }
-        }
-      }
-    }
-    if (!target) return;
-    followTail = false;
-    syncToBottomBtn();
-    if (typeof target.scrollIntoView === 'function') {
-      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    }
-    target.classList.remove('wb-search-flash');
-    void target.offsetWidth;
-    target.classList.add('wb-search-flash');
-    setTimeout(function () { target.classList.remove('wb-search-flash'); }, 2200);
-  }
-
-  function activateSearchHit(item, secondaryAction) {
-    if (!item) return;
-    const activeQuery = searchState.query.trim();
-    closeGlobalSearch(false);
-    switch (item.type) {
-      case 'session':
-        if (!item.session_id) return;
-        if (item.session_id === sessionID) {
-          input.focus();
-        } else {
-          if (!wsReady) { showBanner('正在连接服务，请稍后重试。', 'info'); return; }
-          loadSession(item.session_id);
-        }
-        if (item.archived) showBanner('已打开归档任务，如需在侧栏保留可在 设置 → 归档 中恢复。', 'info');
-        break;
-      case 'message':
-        if (!item.session_id) return;
-        if (item.session_id === sessionID) {
-          scrollToSearchHit(item.seq, activeQuery);
-        } else {
-          if (!wsReady) { showBanner('正在连接服务，请稍后重试。', 'info'); return; }
-          pendingSearchJump = { sessionID: item.session_id, seq: item.seq, query: activeQuery };
-          loadSession(item.session_id);
-        }
-        if (item.archived) showBanner('已打开归档任务，如需在侧栏保留可在 设置 → 归档 中恢复。', 'info');
-        break;
-      case 'project':
-        if (item.workspace !== undefined) wsFolded[item.workspace] = false;
-        if (item.session_id && !item.archived) {
-          if (!wsReady) { showBanner('正在连接服务，请稍后重试。', 'info'); return; }
-          loadSession(item.session_id);
-        } else if (item.archived) {
-          openSettingsToPage('archived');
-        } else {
-          renderSessions(sessionsCache);
-        }
-        break;
-      case 'memory':
-        if (!item.workspace || item.workspace === workspaceRoot) {
-          openSettingsToPage('memory');
-          return;
-        }
-        if (anyRunning() || sending || workspaceChanging || sessionChanging) {
-          showBanner('记忆（' + (item.workspace_name || item.workspace) + '）：' + (item.snippet || item.title || ''), 'info');
-          return;
-        }
-        setWorkspace(item.workspace, undefined, false).then(function (res) {
-          if (res.ok) openSettingsToPage('memory');
-          else addError(res.error || '无法切换到记忆所属工作区');
-        });
-        break;
-      case 'skill':
-        if (secondaryAction === 'settings' || item.enabled === false) {
-          openSettingsToPage('skills');
-        } else if (item.skill_name) {
-          insertIntoInput('@' + item.skill_name);
-        }
-        break;
-      case 'file':
-        if (item.full_path || item.path) {
-          insertPickedFile(item.full_path || item.path);
-        }
-        break;
-    }
-  }
-
-  function renderSearchModal() {
-    if (!searchOverlay) return;
-    const q = searchState.query.trim();
-    const inp = gsEl('gs-input');
-    if (inp && inp.value !== searchState.query) inp.value = searchState.query;
-    const clearBtn = gsEl('gs-clear');
-    if (clearBtn) clearBtn.hidden = !searchState.query;
-
-    const totalAll = SEARCH_FILTERS.slice(1).reduce((sum, f) => sum + (Number(searchState.counts[f.key]) || 0), 0);
-    render(h(preact.Fragment, null,
-      SEARCH_FILTERS.map(f => {
-        const count = f.key === 'all' ? totalAll : searchState.counts[f.key];
-        return h('button', {
-          key: f.key, type: 'button',
-          class: 'wb-search-chip' + (searchState.type === f.key ? ' active' : ''),
-          'data-search-type': f.key,
-          onClick: () => {
-            if (searchState.type === f.key) return;
-            searchState.type = f.key;
-            searchState.activeIdx = 0;
-            if (searchState.query.trim()) executeGlobalSearch();
-            else renderSearchModal();
-          }
-        }, f.label, q && count != null && h('small', null, count));
-      }),
-      h('div', { class: 'wb-search-toggles' },
-        workspaceRoot && h('button', {
-          type: 'button',
-          class: 'wb-search-chip' + (searchState.currentProjectOnly ? ' active' : ''),
-          onClick: () => {
-            searchState.currentProjectOnly = !searchState.currentProjectOnly;
-            searchState.counts = {};
-            if (searchState.query.trim()) executeGlobalSearch();
-            else renderSearchModal();
-          }
-        }, '仅当前项目'),
-        h('button', {
-          type: 'button',
-          class: 'wb-search-chip' + (searchState.includeArchived ? ' active' : ''),
-          onClick: () => {
-            searchState.includeArchived = !searchState.includeArchived;
-            searchState.counts = {};
-            if (searchState.query.trim()) executeGlobalSearch();
-            else renderSearchModal();
-          }
-        }, '含已归档'))), gsEl('gs-filters'));
-
-    const items = visibleSearchItems();
-    if (searchState.activeIdx >= items.length) searchState.activeIdx = Math.max(0, items.length - 1);
-    const listEl = gsEl('gs-results');
-    const countEl = gsEl('gs-count');
-
-    if (!q) {
-      render(items.length ? h(preact.Fragment, null,
-        h('div', { class: 'wb-search-group-label' }, '最近任务'),
-        items.map((item, idx) => h('button', {
-          key: item.id, type: 'button', role: 'option',
-          class: 'wb-search-row' + (idx === searchState.activeIdx ? ' sel' : ''),
-          'aria-selected': String(idx === searchState.activeIdx),
-          onClick: () => activateSearchHit(item)
-        },
-          h('span', { class: 'wb-search-badge type-session' }, '任务'),
-          h('div', { class: 'wb-search-row-main' },
-            h('div', { class: 'wb-search-row-head' },
-              h('span', { class: 'wb-search-row-title' }, item.title),
-              item.subtitle && h('span', { class: 'wb-search-row-sub' }, item.subtitle)))))) :
-        h('div', { class: 'wb-search-empty' }, '输入关键字搜索全部任务、对话消息、项目、记忆、技能或文件'), listEl);
-      if (countEl) countEl.textContent = items.length ? '最近 ' + items.length + ' 个任务' : '';
-      return;
-    }
-
-    if (searchState.loading && !items.length) {
-      render(h('div', { class: 'wb-search-empty' }, '正在搜索…'), listEl);
-      if (countEl) countEl.textContent = '搜索中…';
-      return;
-    }
-    if (searchState.error) {
-      render(h('div', { class: 'wb-search-empty err' }, searchState.error), listEl);
-      if (countEl) countEl.textContent = '';
-      return;
-    }
-    if (!items.length) {
-      render(h('div', { class: 'wb-search-empty' }, '未找到与「' + q + '」匹配的内容'), listEl);
-      if (countEl) countEl.textContent = '0 条结果';
-      return;
-    }
-
-    render(items.map((item, idx) => {
-      const showSnippet = item.snippet && item.snippet !== item.title;
-      return h('button', {
-        key: item.type + ':' + item.id, type: 'button', role: 'option',
-        class: 'wb-search-row' + (idx === searchState.activeIdx ? ' sel' : ''),
-        'aria-selected': String(idx === searchState.activeIdx),
-        onClick: () => activateSearchHit(item)
-      },
-        h('span', { class: 'wb-search-badge type-' + item.type }, SEARCH_TYPE_LABELS[item.type] || item.type),
-        h('div', { class: 'wb-search-row-main' },
-          h('div', { class: 'wb-search-row-head' },
-            h('span', { class: 'wb-search-row-title' }, h(HighlightText, { text: item.title, query: q })),
-            item.archived && h('span', { class: 'wb-search-arch' }, '已归档'),
-            item.type === 'skill' && item.enabled === false && h('span', { class: 'wb-search-arch' }, '已停用'),
-            item.subtitle && h('span', { class: 'wb-search-row-sub', title: item.subtitle },
-              h(HighlightText, { text: item.subtitle, query: q }))),
-          showSnippet && h('div', { class: 'wb-search-snippet' },
-            h(HighlightText, { text: item.snippet, query: q }))),
-        item.type === 'skill' && h('span', {
-          class: 'wb-search-row-action',
-          onClick: e => { e.stopPropagation(); activateSearchHit(item, 'settings'); }
-        }, '管理'));
-    }), listEl);
-
-    if (countEl) {
-      countEl.textContent = searchState.truncated
-        ? '显示 ' + items.length + ' / 共 ' + searchState.total + ' 条'
-        : '共 ' + items.length + ' 条结果';
-    }
-  }
-
-  async function executeGlobalSearch() {
-    const q = searchState.query.trim();
-    if (!q) {
-      searchReqSeq++;
-      searchState.loading = false;
-      searchState.error = '';
-      searchState.results = [];
-      searchState.counts = {};
-      searchState.total = 0;
-      searchState.truncated = false;
-      searchState.activeIdx = 0;
-      renderSearchModal();
-      return;
-    }
-    const reqId = ++searchReqSeq;
-    searchState.loading = true;
-    searchState.error = '';
-    renderSearchModal();
-
-    const params = new URLSearchParams({
-      q,
-      archived: searchState.includeArchived ? 'all' : '0',
-      limit: '40'
-    });
-    if (searchState.type !== 'all') params.set('types', searchState.type);
-    if (searchState.currentProjectOnly && workspaceRoot) params.set('workspace', workspaceRoot);
-
-    const res = await api('/api/search?' + params.toString());
-    if (reqId !== searchReqSeq) return;
-    searchState.loading = false;
-    if (!res.ok || !res.data || res.data.ok === false) {
-      searchState.error = (res.data && res.data.error) || '搜索失败，请稍后重试';
-      searchState.results = [];
-      searchState.total = 0;
-      searchState.truncated = false;
-      renderSearchModal();
-      return;
-    }
-    searchState.results = Array.isArray(res.data.results) ? res.data.results : [];
-    const incomingCounts = res.data.counts || {};
-    if (searchState.type === 'all') searchState.counts = incomingCounts;
-    else searchState.counts = Object.assign({}, searchState.counts, incomingCounts);
-    searchState.total = Number(res.data.total) || searchState.results.length;
-    searchState.truncated = !!res.data.truncated;
-    searchState.activeIdx = 0;
-    renderSearchModal();
-  }
-
-  function buildSearchDialog() {
-    searchOverlay = document.createElement('div');
-    searchOverlay.id = 'search-overlay';
-    searchOverlay.className = 'overlay hidden';
-    CFGApp.mountDialog(searchOverlay, 'search');
-    document.body.appendChild(searchOverlay);
-
-    const inp = gsEl('gs-input');
-    inp.addEventListener('input', function () {
-      searchState.query = inp.value;
-      searchState.counts = {};
-      searchState.activeIdx = 0;
-      clearTimeout(searchTimer);
-      if (!searchState.query.trim()) {
-        executeGlobalSearch();
-        return;
-      }
-      renderSearchModal();
-      searchTimer = setTimeout(executeGlobalSearch, 160);
-    });
-    inp.addEventListener('keydown', function (e) {
-      if (e.isComposing) return;
-      const items = visibleSearchItems();
-      if (e.key === 'ArrowDown') {
-        if (!items.length) return;
-        e.preventDefault();
-        searchState.activeIdx = (searchState.activeIdx + 1) % items.length;
-        renderSearchModal();
-        gsEl('gs-results').querySelector('.wb-search-row.sel')?.scrollIntoView?.({ block: 'nearest' });
-      } else if (e.key === 'ArrowUp') {
-        if (!items.length) return;
-        e.preventDefault();
-        searchState.activeIdx = (searchState.activeIdx - 1 + items.length) % items.length;
-        renderSearchModal();
-        gsEl('gs-results').querySelector('.wb-search-row.sel')?.scrollIntoView?.({ block: 'nearest' });
-      } else if (e.key === 'Enter') {
-        if (!items.length) return;
-        e.preventDefault();
-        activateSearchHit(items[searchState.activeIdx] || items[0]);
-      }
-    });
-    gsEl('gs-clear').addEventListener('click', function () {
-      searchState.query = '';
-      searchState.counts = {};
-      clearTimeout(searchTimer);
-      executeGlobalSearch();
-      inp.focus();
-    });
-    gsEl('gs-close').addEventListener('click', closeGlobalSearch);
-    searchOverlay.addEventListener('mousedown', function (e) {
-      if (e.target === searchOverlay) closeGlobalSearch();
-    });
-    searchOverlay.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        closeGlobalSearch();
-      }
-    });
-  }
-
-  function openGlobalSearch() {
-    if (!searchOverlay) buildSearchDialog();
-    searchReturnFocus = document.activeElement;
-    if (searchState.currentProjectOnly && !workspaceRoot) searchState.currentProjectOnly = false;
-    searchState.error = '';
-    searchState.activeIdx = 0;
-    searchOverlay.classList.remove('leaving', 'hidden');
-    if (searchState.query.trim()) executeGlobalSearch();
-    else renderSearchModal();
-    const inp = gsEl('gs-input');
-    inp?.focus();
-    inp?.select?.();
-  }
-
-  function closeGlobalSearch(restoreFocus = true) {
-    clearTimeout(searchTimer);
-    searchReqSeq++;
-    if (!searchOverlay || searchOverlay.classList.contains('hidden') || searchOverlay.classList.contains('leaving')) return false;
-    hideWithAnim(searchOverlay);
-    if (restoreFocus) {
-      if (searchReturnFocus && searchReturnFocus.isConnected && typeof searchReturnFocus.focus === 'function') {
-        searchReturnFocus.focus({ preventScroll: true });
-      } else {
-        input.focus({ preventScroll: true });
-      }
-    }
-    searchReturnFocus = null;
-    return true;
-  }
+  // ---------- 全局搜索弹窗（由 search.js 实现） ----------
+  const searchView = window.CFGSearch.create({
+    h,
+    render,
+    Fragment: preact.Fragment,
+    api,
+    CFGApp,
+    hideWithAnim,
+    getState: () => ({
+      sessionID,
+      wsReady,
+      workspaceRoot,
+      sessionsCache,
+      anyBusy: () => anyRunning() || sending || workspaceChanging || sessionChanging
+    }),
+    loadSession,
+    openSettingsToPage,
+    setWorkspace,
+    addError,
+    showBanner,
+    insertIntoInput,
+    insertPickedFile,
+    renderSessions,
+    focusInput: () => input.focus({ preventScroll: true }),
+    wsDisplayName,
+    blankSession,
+    messagesEl,
+    syncToBottomBtn,
+    setFollowTail: v => { followTail = v; },
+    setPendingJump: v => { pendingSearchJump = v; },
+    setWsUnfolded: ws => { wsFolded[ws] = false; }
+  });
+  const searchState = searchView.state;
+  const openGlobalSearch = searchView.open;
+  const closeGlobalSearch = searchView.close;
+  const executeGlobalSearch = searchView.execute;
+  const renderSearchModal = searchView.render;
+  const scrollToSearchHit = searchView.scrollToHit;
 
   async function renameEntry(url, body) {
     const res = await api(url, { method: 'PATCH', body });
@@ -3633,16 +3262,14 @@
   }
   // 清除项目自定义显示名 → 回落按工作区路径末段显示（new_name 传空串 = 清除）
   function clearWorkspaceName(ws) {
-    fetch('/api/workspaces', {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspace: ws, new_name: '' })
-    }).then(function () { loadSessionList(); });
+    api('/api/workspaces', { method: 'PATCH', body: { workspace: ws, new_name: '' } }).then(function (res) {
+      if (!res.ok) { addError('恢复默认项目名失败：' + (res.data?.error || '服务未响应')); return; }
+      loadSessionList();
+    });
   }
   function archiveSession(s) {
-    fetch('/api/sessions', {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: s.id, archived: true })
-    }).then(function () {
+    api('/api/sessions', { method: 'PATCH', body: { id: s.id, archived: true } }).then(function (res) {
+      if (!res.ok) { addError('归档会话失败：' + (res.data?.error || '服务未响应')); return; }
       if (s.id === sessionID) { // 归档的是当前会话：回到空态
         sessionID = '';
         clearViewState();
@@ -3652,10 +3279,8 @@
     });
   }
   function archiveWorkspace(ws) {
-    fetch('/api/workspaces', {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspace: ws, archive: true })
-    }).then(function () {
+    api('/api/workspaces', { method: 'PATCH', body: { workspace: ws, archive: true } }).then(function (res) {
+      if (!res.ok) { addError('归档项目失败：' + (res.data?.error || '服务未响应')); return; }
       if ((ws || '') === (workspaceRoot || '')) { // 当前工作区整组归档：清空
         sessionID = '';
         clearViewState();
@@ -3665,15 +3290,15 @@
     });
   }
   function deleteSession(s) {
-    fetch('/api/sessions?id=' + encodeURIComponent(s.id), { method: 'DELETE' })
-      .then(function () {
-        if (s.id === sessionID) {
-          sessionID = '';
-          clearViewState();
-          syncComposerMode(); // 回到空态：输入卡片回到居中
-        }
-        loadSessionList();
-      });
+    api('/api/sessions?id=' + encodeURIComponent(s.id), { method: 'DELETE' }).then(function (res) {
+      if (!res.ok) { addError('删除会话失败：' + (res.data?.error || '服务未响应')); return; }
+      if (s.id === sessionID) {
+        sessionID = '';
+        clearViewState();
+        syncComposerMode(); // 回到空态：输入卡片回到居中
+      }
+      loadSessionList();
+    });
   }
   // 删除整个项目（含其全部会话）；若删除的是当前运行项目，清空对话区回到未选择项目
   function deleteWorkspace(ws) {
@@ -3683,15 +3308,19 @@
     }
     workspaceChanging = true;
     composerEpoch++;
-    return fetch('/api/workspaces?workspace=' + encodeURIComponent(ws || ''), { method: 'DELETE' })
-      .then(function () {
+    return api('/api/workspaces?workspace=' + encodeURIComponent(ws || ''), { method: 'DELETE' })
+      .then(function (res) {
+        if (!res.ok) {
+          addError('删除项目失败：' + (res.data?.error || '服务未响应'));
+          return;
+        }
         if ((ws || '') === (workspaceRoot || '')) {
           workspaceRoot = '';
           sessionID = '';
           clearViewState();
         }
         loadSessionList();
-      }).catch(function (err) { addError('删除项目失败：' + err.message); })
+      })
       .finally(function () { workspaceChanging = false; });
   }
   // 当前工作区状态（侧栏分组 / 发消息挂靠都用它；入口只剩「新建项目」弹窗与项目组 ＋）
@@ -3708,8 +3337,9 @@
 
   // 主动拉一次会话列表（REST 与 WS sessions 事件同构）
   function loadSessionList() {
-    fetch('/api/sessions').then(function (r) { return r.json(); })
-      .then(function (d) { renderSessions(d.items || []); });
+    api('/api/sessions').then(function (res) {
+      if (res.ok) renderSessions((res.data && res.data.items) || []);
+    });
   }
 
   // 切换会话：请求服务端回放历史。
@@ -3840,129 +3470,6 @@
       scrollToSearchHit(jump.seq, jump.query);
     }
   }
-
-  // ---------- 设置 → MCP 服务：列表管理 + 新增表单 ----------
-  function togglePlugin(name, enabled) {
-    fetch('/api/plugins', {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: name, enabled: enabled })
-    }).then(function (r) { return r.json(); }).then(function (d) {
-      if (d.warning) addInfo(d.warning);
-      renderMcpSettings();
-    });
-  }
-  function deletePlugin(name) {
-    return fetch('/api/plugins?name=' + encodeURIComponent(name), { method: 'DELETE' })
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        // 查 d.ok：删除失败时静默重绘会让界面显示「已删」而条目其实还在，
-        // 用户无从察觉，只能反复点。
-        if (d && d.ok === false) { addError('删除失败：' + (d.error || '未知错误')); return; }
-        renderMcpSettings();
-      }).catch(function (e) { addError('删除失败：' + e); });
-  }
-  async function renderMcpSettings() {
-    const box = $('#mcp-items');
-    const empty = text => h('div', { class: 'mi-empty' }, text);
-    render(empty('加载中…'), box);
-    const res = await api('/api/plugins');
-    const items = res.data?.items || [];
-    render(!res.ok ? empty('插件列表加载失败，请确认服务正在运行') :
-      items.length ? items.map(p => h(CFGSettings.Mcp, { key: p.name, plugin: p,
-        toggle: () => togglePlugin(p.name, !p.configured), remove: () => deletePlugin(p.name) })) :
-        empty('还没有 MCP 服务，切到「添加服务」新建一个'), box);
-  }
-  // 新增表单
-  // 类型切换：stdio 要「启动命令 + 参数 + 环境变量」，远程只要「端点 URL」。
-  // 用 .hidden 类而非 hidden 属性——.f-field 是 display:flex，属性会被样式覆盖。
-  const mcpTypeSel = document.getElementById('mcp-f-type');
-  function syncMcpFormByType() {
-    const remote = mcpTypeSel && mcpTypeSel.value === 'mcp-http';
-    function toggle(id, show) {
-      const el = document.getElementById(id);
-      if (el) el.classList.toggle('hidden', !show);
-    }
-    toggle('mcp-f-cmd-field', !remote);
-    toggle('mcp-f-args-field', !remote);
-    toggle('mcp-f-env-field', !remote);
-    toggle('mcp-f-endpoint-field', remote);
-  }
-  if (mcpTypeSel) {
-    mcpTypeSel.addEventListener('change', syncMcpFormByType);
-    syncMcpFormByType();
-  }
-  document.getElementById('mcp-f-add').addEventListener('click', function () {
-    const result = document.getElementById('mcp-f-result');
-    function fail(msg) { result.className = 'mf-test-result fail'; result.textContent = msg; }
-    const name = document.getElementById('mcp-f-name').value.trim();
-    // 显示名（别名）可留空：留空时服务端 Label() 回退到 name，界面就显示英文标识。
-    const displayName = document.getElementById('mcp-f-display').value.trim();
-    const type = mcpTypeSel ? mcpTypeSel.value : 'mcp';
-    const remote = type === 'mcp-http';
-    const cmd = document.getElementById('mcp-f-cmd').value.trim();
-    const endpoint = document.getElementById('mcp-f-endpoint').value.trim();
-    const args = document.getElementById('mcp-f-args').value.trim();
-    const envRaw = document.getElementById('mcp-f-env').value.trim();
-    const desc = document.getElementById('mcp-f-desc').value.trim();
-    if (!name) { fail('名称不能为空'); return; }
-    // 校验与服务端同源（handlePlugins POST），前端先拦一遍给出即时反馈
-    if (remote) {
-      if (!/^https?:\/\/\S+$/i.test(endpoint)) { fail('端点必须是以 http:// 或 https:// 开头的完整 URL'); return; }
-    } else if (!cmd) {
-      fail('本地（stdio）类型必须填写启动命令'); return;
-    }
-    const env = {};
-    envRaw.split(/\s+/).forEach(function (kv) {
-      const i = kv.indexOf('=');
-      if (i > 0) env[kv.slice(0, i)] = kv.slice(i + 1);
-    });
-    result.className = 'mf-test-result';
-    result.textContent = '添加中…';
-    fetch('/api/plugins', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: name, display_name: displayName, type: type,
-        command: cmd, endpoint: endpoint,
-        args: args ? args.split(/\s+/) : [],
-        description: desc || (remote ? '远程 MCP 服务' : 'MCP 服务'),
-        env: env
-      })
-    }).then(function (r) { return r.json(); }).then(function (d) {
-      if (d.ok) {
-        document.getElementById('mcp-f-name').value = '';
-        document.getElementById('mcp-f-display').value = '';
-        document.getElementById('mcp-f-cmd').value = '';
-        document.getElementById('mcp-f-endpoint').value = '';
-        document.getElementById('mcp-f-args').value = '';
-        document.getElementById('mcp-f-env').value = '';
-        document.getElementById('mcp-f-desc').value = '';
-        result.className = 'mf-test-result ok';
-        result.textContent = d.warning || '已添加并热加载';
-        renderMcpSettings();
-        // 添加成功后跳回「已注册服务」，新条目就在列表顶部
-        setMcpPane('mcp-pane-list');
-      } else {
-        fail(d.error || '添加失败');
-      }
-    });
-  });
-  // 分栏切换：已注册服务 / 添加服务。切到列表时刷新一次（停用/删除后状态可能已过期）。
-  function setMcpPane(paneId) {
-    const page = document.getElementById('page-mcp');
-    if (!page) return;
-    page.querySelectorAll('.mcp-tab').forEach(function (t) {
-      t.classList.toggle('active', t.dataset.pane === paneId);
-    });
-    page.querySelectorAll('.mcp-pane').forEach(function (p) {
-      p.classList.toggle('active', p.id === paneId);
-    });
-    if (paneId === 'mcp-pane-list') renderMcpSettings();
-  }
-  document.querySelectorAll('#page-mcp .mcp-tab').forEach(function (t) {
-    t.addEventListener('click', function () { setMcpPane(t.dataset.pane); });
-  });
-
-  // 进入设置 MCP 页时刷新（绑定放在 settingsOverlay 声明之后，见下方设置区）
 
   // ---------- 左侧对话导航条（贴分栏拖动条，以它为中心竖向扩展） ----------
   // 每轮对话一条：悬停（桌面）/按住（触屏）拉长 + 右侧浮出预览卡
@@ -4546,33 +4053,33 @@
     // 抢在清空请求前面到达服务端，新会话被挂到上一个项目下（见「新建项目」按钮）。
     // ⚠️ resolve 成 {ok, error}：fetch 对 400 也是 resolve，**调用方必须看 ok** ——
     // 服务端会拒绝不存在的目录，忽略状态码会把「切换失败」当成成功。
-    const done = fetch('/api/workspace', {
+    const done = api('/api/workspace', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path, project_name: projectName })
+      body: { path, project_name: projectName },
+      allowError: true
     }).then(function (r) {
-      return r.json().catch(function () { return {}; }).then(function (d) {
-        return { ok: r.ok, sessionID: d?.session_id, error: (d && d.error) || '' };
-      });
-    }).then(function (res) {
+      const d = (r.data && typeof r.data === 'object') ? r.data : {};
+      const res = {
+        ok: r.ok,
+        sessionID: d?.session_id,
+        error: d.error || (r.ok ? '' : '无法切换工作区')
+      };
       // 新建的空工作区会话选中工作区后，把该会话归属到新工作区
       // （否则它会一直留在「未选择工作区」分组，名字不更新）。
       // ⚠️ 只在**切换成功**时做：失败时这个路径是坏的，写进会话键又是一次损坏。
       if (attachCurrent && projectName === undefined && res.ok && path && sessionID) {
         const cur = sessionsCache.find(function (s) { return s.id === sessionID; });
         if (cur && !cur.workspace) {
-          fetch('/api/sessions', {
+          api('/api/sessions', {
             method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: sessionID, workspace: path })
-          }).then(function () { loadSessionList(); });
+            body: { id: sessionID, workspace: path }
+          }).then(function (patchRes) {
+            if (patchRes.ok) loadSessionList();
+          });
         }
       }
       if (!res.ok) workspaceRoot = previous;
       return res;
-    }).catch(function (err) {
-      workspaceRoot = previous;
-      return { ok: false, error: err.message || '无法切换工作区' };
     }).finally(function () {
       workspaceChanging = false;
       loadSessionList2();
@@ -4659,14 +4166,18 @@
     // picker=1：内置选择器要浏览工作区外的目录（如 Termux 的 ~/storage/shared），
     // 服务端只在这个模式下放行绝对路径 —— 不带它会被「路径越出工作区范围」403，
     // 表现正是「选择目录时列表永远为空」。
-    fetch('/api/tree?depth=1&picker=1' + (rel ? '&path=' + encodeURIComponent(rel) : ''))
-      .then(function (r) { return r.json(); })
-      .then(function (data) {
+    api('/api/tree?depth=1&picker=1' + (rel ? '&path=' + encodeURIComponent(rel) : ''), { allowError: true })
+      .then(function (res) {
         // 迟到的响应不能覆盖已经切走的目录：用户在慢响应回来之前又点了别的目录，
         // 先发的请求后到 → 列表被拉回上一层，看起来就是「点了没反应」。
         // 只认最后一次请求的序号，早到的旧响应直接丢弃。
         if (picker.dataset.seq !== String(seq)) return;
-        if (data.error) { // 出错明确显示，不再静默渲染成「无子目录」
+        const data = (res.data && typeof res.data === 'object') ? res.data : {};
+        if (!res.ok && res.status === 0) {
+          render(message('读取失败：' + (data.error || '无法连接服务'), true), list);
+          return;
+        }
+        if (data.error || !res.ok) { // 出错明确显示，不再静默渲染成「无子目录」
           render(message(data.error || '浏览失败'), list);
           return;
         }
@@ -4706,9 +4217,6 @@
           render(rows, list);
         }
         draw();
-      }).catch(function (err) {
-        if (picker.dataset.seq !== String(seq)) return;
-        render(message('读取失败：' + (err?.message || '无法连接服务'), true), list);
       });
   }
 
@@ -5106,8 +4614,8 @@
           if (file.size > 20 * 1024 * 1024) throw new Error('单文件不能超过20MiB');
           const body = new FormData();
           body.append('file', file);
-          const res = await fetch('/api/upload_file', { method: 'POST', body: body });
-          const d = await res.json();
+          const res = await api('/api/upload_file', { method: 'POST', body: body });
+          const d = (res.data && typeof res.data === 'object') ? res.data : {};
           if (!sameComposer(snap)) continue;
           if (!res.ok || !d.ok || typeof d.staged_path !== 'string' || !d.staged_path) {
             throw new Error(d.error || '上传未返回有效附件路径');
@@ -5178,12 +4686,11 @@
       let path = staged.get(key) || f;
       const relative = !/^(?:[\\/]|[A-Za-z]:)/.test(f) && !f.split(/[\\/]/).includes('..');
       if (!staged.has(key) && !insideWorkspace(f) && !relative) {
-        const res = await fetch('/api/stage_file', {
+        const res = await api('/api/stage_file', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: f })
+          body: { path: f }
         });
-        const d = await res.json();
+        const d = (res.data && typeof res.data === 'object') ? res.data : {};
         if (!sameComposer(snap)) throw new Error('会话或工作区已切换，请重新发送');
         if (!res.ok || !d.ok || typeof d.staged_path !== 'string' || !d.staged_path) {
           throw new Error('文件暂存失败：' + (d.error || '无有效附件路径'));
@@ -5352,12 +4859,12 @@
     if (atData || atLoading) return;
     atLoading = true;
     Promise.all([
-      fetch('/api/skills').then(function (r) { return r.json(); }).catch(function () { return {}; }),
-      fetch('/api/builtin-plugins').then(function (r) { return r.json(); }).catch(function () { return {}; })
+      api('/api/skills'),
+      api('/api/builtin-plugins')
     ]).then(function (res) {
       atLoading = false;
-      const skills = ((res[0] || {}).items || []).filter(function (sk) { return sk.enabled; });
-      const builtins = ((res[1] || {}).items || []).filter(function (p) { return p.enabled; });
+      const skills = ((res[0].ok && res[0].data && res[0].data.items) || []).filter(function (sk) { return sk.enabled; });
+      const builtins = ((res[1].ok && res[1].data && res[1].data.items) || []).filter(function (p) { return p.enabled; });
       atData = {
         // 技能：显示名 display_name（缺省回退 name），简介 description
         skills: skills.map(function (sk) {
@@ -5649,19 +5156,19 @@
   }
   document.getElementById('more-add-file').addEventListener('click', function () {
     setMoreOpen(false);
-    fetch('/api/pick_file', { method: 'POST' })
-      .then(function (r) { return r.json().then(function (d) { return { status: r.status, data: d }; }); })
+    api('/api/pick_file', { method: 'POST', allowError: true })
       .then(function (res) {
-        if (res.status !== 200) { addError(res.data.error || '打开文件选择器失败'); return; }
-        if (res.data.builtin) {
+        if (!res.ok && res.status === 0) { openBuiltinPicker('', 'file', insertPickedFile); return; }
+        const d = res.data || {};
+        if (!res.ok) { addError(d.error || '打开文件选择器失败'); return; }
+        if (d.builtin) {
           // Linux/Termux 等：内置选择器（文件模式），起始目录由服务端按平台决定
-          openBuiltinPicker(res.data.start_path || '', 'file', insertPickedFile);
-        } else if (res.data.ok && res.data.path) {
-          insertPickedFile(res.data.path); // Windows 资源管理器对话框选中
+          openBuiltinPicker(d.start_path || '', 'file', insertPickedFile);
+        } else if (d.ok && d.path) {
+          insertPickedFile(d.path); // Windows 资源管理器对话框选中
         }
-        // res.data.ok === false：用户在系统对话框点了取消，无需任何动作
-      })
-      .catch(function () { openBuiltinPicker('', 'file', insertPickedFile); });
+        // d.ok === false：用户在系统对话框点了取消，无需任何动作
+      });
   });
 
   // 当前目录的文件：内置选择器（文件模式），起点 = 工作区根。
@@ -5679,12 +5186,12 @@
   // Skills和技能 二级菜单：每次展开都重新拉一次（刚建的技能能立刻出现）
   function renderMoreSkills() {
     Promise.all([
-      fetch('/api/skills').then(function (r) { return r.json(); }).catch(function () { return {}; }),
-      fetch('/api/builtin-plugins').then(function (r) { return r.json(); }).catch(function () { return {}; })
+      api('/api/skills'),
+      api('/api/builtin-plugins')
     ]).then(function (res) {
-      const skills = ((res[0] || {}).items || []).filter(function (sk) { return sk.enabled; });
+      const skills = ((res[0].ok && res[0].data && res[0].data.items) || []).filter(function (sk) { return sk.enabled; });
       // 内置插件（Plan 等）也在此列出：点击插入 @id（触发词）
-      const builtins = ((res[1] || {}).items || []).filter(function (p) { return p.enabled; })
+      const builtins = ((res[1].ok && res[1].data && res[1].data.items) || []).filter(function (p) { return p.enabled; })
         .map(function (p) {
           const tok = (Array.isArray(p.triggers) && p.triggers.length) ? p.triggers[0] : ('@' + p.id);
           return { name: p.name, desc: p.purpose || p.when_to_use || '', at: tok };
@@ -5803,32 +5310,33 @@
   const openSettingsBtn = $('#open-settings');
   document.getElementById('open-archived-btn')?.addEventListener('click', () => openSettingsToPage('archived'));
 
-  // 「任务完成通知」开关：读服务端当前偏好并回填；切换时写回并落盘 config/local.yaml。
-  function refreshNotifySwitch() {
-    var el = document.getElementById('settings-notify');
-    if (!el) return;
-    fetch('/api/notify').then(function (r) { return r.json(); }).then(function (d) {
-      el.checked = d.enabled !== false;
-    }).catch(function () { /* 读取失败保持原状 */ });
-  }
-  (function bindNotifySwitch() {
-    var el = document.getElementById('settings-notify');
-    if (!el) return;
-    el.addEventListener('change', function () {
-      var want = el.checked;
-      el.disabled = true;
-      fetch('/api/notify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: want })
-      }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
-        .then(function (res) {
-          if (!res.ok) { el.checked = !want; addError('通知设置保存失败：' + (res.d.error || '未知错误')); }
-        })
-        .catch(function () { el.checked = !want; addError('通知设置保存失败（服务不可达）'); })
-        .then(function () { el.disabled = false; });
-    });
-  })();
+  const settingsPages = window.CFGSettingsPages.create({
+    $,
+    h,
+    render,
+    Fragment: preact.Fragment,
+    api,
+    download,
+    CFGSettings,
+    settingsOverlay,
+    showBanner,
+    addInfo,
+    addError,
+    fmtTokens,
+    wsDisplayName,
+    showInlineMenu,
+    SidebarButton,
+    getSessionID: () => sessionID,
+    getModelChoices: () => modelChoices,
+    fetchModelChoices,
+    refreshThinkingSpec,
+    renderModelBtn,
+    renderModelPop,
+    loadSessionList,
+    applyDefaultThinkingSpec: spec => { defaultThinkingSpec = spec; },
+    setMcpFormSync: () => {}
+  });
+
   // 「思考强度档位（全局默认）」与单模型覆盖共用的 8 档定义（首字母大写）。
   const ALL_THINKING_STEPS = [
     { value: 'disable', label: 'Disable' },
@@ -5867,128 +5375,25 @@
     sync();
     return { node, get };
   }
-  function refreshThinkingLevelsForm() {
-    const bar = document.getElementById('thinking-levels-bar');
-    const result = document.getElementById('thinking-levels-result');
-    if (!bar) return;
-    api('/api/config').then(function (r) {
-      if (!r.ok) return;
-      const cfg = r.data || {};
-      const cur = Array.isArray(cfg.thinking_levels) ? cfg.thinking_levels : ['disable', 'low', 'medium', 'high', 'xhigh', 'max'];
-      bar.innerHTML = '';
-      const picker = buildThinkingLevelsPicker(cur, {
-        onChange: function (nextLevels) {
-          if (result) { result.textContent = '保存中…'; result.style.color = ''; }
-          api('/api/config', { method: 'POST', body: { thinking_levels: nextLevels } }).then(function (res) {
-            const d = res.data || {};
-            if (res.ok && d.ok) {
-              if (result) { result.textContent = '已保存（拉条已更新）'; result.style.color = 'var(--accent, #4c9aff)'; }
-              if (d.config && d.config.thinking) defaultThinkingSpec = d.config.thinking;
-              fetchModelChoices().then(function () {
-                refreshThinkingSpec();
-                renderModelBtn();
-                renderModelPop();
-              });
-            } else {
-              if (result) { result.textContent = d.error || '保存失败'; result.style.color = ''; }
-              showBanner('保存思考强度档位失败：' + (d.error || '未知错误'), 'error');
-            }
-          });
-        }
-      });
-      bar.appendChild(picker.node);
-    });
-  }
-  // 「工具调用轮数」卡片：回填服务端当前值，保存时 POST /api/config（热生效 + 落盘）。
-  function refreshMaxStepsForm() {
-    fetch('/api/config').then(function (r) { return r.json(); }).then(function (cfg) {
-      var el = document.getElementById('max-steps');
-      if (el) { el.value = cfg.max_steps > 0 ? cfg.max_steps : 500; }
-    }).catch(function () { /* 读取失败保持默认 */ });
-  }
-  (function bindMaxStepsForm() {
-    var btn = document.getElementById('max-steps-save');
-    if (!btn) return;
-    btn.addEventListener('click', function () {
-      var v = Math.max(1, Number(document.getElementById('max-steps').value) || 500);
-      var result = document.getElementById('max-steps-result');
-      btn.disabled = true;
-      if (result) { result.textContent = '保存中…'; result.style.color = ''; }
-      fetch('/api/config', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ max_steps: v })
-      }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
-        .then(function (res) {
-          if (result) {
-            if (res.ok) { result.textContent = '已保存'; result.style.color = 'var(--accent, #4c9aff)'; }
-            else { result.textContent = res.d.error || '保存失败'; result.style.color = ''; }
-          }
-          if (!res.ok) addError('轮数设置保存失败：' + (res.d.error || '未知错误'));
-        })
-        .catch(function () {
-          if (result) { result.textContent = '服务不可达'; result.style.color = ''; }
-          addError('轮数设置保存失败（服务不可达）');
-        })
-        .then(function () { btn.disabled = false; });
-    });
-  })();
-  // 「请求重试」卡片：回填服务端当前策略，保存时 POST /api/config（热生效 + 落盘）。
-  function refreshRetryForm() {
-    fetch('/api/config').then(function (r) { return r.json(); }).then(function (cfg) {
-      var a = document.getElementById('retry-attempts');
-      var m = document.getElementById('retry-mode');
-      var i = document.getElementById('retry-interval');
-      if (!a || !m || !i) return;
-      a.value = cfg.retry_max_attempts || 5;
-      m.value = cfg.retry_mode === 'fixed' ? 'fixed' : 'backoff';
-      i.value = cfg.retry_interval_sec > 0 ? cfg.retry_interval_sec : 1;
-    }).catch(function () { /* 读取失败保持默认 */ });
-  }
-  (function bindRetryForm() {
-    var btn = document.getElementById('retry-save');
-    if (!btn) return;
-    btn.addEventListener('click', function () {
-      var attempts = Math.max(1, Math.min(15, Number(document.getElementById('retry-attempts').value) || 5));
-      var interval = Math.max(1, Math.min(60, Number(document.getElementById('retry-interval').value) || 1));
-      var mode = document.getElementById('retry-mode').value;
-      var result = document.getElementById('retry-result');
-      btn.disabled = true;
-      if (result) { result.textContent = '保存中…'; result.style.color = ''; }
-      fetch('/api/config', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          retry_max_attempts: attempts,
-          retry_mode: mode,
-          retry_interval_sec: interval
-        })
-      }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
-        .then(function (res) {
-          if (result) {
-            if (res.ok) { result.textContent = '已保存'; result.style.color = 'var(--accent, #4c9aff)'; }
-            else { result.textContent = res.d.error || '保存失败'; result.style.color = ''; }
-          }
-          if (!res.ok) addError('重试设置保存失败：' + (res.d.error || '未知错误'));
-        })
-        .catch(function () {
-          if (result) { result.textContent = '服务不可达'; result.style.color = ''; }
-          addError('重试设置保存失败（服务不可达）');
-        })
-        .then(function () { btn.disabled = false; });
-    });
-  })();
+  const settingsGeneral = settingsPages.bind(buildThinkingLevelsPicker);
+  const renderMemories = settingsPages.renderMemories;
+  const openSkillEditor = settingsPages.openSkillEditor;
+  const closeSkillEditor = settingsPages.closeSkillEditor;
+  const renderSkills = settingsPages.renderSkills;
+  const renderMcpSettings = settingsPages.renderMcpSettings;
+  const renderBuiltinPlugins = settingsPages.renderBuiltinPlugins;
+
   openSettingsBtn.addEventListener('click', function () {
     // 常规页信息回填
-    fetch('/api/workspace').then(function (r) { return r.json(); }).then(function (d) {
+    api('/api/workspace').then(function (res) {
+      if (!res.ok) return;
+      var d = res.data || {};
       var el = document.getElementById('settings-workdir');
       if (el) { el.textContent = d.root || '--'; el.title = d.root || ''; }
     });
     var mEl = document.getElementById('settings-model');
     if (mEl) { mEl.textContent = modelName || model || '--'; mEl.title = model || ''; }
-    refreshNotifySwitch();
-    refreshRetryForm();
-    refreshMaxStepsForm();
-    refreshThinkingLevelsForm();
-    loadCostPanel();
+    settingsGeneral.refreshAllGeneral();
     settingsOverlay.classList.remove('leaving', 'hidden');
   });
   settingsOverlay.addEventListener('click', function (e) {
@@ -6225,10 +5630,7 @@
     }
   }
   function saveBg(patch) {
-    return fetch('/api/appearance', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch)
-    }).catch(function () {});
+    return api('/api/appearance', { method: 'POST', body: patch });
   }
   (function initBackground() {
     const pickBtn = document.getElementById('bg-pick');
@@ -6246,7 +5648,9 @@
     brightEl.value = bright; brightVal.textContent = bright + '%';
     applyBgFilters(blur, bright);
 
-    fetch('/api/appearance').then(function (r) { return r.json(); }).then(function (d) {
+    api('/api/appearance').then(function (res) {
+      if (!res.ok) return;
+      const d = res.data || {};
       if (typeof d.blur === 'number' && !localStorage.getItem('cf_bg_blur_touched')) {
         blur = d.blur; blurEl.value = blur; blurVal.textContent = blur + 'px'; applyBgFilters(blur, bright);
       }
@@ -6254,7 +5658,7 @@
         bright = d.brightness; brightEl.value = bright; brightVal.textContent = bright + '%'; applyBgFilters(blur, bright);
       }
       if (d.background_set) applyBgImage(true);
-    }).catch(function () {});
+    });
 
     // 模糊与亮度**共用**一个防抖定时器，且每次都提交**完整状态**（blur + brightness）。
     //
@@ -6292,9 +5696,10 @@
 
     pickBtn.addEventListener('click', function () {
       pickBtn.disabled = true;
-      fetch('/api/appearance/pick', { method: 'POST' })
-        .then(function (r) { return r.json(); })
-        .then(function (d) {
+      api('/api/appearance/pick', { method: 'POST', allowError: true })
+        .then(function (res) {
+          const d = res.data || {};
+          if (!res.ok) { addError(d.error || '选择背景图失败'); return; }
           if (d.error) { addError(d.error); return; }
           if (d.builtin) {
             // 内置选择器：Linux 桌面直接走；Termux 上是 termux-storage-get
@@ -6321,1721 +5726,39 @@
             return;
           }
         })
-        .catch(function (e) { addError('选择背景图失败：' + e); })
         .then(function () { pickBtn.disabled = false; });
     });
   })();
 
-  // ---------- 记忆管理页（当前工作区） ----------
-  function renderMemories(items) {
-    async function edit(item) {
-      const content = prompt('编辑记忆：', item.content)?.trim();
-      if (!content || content === item.content) return;
-      const res = await api('/api/memory', { method: 'PATCH', body: { id: item.id, content } });
-      if (res.ok && res.data.ok) renderMemories(res.data.items);
-      else addError('编辑失败：' + (res.data?.error || '未知错误'));
-    }
-    async function remove(item) {
-      const res = await api('/api/memory?id=' + encodeURIComponent(item.id), { method: 'DELETE' });
-      if (!res.ok || res.data.ok === false) addError('删除失败：' + (res.data?.error || '未知错误'));
-      else loadMemories();
-    }
-    render(items?.length ? items.map(item => h(CFGSettings.Memory, { key: item.id, item,
-      edit: () => edit(item), remove: () => remove(item) })) :
-      h('div', { class: 'mem-empty' }, '还没有记忆。对话中让 AI「记住…」，或用上方输入框手动添加。'), $('#mem-items'));
-  }
-  function loadMemories() {
-    fetch('/api/memory').then(function (r) { return r.json(); })
-      .then(function (d) { renderMemories(d.items || []); });
-  }
-  document.getElementById('mem-add').addEventListener('click', function () {
-    const inputEl = document.getElementById('mem-new');
-    const v = inputEl.value.trim();
-    if (!v) return;
-    fetch('/api/memory', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: v })
-    }).then(function (r) { return r.json(); }).then(function (d) {
-      if (d.ok) { inputEl.value = ''; renderMemories(d.items); }
-    });
+  // ---------- 设置各页（Memory/Skills/Cost/Doctor/Builtin/Subagents/Archived 已拆至 settings_pages.js） ----------
+  // ---------- 模型管理三栏（已拆至 models.js） ----------
+  const modelsCtl = window.CFGModels.create({
+    $,
+    h,
+    render,
+    Fragment: preact.Fragment,
+    api,
+    CFGApp,
+    showBanner,
+    buildThinkingLevelsPicker,
+    loadModels,
+    resetModelsCache: () => { modelsLoaded = false; }
   });
-  document.getElementById('mem-new').addEventListener('keydown', function (e) {
-    if (e.key === 'Enter') document.getElementById('mem-add').click();
-  });
-  // 进入记忆页时刷新
-  settingsOverlay.querySelectorAll('.nav-item[data-page="memory"]').forEach(function (n) {
-    n.addEventListener('click', loadMemories);
-  });
-
-  // ---------- 技能管理页 v2（分层展示 / 启停 / 导入导出 .zip / 删除） ----------
-  const skillScopeLabels = { workspace: '工作区', global: '全局', compat: '兼容', builtin: '内置' };
-  function renderSkills(items) {
-    render(items?.length ? items.map(skill => {
-      const scope = skill.scope || 'workspace';
-      const name = skill.name;
-      return h(CFGSettings.Skill, { key: scope + '/' + name, skill, scopeLabel: skillScopeLabels[scope] || scope,
-        edit: () => openSkillEditor(skill),
-        async toggle(enabled) {
-          const r = await api('/api/skills', { method: 'PATCH', body: { name, scope, enabled } });
-          if (r.ok && r.data.ok) return true;
-          showBanner('切换技能状态失败：' + (r.data.error || '未知错误'), 'error');
-          return false;
-        },
-        async remove() {
-          const r = await api('/api/skills?name=' + encodeURIComponent(name) + '&scope=' + encodeURIComponent(scope),
-            { method: 'DELETE' });
-          if (r.ok && r.data.ok) loadSkillsPage();
-          else showBanner('删除技能失败：' + (r.data.error || '未知错误'), 'error');
-        }
-      });
-    }) : h('div', { class: 'mem-empty' }, '当前还没有可用技能。可通过对话创建技能、点击右上角导入 .zip，或在工作区 .codeforge/skills/<名称>/SKILL.md 新增。'), $('#skill-items'));
-  }
-
-  function closeSkillEditor() {
-    const ed = document.getElementById('skill-editor');
-    if (!ed) return;
-    ed.classList.add('hidden');
-    render(null, ed);
-  }
-  function openSkillEditor(existing) {
-    const ed = document.getElementById('skill-editor');
-    if (!ed) return;
-    const isEdit = !!(existing && existing.name);
-    const scopeEl = document.getElementById('skill-import-scope');
-    const defScope = (existing && existing.scope) || (scopeEl && scopeEl.value) || 'workspace';
-    ed.classList.remove('hidden');
-    render(null, ed);
-    const refs = {};
-    const bind = key => el => { refs[key] = el; };
-    const field = (label, control) => h('label', { class: 'skill-editor-field' }, h('span', null, label), control);
-    const item = existing || {};
-    const input = (key, label, placeholder, value) => field(label, h('input', {
-      type: 'text', ref: bind(key), placeholder, value: value || '', disabled: key === 'nameInp' && isEdit
-    }));
-    render(h(preact.Fragment, null,
-      h('div', { class: 'skill-editor-grid' },
-        input('nameInp', '技能标识（name）', '例如 code-review（仅字母/数字/连字符）', item.name),
-        field('保存层级', h('select', { ref: bind('scopeSel'), disabled: isEdit, value: defScope === 'global' ? 'global' : 'workspace' },
-          h('option', { value: 'workspace' }, '工作区（workspace）'), h('option', { value: 'global' }, '全局（global）'))),
-        input('dispInp', '显示名', '可选中文显示名', item.display_name !== item.name ? item.display_name : ''),
-        input('trigInp', '触发词', '逗号分隔，如 审查, review', item.triggers?.join(', ')),
-        input('hintInp', '建议模型', '可选建议模型 ID', item.model_hint),
-        input('descInp', '描述', '一句话说明技能用途', item.description)),
-      field('技能正文（SKILL.md）', h('textarea', { ref: bind('bodyTa'), value: item.body || '',
-        placeholder: '编写技能正文（Markdown 指导步骤，支持 {{参数名}} 占位符）' })),
-      h('div', { class: 'skill-editor-actions' },
-        h('button', { type: 'button', class: 'btn', onClick: closeSkillEditor }, '取消'),
-        h('button', { type: 'button', class: 'btn btn-primary', ref: bind('saveBtn'), onClick: save },
-          isEdit ? '保存修改' : '创建技能'))), ed);
-    const { nameInp, scopeSel, dispInp, trigInp, hintInp, descInp, bodyTa, saveBtn } = refs;
-    function save() {
-      const name = nameInp.value.trim();
-      if (!name) { showBanner('请填写技能标识（name）', 'error'); nameInp.focus(); return; }
-      const triggers = trigInp.value.split(/[,，]/).map(function (x) { return x.trim(); }).filter(Boolean);
-      saveBtn.disabled = true;
-      api('/api/skills', {
-        method: 'POST',
-        body: {
-          name: name,
-          scope: scopeSel.value,
-          display_name: dispInp.value.trim(),
-          description: descInp.value.trim(),
-          triggers: triggers,
-          model_hint: hintInp.value.trim(),
-          enabled: isEdit ? !!existing.enabled : true,
-          body: bodyTa.value
-        }
-      }).then(function (r) {
-        const d = r.data || {};
-        if (r.ok && d.ok) {
-          showBanner((isEdit ? '已更新技能「' : '已创建技能「') + d.name + '」', 'info');
-          closeSkillEditor();
-          loadSkillsPage();
-        } else {
-          showBanner('保存技能失败：' + (d.error || '未知错误'), 'error');
-        }
-      }).then(function () { saveBtn.disabled = false; });
-    }
-    if (!isEdit) nameInp.focus(); else bodyTa.focus();
-  }
-  function loadSkillsPage() {
-    api('/api/skills').then(function (r) {
-      renderSkills((r.data && r.data.items) || []);
-    });
-  }
-  const skillNewBtn = document.getElementById('skill-new-btn');
-  if (skillNewBtn) skillNewBtn.addEventListener('click', function () { openSkillEditor(null); });
-  const skillImportBtn = document.getElementById('skill-import-btn');
-  const skillImportFile = document.getElementById('skill-import-file');
-  if (skillImportBtn && skillImportFile) {
-    skillImportBtn.addEventListener('click', function () { skillImportFile.value = ''; skillImportFile.click(); });
-    skillImportFile.addEventListener('change', function () {
-      const f = skillImportFile.files && skillImportFile.files[0];
-      if (!f) return;
-      const scopeEl = document.getElementById('skill-import-scope');
-      const scope = (scopeEl && scopeEl.value) || 'workspace';
-      const fd = new FormData();
-      fd.append('file', f);
-      fd.append('scope', scope);
-      api('/api/skills/import?scope=' + encodeURIComponent(scope), { method: 'POST', body: fd })
-        .then(function (r) {
-          const d = r.data || {};
-          if (r.ok && d.ok) {
-            showBanner('已导入技能「' + d.name + '」', 'info');
-            loadSkillsPage();
-          } else {
-            showBanner('导入技能失败：' + (d.error || '未知错误'), 'error');
-          }
-        });
-    });
-  }
-  settingsOverlay.querySelectorAll('.nav-item[data-page="skills"]').forEach(function (n) {
-    n.addEventListener('click', loadSkillsPage);
-  });
-
-  // ---------- 常规页：模型用量统计（/api/cost）与系统运行自检（/api/doctor） ----------
-  function buildCostTable(title, bucket) {
-    if (!bucket?.models?.length) return null;
-    function row(m, name) {
-      const cells = [name, Number(m.requests || 0), fmtTokens(m.input_tokens), fmtTokens(m.cached_tokens),
-        fmtTokens(m.output_tokens), Number(m.cache_hit_percent || 0).toFixed(1) + '%'];
-      return h('tr', { key: name }, cells.map(value => h('td', null, value)));
-    }
-    return h(preact.Fragment, null,
-      title && h('div', { class: 'cost-section-title' }, title),
-      h('div', { class: 'cost-table-wrap' }, h('table', { class: 'cost-table' },
-        h('thead', null, h('tr', null, ['模型', '请求', '输入', '缓存命中', '输出', '命中率'].map(t => h('th', null, t)))),
-        h('tbody', null, bucket.models.map(m => row(m, m.model_id || '-'))),
-        bucket.summary && h('tfoot', null, row(bucket.summary, '合计')))));
-  }
-  async function loadCostPanel() {
-    const box = $('#cost-summary');
-    if (!box) return;
-    const empty = text => h('div', { class: 'cost-empty' }, text);
-    render(empty('统计加载中…'), box);
-    const qs = sessionID ? ('?session_id=' + encodeURIComponent(sessionID)) : '';
-    const r = await api('/api/cost' + qs);
-    if (!r.ok) return render(empty('用量统计加载失败'), box);
-    const d = r.data || {};
-    const session = buildCostTable('当前会话', d.session);
-    const global = buildCostTable(session ? '全局累计' : '', d.global);
-    render(session || global ? [session, global] : empty('暂无持久化模型用量记录（完成一轮对话后自动记录）'), box);
-  }
-
-  async function runDoctorCheck() {
-    const box = $('#doctor-items');
-    if (!box) return;
-    const message = text => h('div', { class: 'cost-empty' }, text);
-    render(message('正在执行系统自检…'), box);
-    const r = await api('/api/doctor');
-    render(!r.ok ? message('自检请求失败，请确认服务正在运行') :
-      (r.data.checks || []).map(c => h('div', { key: c.name, class: 'diag-item' },
-        h('span', { class: 'diag-dot ' + (c.status || 'ok') }),
-        h('span', { class: 'diag-name' }, c.name), h('span', { class: 'diag-detail' }, c.detail))), box);
-  }
-
-  const costRefreshBtn = document.getElementById('cost-refresh');
-  if (costRefreshBtn) costRefreshBtn.addEventListener('click', loadCostPanel);
-  const doctorRunBtn = document.getElementById('doctor-run');
-  if (doctorRunBtn) doctorRunBtn.addEventListener('click', runDoctorCheck);
-  settingsOverlay.querySelectorAll('.nav-item[data-page="general"]').forEach(function (n) {
-    n.addEventListener('click', loadCostPanel);
-  });
-  // 进入设置 MCP 页时刷新列表
-  settingsOverlay.querySelectorAll('.nav-item[data-page="mcp"]').forEach(function (n) {
-    n.addEventListener('click', renderMcpSettings);
-  });
-
-  // ---------- 内置插件页：列表 + 滑块开关 ----------
-  // 只列一个列表：名称 / 用途 / 调用时机 + 滑块；拨动立即生效（注册/注销工具
-  // + 同步提示词注入）并持久化到 local.yaml。
-  async function renderBuiltinPlugins() {
-    const box = $('#builtin-items');
-    const empty = text => h('div', { class: 'mi-empty' }, text);
-    render(empty('加载中…'), box);
-    const [res] = await Promise.all([api('/api/builtin-plugins'), modelChoices.length || fetchModelChoices()]);
-    const items = res.data?.items || [];
-    render(!res.ok ? empty('插件列表加载失败，请确认服务正在运行') :
-      items.length ? items.map(plugin => h(CFGSettings.Builtin, {
-        key: plugin.id, plugin, choices: modelChoices || [],
-        async save(patch) {
-          const r = await api('/api/builtin-plugins', { method: 'PATCH', body: { id: plugin.id, ...patch } });
-          if (r.ok && r.data.ok) return true;
-          showBanner('保存插件设置失败：' + (r.data.error || '未知原因'), 'error');
-          return false;
-        }
-      })) : empty('没有可用的内置插件'), box);
-  }
-  settingsOverlay.querySelectorAll('.nav-item[data-page="builtin"]').forEach(function (n) {
-    n.addEventListener('click', renderBuiltinPlugins);
-  });
-
-  // ---------- 子智能体页：总开关 / 并发上限 / 能力限制 ----------
-  // 后端 /api/subagents 按指针语义做「部分更新」：这里永远只提交被改动的那一项，
-  // 避免用界面上的旧值覆盖用户刚在别处（如插件页）改过的开关。
-  // 总开关与「插件」页的内置插件开关是同一字段，两边切换都会立即互相体现。
-  function setSubagentNote(msg, ok) {
-    const el = document.getElementById('subagents-result');
-    if (!el) return;
-    el.className = 'settings-note' + (ok === true ? ' ok' : ok === false ? ' fail' : '');
-    el.textContent = msg || '';
-  }
-
-  // syncSubagentLocks 让界面反映真实的生效关系：
-  // 总开关关闭 → 其余项都无意义，置灰；总开关开启但禁写 → 删除开关无意义，置灰。
-  function syncSubagentLocks() {
-    const on = document.getElementById('sub-enabled');
-    if (!on) return;
-    const enabled = on.checked;
-    ['sub-max', 'sub-steps', 'sub-allow-write', 'sub-allow-delete', 'sub-allow-memory'].forEach(function (id) {
-      document.getElementById(id).disabled = !enabled;
-    });
-    if (enabled && !document.getElementById('sub-allow-write').checked) {
-      document.getElementById('sub-allow-delete').disabled = true;
-    }
-  }
-
-  // stepsLabel 把「0 = 跟随主循环」讲清楚。0 不是一个可以自己解释的数字，
-  // 光显示「0 步」会让人以为子智能体一步都不跑。
-  function stepsLabel(v, inheritVal) {
-    if (!v) return '跟随主循环（' + inheritVal + ' 步）';
-    return v + ' 步';
-  }
-
-  function applySubagentView(d) {
-    const cap = d.max_allowed || 5;
-    const max = d.max_concurrent || cap;
-    document.getElementById('sub-enabled').checked = d.enabled !== false;
-    const range = document.getElementById('sub-max');
-    range.max = cap;
-    range.value = max;
-    document.getElementById('sub-max-cap').textContent = cap;
-    document.getElementById('sub-max-val').textContent = max + ' 个';
-    // 步数上限：0 = 跟随主循环。滑条式的数字框留 min=0，让人能调回「跟随」。
-    const eff = Number(d.steps_effective) || 0;
-    const inheritVal = document.getElementById('sub-steps-inherit-val');
-    if (inheritVal) inheritVal.textContent = eff;
-    const stepsCap = Number(d.max_steps_allowed) || 60;
-    const steps = document.getElementById('sub-steps');
-    steps.max = stepsCap;
-    steps.value = Number(d.max_steps) || 0;
-    document.getElementById('sub-steps-val').textContent = stepsLabel(steps.value, eff);
-    document.getElementById('sub-allow-write').checked = d.allow_write !== false;
-    document.getElementById('sub-allow-delete').checked = d.allow_delete !== false;
-    document.getElementById('sub-allow-memory').checked = d.allow_memory !== false;
-    syncSubagentLocks();
-  }
-
-  function loadSubagentSettings() {
-    if (!document.getElementById('sub-enabled')) return;
-    setSubagentNote('加载中…');
-    fetch('/api/subagents').then(function (r) { return r.json(); }).then(function (d) {
-      applySubagentView(d);
-      setSubagentNote('');
-    }).catch(function () {
-      setSubagentNote('子智能体设置加载失败，请确认服务正在运行', false);
-    });
-  }
-
-  // postSubagentSetting 提交一项改动；成功后用服务端回传的设置整体重绘（含越界收敛后的值）。
-  function postSubagentSetting(patch, okMsg) {
-    setSubagentNote('保存中…');
-    return fetch('/api/subagents', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch)
-    }).then(function (r) {
-      return r.json().then(function (d) { return { ok: r.ok, d: d }; });
-    }).then(function (res) {
-      if (!res.ok) {
-        setSubagentNote('保存失败：' + (res.d.error || '未知错误'), false);
-        return false;
-      }
-      if (res.d.settings) applySubagentView(res.d.settings);
-      setSubagentNote(okMsg || '已保存', true);
-      return true;
-    }).catch(function () {
-      setSubagentNote('保存失败（服务不可达）', false);
-      return false;
-    });
-  }
-
-  (function bindSubagentSettings() {
-    const on = document.getElementById('sub-enabled');
-    if (!on) return;
-
-    on.addEventListener('change', function () {
-      const want = on.checked;
-      on.disabled = true;
-      postSubagentSetting({ enabled: want }, want ? '已启用多智能体协作' : '已关闭多智能体协作')
-        .then(function (ok) { if (!ok) on.checked = !want; syncSubagentLocks(); });
-    });
-
-    const range = document.getElementById('sub-max');
-    const val = document.getElementById('sub-max-val');
-    range.addEventListener('input', function () { val.textContent = range.value + ' 个'; });
-    range.addEventListener('change', function () {
-      postSubagentSetting({ max_concurrent: Number(range.value) }, '并发上限已设为 ' + range.value + ' 个')
-        .then(function (ok) { if (!ok) loadSubagentSettings(); });
-    });
-
-    // 单任务步数上限：0 = 跟随主循环。数字框在 input 时先本地回显（打字手感），
-    // change 时才提交；失败一律重拉服务端视图，避免界面留着没存上的值。
-    const steps = document.getElementById('sub-steps');
-    const stepsVal = document.getElementById('sub-steps-val');
-    const effNow = function () {
-      return Number(document.getElementById('sub-steps-inherit-val').textContent) || 0;
-    };
-    steps.addEventListener('input', function () {
-      stepsVal.textContent = stepsLabel(Number(steps.value) || 0, effNow());
-    });
-    steps.addEventListener('change', function () {
-      const raw = Number(steps.value);
-      const n = isFinite(raw) && raw > 0 ? Math.floor(raw) : 0; // 空/非法/负数 → 0（跟随）
-      steps.value = n;
-      const msg = n ? '单任务步数上限已设为 ' + n + ' 步' : '已改为跟随主循环的步数上限';
-      postSubagentSetting({ max_steps: n }, msg)
-        .then(function (ok) { if (!ok) loadSubagentSettings(); });
-    });
-
-    [['sub-allow-write', 'allow_write', '写入文件'],
-     ['sub-allow-delete', 'allow_delete', '删除文件'],
-     ['sub-allow-memory', 'allow_memory', '写入记忆']].forEach(function (pair) {
-      const el = document.getElementById(pair[0]);
-      el.addEventListener('change', function () {
-        const patch = {};
-        patch[pair[1]] = el.checked;
-        postSubagentSetting(patch, (el.checked ? '已允许子智能体' : '已禁止子智能体') + pair[2])
-          .then(function (ok) { if (!ok) el.checked = !el.checked; syncSubagentLocks(); });
-      });
-    });
-  })();
-  settingsOverlay.querySelectorAll('.nav-item[data-page="subagents"]').forEach(function (n) {
-    n.addEventListener('click', loadSubagentSettings);
-  });
-
-  // ---------- 归档管理页：查看 / 恢复 / 永久删除 ----------
-  function fmtArchDays(at) {
-    if (!at) return '';
-    const days = Math.floor((Date.now() / 1000 - at) / 86400);
-    return days <= 0 ? '今天归档' : '已归档 ' + days + ' 天（满 10 天自动删除）';
-  }
-  // 单条已归档会话的行（三点：恢复到侧栏 / 永久删除）
-  function archSessionRow(s) {
-    function menu(dots) {
-      showInlineMenu(dots, [
-        { label: '恢复到侧栏', fn: function () {
-          fetch('/api/sessions', {
-            method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: s.id, archived: false })
-          }).then(function () { loadArchived(); loadSessionList(); });
-        } },
-        // ⚠️ 必须带 confirmDelete：这是**永久**删除，删掉就没了。
-        // 侧栏 ⋯ 的同名操作（renderSessions）一直有二次确认，归档页这条漏了 ——
-        // 同一个不可逆操作，两处保护等级不一致，归档页一点就没（2026-09 审计发现）。
-        { label: '永久删除', danger: true, confirmDelete: true, fn: function () {
-          fetch('/api/sessions?id=' + encodeURIComponent(s.id), { method: 'DELETE' })
-            .then(function () { loadArchived(); loadSessionList(); });
-        } },
-      ]);
-    }
-    return h('div', { class: 'arch-item', key: s.id },
-      h('div', { class: 'arch-main' }, h('div', { class: 'arch-title' }, s.title || '未命名会话'),
-        h('div', { class: 'arch-meta' }, (s.message_count || 0) + ' 条消息')),
-      h('span', { class: 'arch-days' }, fmtArchDays(s.archived_at)),
-      h(SidebarButton, { title: '操作', dots: true, onClick: menu }));
-  }
-  // 恢复整个项目：把该项目下全部已归档会话一次性恢复。
-  // 与侧栏 ⋯ 的「归档」（一次点掉整组）对称 —— 否则归档是一步、恢复是 N 步。
-  function restoreWorkspace(ws, n) {
-    fetch('/api/workspaces', {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspace: ws, archive: false })
-    }).then(function (r) {
-      if (!r.ok) { addError('恢复项目失败，请重试'); return; }
-      addInfo('已把 ' + (n ? n + ' 条' : '') + '会话恢复到侧栏');
-      loadArchived();
-      loadSessionList();
-    }).catch(function () { addError('恢复项目失败（服务不可达）'); });
-  }
-  // 归档页：按项目分组渲染，组头带「恢复整个项目」
-  function renderArchived(items) {
-    const box = document.getElementById('archived-items');
-    if (!items?.length) return render(h('div', { class: 'arch-empty' }, '没有已归档的会话。'), box);
-    const groups = new Map();
-    items.forEach(function (s) {
-      const k = s.workspace || '';
-      if (!groups.has(k)) groups.set(k, []);
-      groups.get(k).push(s);
-    });
-    render(Array.from(groups, ([ws, list]) => h('div', { key: ws, class: 'arch-group' },
-      h('div', { class: 'arch-group-head' },
-        h('span', { class: 'arch-group-name', title: ws || '新项目' }, wsDisplayName(ws, list[0] && list[0].workspace_name)),
-        h('span', { class: 'arch-group-count' }, list.length + ' 条会话'),
-        h('button', { type: 'button', class: 'arch-group-restore', title: '把该项目下全部已归档会话一次性恢复到侧栏',
-          onClick: () => restoreWorkspace(ws, list.length) }, '恢复整个项目')),
-      list.map(archSessionRow))), box);
-  }
-  function loadArchived() {
-    fetch('/api/sessions?archived=1').then(function (r) { return r.json(); })
-      .then(function (d) { renderArchived(d.items || []); });
-  }
-  settingsOverlay.querySelectorAll('.nav-item[data-page="archived"]').forEach(function (n) {
-    n.addEventListener('click', loadArchived);
-  });
-  // ---------- 模型管理：供应商 ▸ 模型 ▸ 详情 三栏 ----------
-  //
-  // 自供应商机制引入后，连接信息（Base URL / 协议 / 密钥）只在「供应商」上维护
-  // 一份，模型条目只留 id 与显示名。旧版三个子 Tab（模型列表 / 供应商管理 /
-  // 添加模型）各自成页、同一份数据三处重复渲染，已整体重排为单页三栏：
-  //   · 栏 1 供应商（含「全部模型」与「未归属供应商」伪分组）
-  //   · 栏 2 所选分组的模型列表（行只留「设为当前」，编辑在右栏；支持多选批量）
-  //   · 栏 3 选中对象详情：模型表单 / 供应商连接信息 / 新增表单
-  // 窄屏（app.css 的 820px 断点）三栏收成单栏下钻，用 #m3 上的 show-* 类切换。
-
-  function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
-  function el(tag, cls, text) {
-    var e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text !== undefined && text !== null) e.textContent = text;
-    return e;
-  }
-  function button(text, cls, fn) {
-    var b = el('button', cls, text);
-    b.type = 'button';
-    if (fn) b.addEventListener('click', fn);
-    return b;
-  }
-  function mkInput(type, value, placeholder) {
-    var i = el('input');
-    i.type = type;
-    if (value) i.value = value;
-    if (placeholder) i.placeholder = placeholder;
-    return i;
-  }
-  function field(label, control, wide = false, ref) {
-    return h('label', { class: 'f-field' + (wide ? ' wide' : ''), ref }, h('span', null, label), control);
-  }
-
-  // Dedicated host for controls with an independent lifecycle (keys, preset buttons, context).
-  function controlHost(node) {
-    return h('span', { style: { display: 'contents' }, ref: host => { if (host) host.appendChild(node); } });
-  }
-
-  function protocolSelect(ref, current) {
-    return h('select', { ref, value: current === 'anthropic' ? 'anthropic' : 'openai' },
-      h('option', { value: 'openai' }, 'OpenAI'), h('option', { value: 'anthropic' }, 'Anthropic'));
-  }
-
-  function modelLimits(ctxIn, ctxOut, vision, video, rpm, ref) {
-    return h(preact.Fragment, null,
-      h('div', { class: 'ctx-pair' }, field('上下文 · 输入', controlHost(ctxIn.node)),
-        field('上下文 · 输出', controlHost(ctxOut.node))),
-      field('图片能力', controlHost(vision.node)), field('视频能力', controlHost(video.node)),
-      field('每分钟请求上限（RPM）', h('input', {
-        type: 'number', ref, value: rpm > 0 ? String(rpm) : '', placeholder: '留空或 0 = 不限制'
-      })));
-  }
-
-  function fmtCtx(n) {
-    n = Number(n) || 0;
-    if (n >= 1000000) return (n / 1000000).toFixed(2).replace(/\.?0+$/, '') + 'M';
-    if (n >= 1000) return Math.round(n / 1000) + 'K';
-    return String(n);
-  }
-  function fmtCtxSlot(n) {
-    n = Number(n) || 0;
-    if (n >= 1048576 && n % 1048576 === 0) return (n / 1048576) + 'M';
-    if (n >= 1024 && n % 1024 === 0) return (n / 1024) + 'K';
-    return String(n);
-  }
-  function setNote(node, ok, msg) {
-    if (!node) return;
-    node.className = 'note' + (ok === true ? ' ok' : ok === false ? ' fail' : '');
-    node.textContent = msg || '';
-  }
-  // 统一 API：JSON 解包。网络异常返回 {ok:false,...} 而不是 reject ——
-  // 调用点全是「拿 d.error 显示到 note」，reject 会让每个调用点多一段 catch。
-  function api(url, opts) {
-    opts = opts || {};
-    if (opts.body && typeof opts.body !== 'string' && !(typeof FormData !== 'undefined' && opts.body instanceof FormData)) {
-      opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
-      opts.body = JSON.stringify(opts.body);
-    }
-    function unpack(r) {
-      return r.text().then(function (t) {
-        var data = {};
-        try { data = t ? JSON.parse(t) : {}; } catch (e) { data = { error: t.slice(0, 300) }; }
-        return { ok: r.ok, status: r.status, data: data };
-      });
-    }
-    return fetch(url, opts).then(function (r) {
-      // 服务重启会换令牌：第一次请求可能带着旧 Cookie 拿到 401，
-      // 而服务端已在 401 响应里把新 Cookie 带回来了 —— 重试一次即可自愈，
-      // 不必让用户手动刷新页面。
-      if (r.status === 401) return fetch(url, opts).then(unpack);
-      return unpack(r);
-    }).catch(function (e) {
-      return { ok: false, status: 0, data: { error: '服务不可达：' + e } };
-    });
-  }
-
-  var ALL = '__all__';       // 「全部模型」伪分组
-  var modelsCache = [];      // 最近一次 /api/models/list 的脱敏模型列表
-  var providersCache = [];   // 同上，供应商列表
-  var activeModelId = '';    // 当前生效模型 id
-  var provSel = ALL;         // 当前选中的分组：ALL | ''（未归属）| provider id
-  var provNameFilter = '';
-  var modelNameFilter = '';
-  var modelSel = '';         // 详情栏当前打开的模型 id
-  var detailMode = '';       // '' | 'model' | 'newmodel' | 'provider'
-
-  var CTX_PRESETS_IN = [1048576, 524288, 262144, 131072]; // 1M / 512K / 256K / 128K
-  var CTX_PRESETS_OUT = [393216, 262144, 131072];         // 384K / 256K / 128K
-
-  function loadLibrary() {
-    return api('/api/models/list').then(function (res) {
-      var d = res.data || {};
-      modelsCache = d.models || [];
-      providersCache = d.providers || [];
-      activeModelId = d.active || '';
-      return d;
-    });
-  }
-  function findProvider(id) {
-    for (var i = 0; i < providersCache.length; i++) {
-      if (providersCache[i].id === id) return providersCache[i];
-    }
-    return null;
-  }
-  function modelsOfProvider(pid) {
-    return modelsCache.filter(function (m) { return (m.provider_id || '') === pid; });
-  }
-  function providerKeyLabel(p) {
-    if (!p) return '未设置';
-    if (p.key_source === 'env') return p.key_name ? ('环境变量 ' + p.key_name) : '未设置环境变量';
-    if (p.key_plain) return p.key_plain;
-    return p.key_set ? '已保存（留空保持不变）' : '未设置';
-  }
-  function m3Show(pane) { // 'prov' | 'models' | 'detail' —— 仅窄屏生效
-    var m3 = $('#m3');
-    if (!m3) return;
-    m3.classList.toggle('show-prov', pane === 'prov');
-    m3.classList.toggle('show-models', pane === 'models');
-    m3.classList.toggle('show-detail', pane === 'detail');
-  }
-
-  /* ---------- 上下文档位选择器 ---------- */
-  function buildCtxPicker(current, presets, fallback) {
-    const node = el('span', 'ctx-pick');
-    let value = String(Number(current) || fallback);
-    function update(next) {
-      value = next;
-      render(h(preact.Fragment, null,
-        h('input', { type: 'number', class: 'ctx-num', value, onInput: e => update(e.currentTarget.value) }),
-        h('span', { class: 'ctx-chips' }, presets.map(v => h('button', {
-          key: v, type: 'button', class: 'ctx-chip' + (Number(value) === v ? ' on' : ''),
-          'data-v': v, title: fmtCtxSlot(v) + ' = ' + v + ' tokens', onClick: () => update(String(v))
-        }, fmtCtxSlot(v))))), node);
-    }
-    update(value);
-    return { node, value: () => Number(value) || fallback, set: v => update(String(Number(v) || fallback)) };
-  }
-
-  /* ---------- 多模态三态分段 ---------- */
-  function buildCapSeg(which, value, batch = false) {
-    const node = el('div', 'key-seg cap');
-    const choices = [['unset', '不声明', null], ['yes', '支持', true], ['no', '不支持', false]];
-    if (batch) choices.unshift(['keep', '不修改', undefined]);
-    let state = batch ? undefined : value ?? null;
-    function select(next) {
-      state = next;
-      render(choices.map(([id, text, option]) => h('button', {
-        key: id, type: 'button', 'data-cap': id, 'aria-pressed': String(state === option),
-        class: state === option ? 'active' : '', onClick: () => select(option)
-      }, text)), node);
-    }
-    select(state);
-    return { node, get: () => state };
-  }
-
-  /* ---------- 密钥控件（供应商表单 / 未归属条目） ---------- */
-  function buildKeyControl(p) {
-    const node = el('div', 'key-row');
-    let src = p?.key_source === 'plain' ? 'plain' : 'env';
-    let envIn, plainIn, visible = false, touched = false;
-    function mode(id, label) {
-      return h('button', { type: 'button', class: src === id ? 'active' : '', 'aria-pressed': String(src === id),
-        onClick: () => {
-          if (id === src) return;
-          src = id;
-          touched = true;
-          visible = false;
-          draw();
-        } }, label);
-    }
-    function draw() {
-      const hasKey = !!(plainIn ? plainIn.value : p?.key_plain);
-      if (!hasKey) visible = false;
-      render([
-        h('div', { class: 'key-seg' }, mode('env', '环境变量'), mode('plain', '明文密钥')),
-        h('input', { type: 'text', hidden: src !== 'env', ref: e => { envIn = e; },
-          placeholder: '变量名，如 CODEFORGE_API_KEY', onInput: () => { touched = true; } }),
-        h('span', { class: 'key-eye-wrap', hidden: src !== 'plain' },
-          h('input', { type: visible ? 'text' : 'password', ref: e => { plainIn = e; }, autoComplete: 'off',
-            placeholder: p?.key_set && !p.key_plain ? '已保存（留空保持不变）' : 'sk-... 或 ${VAR}',
-            onInput: () => { touched = true; draw(); } }),
-          h('button', { type: 'button', class: 'key-eye', hidden: !hasKey,
-            onClick: () => { visible = !visible; draw(); } }, visible ? '隐藏' : '显示'))
-      ], node);
-    }
-    draw();
-    envIn.value = p?.key_name || '';
-    plainIn.value = p?.key_plain || '';
-    return {
-      node,
-      resetForProvider(variable) {
-        plainIn.value = '';
-        envIn.value = variable;
-        touched = true;
-        visible = false;
-        draw();
-      },
-      source: () => src, name: () => envIn.value.trim(), value: () => plainIn.value, touched: () => touched
-    };
-  }
-
-  /* ---------- 栏 1：供应商列表 ---------- */
-  function ProviderRow({ id, label, count, sub, disabled, manageable }) {
-    const active = provSel === id;
-    function choose() {
-      provSel = id;
-      modelSel = '';
-      renderProvSide();
-      renderModelList();
-      renderDetailEmpty();
-      m3Show('models');
-    }
-    return h('div', { class: 'prov-item' + (active ? ' active' : '') },
-      h('button', { type: 'button', class: 'prov-select', 'aria-current': active ? 'true' : null, onClick: choose },
-        h('span', { class: 'pv-dot' + (disabled ? ' off' : '') }),
-        h('span', { class: 'pv-name', title: sub }, label), h('span', { class: 'pv-cnt' }, count)),
-      manageable && h('button', { type: 'button', class: 'pv-gear', title: '编辑供应商连接信息',
-        'aria-label': '编辑供应商 ' + label, onClick: () => openProviderDetail(id) }, '编辑'));
-  }
-
-  function renderProvSide() {
-    const box = $('#m-prov-list');
-    if (!box) return;
-    const q = provNameFilter.trim().toLowerCase();
-    const rows = [];
-    function provItem(id, label, count, opts = {}) {
-      if (q && !label.toLowerCase().includes(q) && !(opts.sub || '').toLowerCase().includes(q)) return;
-      rows.push(h(ProviderRow, { key: id, id, label, count, ...opts }));
-    }
-    provItem(ALL, '全部模型', modelsCache.length);
-    const unattached = modelsOfProvider('');
-    if (unattached.length) provItem('', '未归属供应商', unattached.length, { sub: '各条目自带连接信息', disabled: true });
-    for (const p of providersCache) {
-      provItem(p.id, p.name || p.id, modelsOfProvider(p.id).length, {
-        disabled: p.disabled, sub: p.base_url, manageable: true
-      });
-    }
-    render(rows.length ? rows : h('div', { class: 'list-empty' }, q ? '没有匹配的供应商' : '还没有供应商'), box);
-  }
-
-  /* ---------- 栏 2：模型列表 ---------- */
-  function currentGroupModels() {
-    if (provSel === ALL) return modelsCache.slice();
-    return modelsCache.filter(function (m) { return (m.provider_id || '') === provSel; });
-  }
-
-  function renderModelList() {
-    var box = $('#m-model-list');
-    if (!box) return;
-
-
-    // 头部：当前分组标题 + 计数
-    var title = '全部模型', sub = '';
-    if (provSel === ALL) {
-      var provCount = providersCache.length;
-      sub = modelsCache.length + ' 个模型 · 来自 ' + provCount + ' 个供应商与 ' +
-        modelsOfProvider('').length + ' 条未归属条目';
-    } else if (provSel === '') {
-      title = '未归属供应商';
-      sub = '连接信息写在各条目上';
-    } else {
-      var p = findProvider(provSel);
-      title = p ? (p.name || p.id) : '供应商';
-      if (p) sub = p.base_url + (p.disabled ? ' · 已停用' : '');
-    }
-    $('#m-main-title').textContent = title;
-    $('#m-main-sub').textContent = sub;
-    var discBtn = $('#m-disc');
-    discBtn.disabled = !(provSel && provSel !== ALL && findProvider(provSel));
-    discBtn.title = discBtn.disabled ? '先选中一个供应商，再获取其上游模型列表' : '向该供应商上游请求模型列表';
-
-    var list = currentGroupModels();
-    var q = modelNameFilter.trim().toLowerCase();
-    if (q) {
-      list = list.filter(function (m) {
-        return (m.id || '').toLowerCase().indexOf(q) >= 0 ||
-          (m.name || '').toLowerCase().indexOf(q) >= 0;
-      });
-    }
-    // 当前生效模型排最前
-    list.sort(function (a, b) {
-      var aa = a.id === activeModelId ? 0 : 1;
-      var bb = b.id === activeModelId ? 0 : 1;
-      return aa - bb;
-    });
-
-    lastListIds = list.map(function (m) { return m.id; });
-
-    render(list.length ? list.map(m => h(ModelRow, { key: m.id, model: m })) :
-      h('div', { class: 'list-empty' }, q ? '没有匹配的模型' :
-        (modelsCache.length ? '该分组下没有模型' : '还没有模型：点右上角「＋ 添加模型」新建')), box);
-    batchSyncBar();
-  }
-
-  function ModelRow({ model: m }) {
-    const current = m.id === activeModelId;
-    const checked = batchMode && !!batchSel[m.id];
-    function select() {
-      if (!batchMode) return openModelDetail(m.id);
-      if (checked) delete batchSel[m.id]; else batchSel[m.id] = true;
-      renderModelList();
-    }
-    const badge = (cls, text) => h('span', { class: cls }, text);
-    const provider = m.provider_id && findProvider(m.provider_id);
-    let meta = m.id + ' · 上下文 ' + fmtCtx(m.ctx_in) + ' / ' + fmtCtx(m.ctx_out);
-    if (m.rpm > 0) meta += ' · 限 ' + m.rpm + ' RPM';
-    if (provSel === ALL) meta += ' · ' + (provider ? provider.name || m.provider_id : '未归属');
-    return h('div', { class: 'mrow' + (batchMode ? ' batch' : m.id === modelSel ? ' active' : '') +
-      (checked ? ' sel' : ''), onClick: select },
-      batchMode && h('input', { type: 'checkbox', class: 'row-check', checked,
-        'aria-label': m.name || m.id, onClick: e => e.stopPropagation(), onChange: select }),
-      h('div', { class: 'mrow-main' },
-        h('div', { class: 'mrow-name' }, m.name || m.id,
-          current && badge('badge accent', '当前'), m.vision === true && badge('badge ok', '图'),
-          m.video === true && badge('badge ok', '视频')),
-        h('div', { class: 'mrow-id' }, meta)),
-      h('div', { class: 'mrow-side' }, badge('badge ' + (m.key_set ? 'ok' : 'err'), m.key_set ? '密钥✓' : '无密钥'),
-        !current && h('button', { type: 'button', class: 'btn small',
-          onClick: e => { e.stopPropagation(); applyModel(m.id); } }, '设为当前')));
-  }
-
-  /* ---------- 批量管理（中间栏） ---------- */
-  var batchMode = false;
-  var batchSel = {};
-  var batchPanelKind = '';
-  var lastListIds = [];
-
-  function batchSelectedIds() {
-    return Object.keys(batchSel).filter(function (id) {
-      return modelsCache.some(function (m) { return m.id === id; });
-    });
-  }
-  function batchSyncBar() {
-    if (batchPanelKind === 'del') renderBatchDelete($('#m-batch-panel'));
-    var ids = batchSelectedIds();
-    var cnt = $('#m-batch-count');
-    if (cnt) cnt.textContent = '已选 ' + ids.length + ' 项';
-    var all = $('#m-batch-all');
-    if (all) all.checked = lastListIds.length > 0 && lastListIds.every(function (id) { return !!batchSel[id]; });
-  }
-  function setBatchMode(on) {
-    batchMode = on;
-    batchSel = {};
-    batchPanelKind = '';
-    var btn = $('#m-batch');
-    btn.setAttribute('aria-pressed', String(on));
-    btn.textContent = on ? '退出批量' : '批量管理';
-    $('#m-batch-bar').classList.toggle('hidden', !on);
-    $('#m-batch-panel').classList.add('hidden');
-    render(null, $('#m-batch-panel'));
-    renderModelList();
-    batchSyncBar();
-  }
-
-  /* 批量 patch → 单条保存载荷。未指明的字段沿用条目现值：
-     vision/video 只有 true/false 才下发（null/未改 = 不声明），
-     与编辑表单的省略语义一致。 */
-  function batchBodyFor(m, patch) {
-    var body = {
-      name: m.name || m.id,
-      id: m.id,
-      model: m.id,
-      ctx_in: patch.ctx_in !== undefined ? patch.ctx_in : (m.ctx_in || 0),
-      ctx_out: patch.ctx_out !== undefined ? patch.ctx_out : (m.ctx_out || 0),
-      rpm: patch.rpm !== undefined ? patch.rpm : Math.max(0, m.rpm || 0),
-      thinking_levels: Array.isArray(m.thinking_levels) ? m.thinking_levels : []
-    };
-    var vis = patch.vision !== undefined ? patch.vision : m.vision;
-    var vid = patch.video !== undefined ? patch.video : m.video;
-    if (vis === true || vis === false) body.vision = vis;
-    if (vid === true || vid === false) body.video = vid;
-    if (m.provider_id) {
-      body.provider_id = m.provider_id;
-      body.protocol = '';
-      body.inherit_key = true;
-    } else {
-      body.provider_id = '';
-      body.base_url = m.base_url || '';
-      body.protocol = m.protocol || 'openai';
-      body.key_source = m.key_source || 'env';
-      body.key_name = m.key_name || '';
-    }
-    return body;
-  }
-
-  function batchApply(patch, noteEl) {
-    var ids = batchSelectedIds();
-    if (!ids.length) { setNote(noteEl, false, '先勾选要修改的模型'); return Promise.resolve(); }
-    var done = 0, fail = 0;
-    setNote(noteEl, null, '应用中 0/' + ids.length + '…');
-    var chain = Promise.resolve();
-    ids.forEach(function (id) {
-      chain = chain.then(function () {
-        var m = modelsCache.filter(function (x) { return x.id === id; })[0];
-        if (!m) return null;
-        return api('/api/models/save', { method: 'POST', body: batchBodyFor(m, patch) }).then(function (res) {
-          done++;
-          if (!res.data.ok) fail++;
-          setNote(noteEl, null, '应用中 ' + done + '/' + ids.length + '…');
-        });
-      });
-    });
-    return chain.then(function () {
-      var ok = ids.length - fail;
-      setNote(noteEl, fail ? false : true, fail
-        ? ('完成：成功 ' + ok + ' 个，失败 ' + fail + ' 个')
-        : ('已更新 ' + ok + ' 个模型'));
-      showBanner(fail ? ('批量保存：成功 ' + ok + ' 个，失败 ' + fail + ' 个')
-        : ('已更新 ' + ok + ' 个模型'), fail ? 'error' : undefined);
-      return refreshModelViews();
-    });
-  }
-
-  function batchDelete(noteEl) {
-    var ids = batchSelectedIds();
-    if (!ids.length) { setNote(noteEl, false, '先勾选要删除的模型'); return; }
-    var done = 0, fail = 0;
-    setNote(noteEl, null, '删除中 0/' + ids.length + '…');
-    var chain = Promise.resolve();
-    ids.forEach(function (id) {
-      chain = chain.then(function () {
-        return api('/api/models/delete', { method: 'POST', body: { model: id } }).then(function (res) {
-          done++;
-          if (!res.data.ok) fail++;
-          setNote(noteEl, null, '删除中 ' + done + '/' + ids.length + '…');
-        });
-      });
-    });
-    chain.then(function () {
-      var ok = ids.length - fail;
-      setNote(noteEl, fail ? false : true, fail
-        ? ('完成：成功 ' + ok + ' 个，失败 ' + fail + ' 个')
-        : ('已删除 ' + ok + ' 个模型'));
-      showBanner(fail ? ('批量删除：成功 ' + ok + ' 个，失败 ' + fail + ' 个')
-        : ('已删除 ' + ok + ' 个模型'), fail ? 'error' : undefined);
-      ids.forEach(function (id) { delete batchSel[id]; });
-      if (ids.indexOf(modelSel) >= 0) { detailMode = ''; renderDetailEmpty(); }
-      refreshModelViews();
-    });
-  }
-
-  /* 四态能力分段（批量用：默认「不修改」） */
-  function buildCapSeg4() {
-    return buildCapSeg('batch', undefined, true);
-  }
-
-  function batchChips(presets, target) {
-    return h('span', { class: 'bp-chips' }, presets.map(v => h('button', {
-      type: 'button', class: 'ctx-chip', title: v + ' tokens', onClick: () => { target().value = String(v); }
-    }, fmtCtxSlot(v))));
-  }
-
-  function toggleBatchPanel(kind) {
-    const panel = $('#m-batch-panel');
-    batchPanelKind = batchPanelKind === kind ? '' : kind;
-    panel.classList.toggle('hidden', !batchPanelKind);
-    render(null, panel);
-    if (!batchPanelKind) return;
-
-    let note, rpmIn;
-    const controls = [];
-    const row = (label, ...children) => h('div', { class: 'bp-row' }, h('span', { class: 'bp-label' }, label), children);
-    const number = (ref, placeholder) => h('input', { type: 'number', ref, placeholder });
-    let apply;
-    if (kind === 'ctx') {
-      let input, output;
-      controls.push(row('输入上下文', number(e => { input = e; }, '留空 = 不改'), batchChips(CTX_PRESETS_IN, () => input)),
-        row('输出上下文', number(e => { output = e; }, '留空 = 不改'), batchChips(CTX_PRESETS_OUT, () => output)));
-      apply = () => {
-        const patch = {};
-        if (input.value.trim()) patch.ctx_in = Math.max(1, parseInt(input.value, 10) || 0);
-        if (output.value.trim()) patch.ctx_out = Math.max(1, parseInt(output.value, 10) || 0);
-        if (!Object.keys(patch).length) return setNote(note, false, '请填写输入或输出上下文');
-        batchApply(patch, note);
-      };
-    } else if (kind === 'rpm') {
-      controls.push(row('每分钟上限', number(e => { rpmIn = e; }, '留空 = 不改；0 = 取消限制')));
-      apply = () => {
-        if (!rpmIn.value.trim()) return setNote(note, false, '填一个数值再应用（0 = 取消限制）');
-        batchApply({ rpm: Math.max(0, parseInt(rpmIn.value, 10) || 0) }, note);
-      };
-    } else if (kind === 'cap') {
-      const vis = buildCapSeg4(), vid = buildCapSeg4();
-      controls.push(row('图片能力', controlHost(vis.node)), row('视频能力', controlHost(vid.node)));
-      apply = () => {
-        const patch = {};
-        if (vis.get() !== undefined) patch.vision = vis.get();
-        if (vid.get() !== undefined) patch.video = vid.get();
-        if (!Object.keys(patch).length) return setNote(note, false, '两项均为「不修改」');
-        batchApply(patch, note);
-      };
-    } else if (kind === 'del') {
-      return renderBatchDelete(panel);
-    } else return;
-    render([...controls, h('div', { class: 'bp-actions' },
-      h('button', { class: 'btn primary small', type: 'button', onClick: apply }, '应用到选中'),
-      h('span', { class: 'note', ref: e => { note = e; } }))], panel);
-  }
-
-  function renderBatchDelete(panel) {
-    const ids = batchSelectedIds();
-    let note;
-    const tip = !ids.length ? '还没有勾选任何模型。' : '将删除选中的 ' + ids.length + ' 个模型，不可撤销。' +
-      (ids.includes(activeModelId) ? '其中包含当前生效模型：只从列表移除，当前对话不受影响。' : '');
-    render(h(preact.Fragment, null, h('div', { class: 'bp-row' }, tip),
-      h('div', { class: 'bp-actions' },
-        h('button', { type: 'button', class: 'btn danger-ghost small', disabled: !ids.length,
-          onClick: e => { e.currentTarget.disabled = true; batchDelete(note); } }, '确认删除 ' + ids.length + ' 个'),
-        h('span', { class: 'note', ref: e => { note = e; } }))), panel);
-  }
-
-  /* ---------- 视图刷新：模型库变更后的**唯一出口** ---------- */
-  //
-  // 一次取数 → 重绘三栏 → 同步主界面。缺一不可：
-  //   · modelsLoaded 置假让 loadModels() 重拉生效配置与对话框弹层快照 ——
-  //     删掉的可能就是当前模型，或改的是当前供应商的地址/密钥；
-  //   · 三栏渲染成本就是几十个节点，无条件全刷，调用点不必知道自己站在哪栏。
-  function refreshModelViews() {
-    modelsLoaded = false;
-    return loadLibrary().then(function () {
-      // 选中的分组可能已不存在（供应商被删）→ 回到「全部」
-      if (provSel !== ALL && provSel !== '' && !findProvider(provSel)) provSel = ALL;
-      renderProvSide();
-      renderModelList();
-      ensureDetailStillValid();
-      return loadModels();
-    });
-  }
-  function ensureDetailStillValid() {
-    if (detailMode === 'model' && modelSel) {
-      var hit = modelsCache.filter(function (m) { return m.id === modelSel; })[0];
-      if (!hit) { renderDetailEmpty(); return; }
-      if ($('#m-detail .d-form')) return; // 正在编辑时不重绘，避免打断输入
-      openModelDetail(modelSel);
-    }
-  }
-  // 进入页面 / 对话框弹层切了模型之后：先取数再重绘。
-  // 与 refreshModelViews 的区别是**不动** modelsLoaded —— 打开设置页不该
-  // 连带把主界面的生效配置也重拉一遍。
-  function loadModelViews() {
-    return loadLibrary().then(function () {
-      renderProvSide();
-      renderModelList();
-      if (detailMode) {
-        // 刷新时留在原来的详情上；正在编辑的表单不重绘，避免打断输入
-        ensureDetailStillValid();
-      } else {
-        renderDetailEmpty();
-        m3Show('prov');
-      }
-    });
-  }
-
-  function applyModel(id) {
-    api('/api/models/apply', { method: 'POST', body: { model: id } }).then(function (res) {
-      if (!res.data.ok) { showBanner('应用失败：' + (res.data.error || '未知错误'), 'error'); return; }
-      showBanner('已切换为「' + id + '」');
-      refreshModelViews();
-    });
-  }
-
-  /* ---------- 栏 3：模型详情 / 编辑器 ---------- */
-  function renderDiscovery(node, filter, items, selected, sync) {
-    const query = filter.trim().toLowerCase();
-    const shown = items.filter(m => !query || m.id.toLowerCase().includes(query) || m.name?.toLowerCase().includes(query));
-    render(shown.length ? shown.map(m => h('label', { key: m.id, class: 'disc-item' + (m.in_library ? ' added' : '') },
-      h('input', { type: 'checkbox', checked: !!selected[m.id], disabled: !!m.in_library, onChange: e => {
-        if (e.currentTarget.checked) selected[m.id] = true;
-        else delete selected[m.id];
-        sync();
-      } }),
-      h('span', { class: 'disc-id' }, m.id),
-      m.name && m.name !== m.id && h('span', { class: 'disc-name' }, m.name),
-      m.in_library && h('span', { class: 'disc-badge' }, '已在库'))) :
-      h('div', { class: 'disc-empty' }, items.length ? '没有匹配的模型' : '没有可添加的模型'), node);
-    sync();
-  }
-
-  function renderDetailEmpty() {
-    detailMode = '';
-    modelSel = '';
-    var box = $('#m-detail');
-    if (!box) return;
-    box.innerHTML = '';
-    box.appendChild(el('div', 'm3-empty',
-      '从中间列表选择一个模型查看详情，或点「＋ 添加模型」新建。'));
-  }
-
-  function detailHead(box, title, sub) {
-    var head = el('div', 'd-head');
-    head.appendChild(button('‹', 'btn icon d-back', function () { m3Show('models'); }));
-    head.appendChild(el('div', 'd-head-title', title));
-    box.appendChild(head);
-    if (sub) box.appendChild(el('div', 'd-head-sub', sub));
-    return head;
-  }
-
-  function openModelDetail(id) {
-    var m = modelsCache.filter(function (x) { return x.id === id; })[0];
-    if (!m) return;
-    detailMode = 'model';
-    modelSel = id;
-    renderModelList(); // 选中高亮由 renderModelList 负责
-    m3Show('detail');
-
-    var box = $('#m-detail');
-    box.innerHTML = '';
-    var prov = m.provider_id ? findProvider(m.provider_id) : null;
-    detailHead(box, m.name || m.id, m.id + (prov ? ' · 供应商：' + (prov.name || prov.id) : ' · 未归属供应商'));
-
-    const form = el('div', 'd-form');
-    let nameIn, idIn, rpmIn;
-    var ctxIn = buildCtxPicker(m.ctx_in, CTX_PRESETS_IN, 262144);
-    var ctxOut = buildCtxPicker(m.ctx_out, CTX_PRESETS_OUT, 131072);
-    const vision = buildCapSeg('vision', m.vision);
-    const video = buildCapSeg('video', m.video);
-    const thinkCtl = buildThinkingLevelsPicker(m.thinking_levels || [], { allowInherit: true });
-    const keyCtl = buildKeyControl(prov || m);
-    const keyLabel = prov ? 'API Key / 环境变量（供应商「' + (prov.name || prov.id) + '」共享，修改影响其下所有模型）'
-      : 'API Key / 环境变量（写在本模型条目上）';
-    render(h(preact.Fragment, null,
-      field('显示名称', h('input', { type: 'text', ref: e => { nameIn = e; }, value: m.name || '', placeholder: '界面显示的名称' })),
-      field('模型 id', h('input', { type: 'text', ref: e => { idIn = e; }, value: m.id, placeholder: '如 gpt-4o' })),
-      modelLimits(ctxIn, ctxOut, vision, video, m.rpm, e => { rpmIn = e; }),
-      field('思考强度档位（可选覆盖）', controlHost(thinkCtl.node), true),
-      field(keyLabel, controlHost(keyCtl.node), true)), form);
-    const box2 = box;
-    box.appendChild(form);
-
-    var inherit = el('div', 'me-inherit',
-      prov ? ('连接信息继承自「' + (prov.name || prov.id) + '」\n' + prov.base_url)
-        : ('连接信息写在本条目上\n' + (m.base_url || '—')));
-    inherit.style.whiteSpace = 'pre-wrap';
-    box2.appendChild(inherit);
-
-    var acts = el('div', 'd-actions');
-    var note = el('span', 'note');
-    acts.appendChild(note);
-    var testBtn = button('测试连接', 'btn ghost', function () {
-      setNote(note, null, '测试中…（通过后逐档探测上下文，可能要几十秒）');
-      var body = collectModelForm(m, nameIn, idIn, ctxIn, ctxOut, vision, video, rpmIn, keyCtl, thinkCtl);
-      // 挂供应商时也带上密钥三件套：测试用「所见即所得」的当前值，
-      // 改过但还没保存的密钥可以直接先测（applyProviderDefaults 在给了密钥时不覆盖）。
-      if (prov) {
-        body.key_source = keyCtl.source();
-        body.key_name = keyCtl.name();
-        body.key_value = keyCtl.value();
-      }
-      body.probe_context = true;
-      api('/api/models/test', { method: 'POST', body: body }).then(function (res) {
-        var d = res.data || {};
-        if (!d.ok) { setNote(note, false, '失败：' + (d.error || '未知错误')); return; }
-        var probe = d.probe || {};
-        var got = Number(probe.ctx_in) || 0;
-        var extra = got > 0 ? ('；探测到上下文 ≈ ' + fmtCtx(got)) : ('；上下文未探到：' + (probe.note || '上游未给出长度信号'));
-        setNote(note, true, '连接成功' + extra);
-        if (got > 0) ctxIn.set(got);
-      });
-    });
-    var delBtn = button('删除模型', 'btn danger-ghost', function () {
-      var confirmBtn = button('确认删除', 'btn confirming', function () {
-        confirmBtn.disabled = true;
-        api('/api/models/delete', { method: 'POST', body: { model: m.id } }).then(function (res) {
-          if (!res.data.ok) {
-            confirmBtn.disabled = false;
-            setNote(note, false, '删除失败：' + (res.data.error || '未知错误'));
-            return;
-          }
-          showBanner('已删除模型「' + m.id + '」');
-          detailMode = '';
-          renderDetailEmpty();
-          refreshModelViews();
-        });
-      });
-      var cancelBtn = button('取消', 'btn ghost', function () {
-        acts.replaceChild(delBtn, confirmBtn);
-        acts.removeChild(cancelBtn);
-      });
-      acts.replaceChild(confirmBtn, delBtn);
-      acts.appendChild(cancelBtn);
-    });
-    var saveBtn = button('保存修改', 'btn primary', function () {
-      var body = collectModelForm(m, nameIn, idIn, ctxIn, ctxOut, vision, video, rpmIn, keyCtl, thinkCtl);
-      if (!body.id) { setNote(note, false, '模型 id 不能为空'); return; }
-      saveBtn.disabled = true;
-      setNote(note, null, '保存中…');
-      var doSave = function () {
-        api('/api/models/save', { method: 'POST', body: body }).then(function (res) {
-          if (!res.data.ok) { setNote(note, false, res.data.error || '保存失败'); saveBtn.disabled = false; return; }
-          setNote(note, true, '已保存');
-          refreshModelViews();
-          saveBtn.disabled = false;
-        });
-      };
-      // 供应商共享密钥被改过 → 先落供应商（带 key_touched 明确提交），
-      // 再存模型本身（模型仍走 inherit_key，不在条目上留覆盖）。
-      if (prov && keyCtl.touched()) {
-        api('/api/providers/save', { method: 'POST', body: {
-          id: prov.id,
-          name: prov.name || prov.id,
-          base_url: prov.base_url || '',
-          protocol: prov.protocol || 'openai',
-          key_source: keyCtl.source(),
-          key_name: keyCtl.name(),
-          key_value: keyCtl.value(),
-          key_touched: true,
-          disabled: !!prov.disabled
-        } }).then(function (res) {
-          if (!res.data.ok) {
-            setNote(note, false, '供应商密钥保存失败：' + (res.data.error || '未知错误'));
-            saveBtn.disabled = false;
-            return;
-          }
-          doSave();
-        });
-        return;
-      }
-      doSave();
-    });
-    acts.appendChild(testBtn);
-    acts.appendChild(delBtn);
-    acts.appendChild(saveBtn);
-    box2.appendChild(acts);
-  }
-
-  /* 从详情表单收集模型字段（编辑与新增共用）。
-     沿用原设置页的语义：
-     - 归属供应商 → 连接三件套不提交，inherit_key 清掉条目上的历史遗留密钥
-       （此时密钥改的是供应商本身，由调用方先走 /api/providers/save）；
-     - 未归属旧条目 → 原样带回 base_url / protocol / key_source / key_name；
-       密钥框动过才提交 key_value，没动则服务端按「保持已存」处理。 */
-  function collectModelForm(m, nameIn, idIn, ctxIn, ctxOut, vision, video, rpmIn, keyCtl, thinkCtl) {
-    var id = idIn.value.trim();
-    var body = {
-      name: nameIn.value.trim(),
-      id: id,
-      model: id,
-      ctx_in: ctxIn.value(),
-      ctx_out: ctxOut.value(),
-      rpm: Math.max(0, parseInt(rpmIn.value, 10) || 0),
-      thinking_levels: thinkCtl ? thinkCtl.get() : (m && Array.isArray(m.thinking_levels) ? m.thinking_levels : [])
-    };
-    var v = vision.get();
-    var vd = video.get();
-    if (v !== null) body.vision = v;
-    if (vd !== null) body.video = vd;
-    if (m && m.provider_id) {
-      body.provider_id = m.provider_id;
-      body.protocol = '';
-      body.inherit_key = true;
-    } else if (m) {
-      body.provider_id = '';
-      body.base_url = m.base_url || '';
-      body.protocol = m.protocol || 'openai';
-      body.key_source = keyCtl ? keyCtl.source() : (m.key_source || 'env');
-      body.key_name = keyCtl ? keyCtl.name() : (m.key_name || '');
-      if (keyCtl && keyCtl.touched()) body.key_value = keyCtl.value();
-    }
-    return body;
-  }
-
-  /* ---------- 新增模型 ---------- */
-  function openNewModel(presetProviderId) {
-    detailMode = 'newmodel';
-    modelSel = '';
-    renderModelList();
-    m3Show('detail');
-
-    var box = $('#m-detail');
-    box.innerHTML = '';
-    detailHead(box, '添加模型', '选定供应商后只需填模型 id —— 地址与密钥继承自供应商');
-
-    const form = el('div', 'd-form');
-    let provSelEl, inherit, nameIn, idIn, urlIn, urlField, protoSel, protoField, keyField, rpmIn;
-    const keyCtl = buildKeyControl(null);
-    const ctxIn = buildCtxPicker(262144, CTX_PRESETS_IN, 262144);
-    const ctxOut = buildCtxPicker(131072, CTX_PRESETS_OUT, 131072);
-    const vision = buildCapSeg('vision', null);
-    const video = buildCapSeg('video', null);
-    render(h(preact.Fragment, null,
-      field('归属供应商', h('select', { ref: e => { provSelEl = e; },
-        value: presetProviderId && findProvider(presetProviderId) ? presetProviderId : '' },
-        h('option', { value: '' }, '＋ 新建供应商（在本表单填地址与密钥）'),
-        providersCache.map(p => h('option', { key: p.id, value: p.id }, (p.name || p.id) + (p.disabled ? '（已停用）' : ''))))),
-      h('div', { class: 'me-inherit hidden', ref: e => { inherit = e; } }),
-      field('显示名称', h('input', { type: 'text', ref: e => { nameIn = e; }, placeholder: '界面显示的名称' })),
-      field('模型 id', h('div', { class: 'key-row' },
-        h('input', { type: 'text', ref: e => { idIn = e; }, placeholder: '如 gpt-4o / claude-sonnet-4' }),
-        h('button', { type: 'button', class: 'btn ghost', onClick: discoverForNew }, '获取模型列表')), true),
-      field('请求地址', h('input', { type: 'text', ref: e => { urlIn = e; }, placeholder: 'https://api.openai.com/v1' }),
-        true, e => { urlField = e; }),
-      field('兼容协议', protocolSelect(e => { protoSel = e; }), false, e => { protoField = e; }),
-      field('密钥', controlHost(keyCtl.node), true, e => { keyField = e; }),
-      modelLimits(ctxIn, ctxOut, vision, video, 0, e => { rpmIn = e; })), form);
-    box.appendChild(form);
-
-    // 上游模型勾选面板
-    var discPanel = el('div', 'disc-panel hidden');
-    var discHead = el('div', 'disc-head');
-    discHead.appendChild(el('div', 'disc-title', '上游可用模型'));
-    var discCount = el('span', 'disc-count');
-    discHead.appendChild(discCount);
-    var discTools = el('div', 'disc-tools');
-    var discFilter = mkInput('search', '', '筛选模型 id…');
-    discTools.appendChild(discFilter);
-    discTools.appendChild(button('收起', null, function () {
-      discPanel.classList.add('hidden');
-      discItems = []; discPick = {};
-    }));
-    discHead.appendChild(discTools);
-    discPanel.appendChild(discHead);
-    var discListEl = el('div', 'disc-list');
-    discPanel.appendChild(discListEl);
-    var discFoot = el('div', 'disc-foot');
-    var discNote = el('span', 'note');
-    var discAddBtn = button('添加选中', 'btn primary');
-    discAddBtn.disabled = true;
-    discFoot.appendChild(discNote);
-    discFoot.appendChild(discAddBtn);
-    discPanel.appendChild(discFoot);
-    box.appendChild(discPanel);
-
-    var discItems = [];
-    var discPick = {};
-    function discSync() {
-      var n = Object.keys(discPick).length;
-      discCount.textContent = discItems.length ? ('共 ' + discItems.length + ' 个' + (n ? '，已选 ' + n + ' 个' : '')) : '';
-      discAddBtn.disabled = n === 0;
-      discAddBtn.textContent = provSelEl.value ? ('批量添加选中（' + n + ' 个）') : '填入表单';
-    }
-    function discRender() {
-      renderDiscovery(discListEl, discFilter.value, discItems, discPick, discSync);
-    }
-    discFilter.addEventListener('input', discRender);
-    discAddBtn.addEventListener('click', function () {
-      var ids = Object.keys(discPick);
-      if (!ids.length) return;
-      var pick = function (id) {
-        return discItems.filter(function (m) { return m.id === id; })[0] || {};
-      };
-      var pid = provSelEl.value;
-      if (!pid) {
-        var id = ids[0], hit = pick(id);
-        idIn.value = id;
-        if (!nameIn.value.trim() && hit.name && hit.name !== id) nameIn.value = hit.name;
-        setNote(note, true, '已填入模型 id：' + id + '，补好地址与密钥后点「保存」');
-        discPanel.classList.add('hidden');
-        return;
-      }
-      setNote(note, null, '正在添加 ' + ids.length + ' 个模型…');
-      api('/api/models/save_batch', {
-        method: 'POST',
-        body: {
-          provider_id: pid,
-          ctx_in: ctxIn.value(),
-          ctx_out: ctxOut.value(),
-          models: ids.map(function (id) {
-            var hit = pick(id);
-            return { id: id, name: (hit.name && hit.name !== id) ? hit.name : '' };
-          })
-        }
-      }).then(function (res) {
-        if (!res.data.ok) { setNote(note, false, res.data.error || '批量添加失败'); return; }
-        setNote(note, true, '已添加 ' + res.data.added + ' 个模型' +
-          (res.data.skipped ? '，跳过已存在 ' + res.data.skipped + ' 个' : ''));
-        discPanel.classList.add('hidden');
-        discItems = []; discPick = {};
-        refreshModelViews();
-      });
-    });
-
-    function discoverForNew() {
-      var ids = collectModelForm(null, nameIn, idIn, ctxIn, ctxOut, vision, video, rpmIn);
-      if (!ids.id) { setNote(note, false, '请先填写模型 id 再获取模型列表'); return; }
-      var body = { provider_id: provSelEl.value };
-      if (!body.provider_id) {
-        body.protocol = protoSel.value;
-        body.base_url = urlIn.value.trim();
-        body.key_source = keyCtl.source();
-        body.key_name = keyCtl.name();
-        body.key_value = keyCtl.value();
-        body.model = ids.id;
-      }
-      discPanel.classList.remove('hidden');
-      setNote(discNote, null, '正在获取模型列表…');
-      api('/api/models/discover', { method: 'POST', body: body }).then(function (res) {
-        var d = res.data || {};
-        if (!d.ok) {
-          discItems = []; discPick = {};
-          render(null, discListEl);
-          discSync();
-          setNote(discNote, false, '获取失败：' + (d.error || '未知错误'));
-          return;
-        }
-        discItems = d.models || [];
-        discPick = {};
-        discFilter.value = '';
-        discRender();
-        setNote(discNote, true, '已获取 ' + discItems.length + ' 个模型' +
-          (d.key_from_active ? '（密钥取自当前生效模型）' : ''));
-      });
-    }
-
-    function syncProvider() {
-      var pid = provSelEl.value;
-      var p = pid ? findProvider(pid) : null;
-      inherit.classList.toggle('hidden', !p);
-      urlField.classList.toggle('hidden', !!p);
-      protoField.classList.toggle('hidden', !!p);
-      keyField.classList.toggle('hidden', !!p);
-      if (!p) return;
-      inherit.textContent = '继承自供应商「' + (p.name || p.id) + '」\n' +
-        'Base URL：' + p.base_url + '\n' +
-        'API Key：' + providerKeyLabel(p);
-    }
-    provSelEl.addEventListener('change', syncProvider);
-    syncProvider();
-
-    var acts = el('div', 'd-actions');
-    var note = el('span', 'note');
-    acts.appendChild(note);
-    acts.appendChild(button('测试连接', 'btn ghost', function () {
-      var body = collectModelForm(null, nameIn, idIn, ctxIn, ctxOut, vision, video, rpmIn);
-      if (!body.id) { setNote(note, false, '模型 id 不能为空'); return; }
-      if (provSelEl.value) {
-        body.provider_id = provSelEl.value;
-        delete body.base_url; delete body.key_source; delete body.key_name;
-      } else {
-        body.provider_id = '';
-        body.protocol = protoSel.value;
-        body.base_url = urlIn.value.trim();
-        body.key_source = keyCtl.source();
-        body.key_name = keyCtl.name();
-        body.key_value = keyCtl.value();
-      }
-      body.probe_context = true;
-      setNote(note, null, '测试中…（可能要几十秒）');
-      api('/api/models/test', { method: 'POST', body: body }).then(function (res) {
-        var d = res.data || {};
-        if (!d.ok) { setNote(note, false, '失败：' + (d.error || '未知错误')); return; }
-        var got = Number((d.probe || {}).ctx_in) || 0;
-        setNote(note, true, '连接成功' + (got > 0 ? ('；探测到上下文 ≈ ' + fmtCtx(got)) : ''));
-        if (got > 0) ctxIn.set(got);
-      });
-    }));
-    acts.appendChild(button('重置', 'btn ghost', function () { openNewModel(provSelEl.value || presetProviderId); }));
-    var saveBtn = button('保存', 'btn primary', function () {
-      var body = collectModelForm(null, nameIn, idIn, ctxIn, ctxOut, vision, video, rpmIn);
-      if (!body.id) { setNote(note, false, '模型 id 不能为空'); return; }
-      if (provSelEl.value) {
-        body.provider_id = provSelEl.value;
-        body.protocol = '';
-        body.inherit_key = true;
-      } else {
-        body.provider_id = '';
-        body.base_url = urlIn.value.trim();
-        body.protocol = protoSel.value;
-        body.key_source = keyCtl.source();
-        body.key_name = keyCtl.name();
-        if (keyCtl.touched()) body.key_value = keyCtl.value();
-      }
-      saveBtn.disabled = true;
-      setNote(note, null, '保存中…');
-      api('/api/models/save', { method: 'POST', body: body }).then(function (res) {
-        if (!res.data.ok) { setNote(note, false, res.data.error || '保存失败'); saveBtn.disabled = false; return; }
-        showBanner('已保存模型「' + body.id + '」');
-        detailMode = '';
-        renderDetailEmpty();
-        refreshModelViews();
-        m3Show('models');
-      });
-    });
-    acts.appendChild(saveBtn);
-    box.appendChild(acts);
-  }
-
-  /* ---------- 供应商详情 / 编辑器 ---------- */
-  function providerPresetSelect(nameIn, urlIn, protoSel, keyCtl) {
-    var presets = [
-      ['DeepSeek', 'https://api.deepseek.com', 'DEEPSEEK_API_KEY'],
-      ['OpenAI', 'https://api.openai.com/v1', 'OPENAI_API_KEY'],
-      ['Google', 'https://generativelanguage.googleapis.com/v1beta/openai', 'GEMINI_API_KEY'],
-      ['Kimi', 'https://api.moonshot.cn/v1', 'MOONSHOT_API_KEY'],
-      ['GLM', 'https://open.bigmodel.cn/api/paas/v4', 'ZHIPUAI_API_KEY'],
-      ['MiniMax', 'https://api.minimax.cn/v1', 'MINIMAX_API_KEY']
-    ];
-    var select = el('select');
-    select.id = 'm-prov-preset';
-    var custom = el('option', null, '自定义');
-    custom.value = '';
-    select.appendChild(custom);
-    presets.forEach(function (item) {
-      var option = el('option', null, item[0]);
-      option.value = item[0];
-      select.appendChild(option);
-    });
-    var draft = null;
-    select.addEventListener('change', function () {
-      if (!draft) draft = [nameIn.value, urlIn.value, keyCtl.name(), protoSel.value];
-      var item = presets.find(function (entry) { return entry[0] === select.value; });
-      var values = item || draft;
-      nameIn.value = values[0];
-      urlIn.value = values[1];
-      protoSel.value = values[3] || 'openai';
-      keyCtl.resetForProvider(values[2]);
-      if (!item) draft = null;
-    });
-    return select;
-  }
-
-  function openProviderDetail(id) {
-    var isNew = !id;
-    var p = isNew ? null : findProvider(id);
-    if (!isNew && !p) return;
-    detailMode = 'provider';
-    modelSel = '';
-    renderModelList();
-    m3Show('detail');
-
-    var box = $('#m-detail');
-    box.innerHTML = '';
-    detailHead(box, isNew ? '新建供应商' : (p.name || p.id),
-      isNew ? '选择预设可自动填写连接信息，也可自定义。切换预设会清空明文密钥。' : (p.base_url + (p.disabled ? ' · 已停用' : '')));
-
-    const form = el('div', 'd-form');
-    const keyCtl = buildKeyControl(p);
-    let nameIn, urlIn, protoSel, preset;
-    render(h(preact.Fragment, null,
-      isNew && field('供应商预设', h('span', { style: { display: 'contents' }, ref: e => { preset = e; } }), true),
-      field('名称', h('input', { type: 'text', value: p?.name || '', placeholder: '如 上海模型实验室 / SiliconFlow',
-        ref: e => { nameIn = e; } })),
-      field('兼容协议', protocolSelect(e => { protoSel = e; }, p?.protocol)),
-      field('Base URL', h('input', { type: 'text', value: p?.base_url || '', placeholder: 'https://api.example.com/v1',
-        ref: e => { urlIn = e; } }), true),
-      field('密钥', controlHost(keyCtl.node), true)), form);
-    if (isNew) preset.appendChild(providerPresetSelect(nameIn, urlIn, protoSel, keyCtl));
-    box.appendChild(form);
-
-    var discPanel = null, discItems = [], discPick = {};
-    if (!isNew) {
-      discPanel = el('div', 'disc-panel hidden');
-      var discHead = el('div', 'disc-head');
-      discHead.appendChild(el('div', 'disc-title', '上游可用模型'));
-      var discCount = el('span', 'disc-count');
-      discHead.appendChild(discCount);
-      var discTools = el('div', 'disc-tools');
-      var discFilter = mkInput('search', '', '筛选模型 id…');
-      discTools.appendChild(discFilter);
-      discTools.appendChild(button('收起', null, function () {
-        discPanel.classList.add('hidden'); discItems = []; discPick = {};
-      }));
-      discHead.appendChild(discTools);
-      discPanel.appendChild(discHead);
-      var discListEl = el('div', 'disc-list');
-      discPanel.appendChild(discListEl);
-      var discFoot = el('div', 'disc-foot');
-      var discNote = el('span', 'note');
-      var discAddBtn = button('批量添加选中', 'btn primary');
-      discAddBtn.disabled = true;
-      discFoot.appendChild(discNote);
-      discFoot.appendChild(discAddBtn);
-      discPanel.appendChild(discFoot);
-      box.appendChild(discPanel);
-
-      var sync = function () {
-        var n = Object.keys(discPick).length;
-        discCount.textContent = discItems.length ? ('共 ' + discItems.length + ' 个' + (n ? '，已选 ' + n + ' 个' : '')) : '';
-        discAddBtn.disabled = n === 0;
-        discAddBtn.textContent = n ? ('批量添加选中（' + n + ' 个）') : '批量添加选中';
-      };
-      function renderDisc() {
-        renderDiscovery(discListEl, discFilter.value, discItems, discPick, sync);
-      }
-      discFilter.addEventListener('input', renderDisc);
-      discAddBtn.addEventListener('click', function () {
-        var ids = Object.keys(discPick);
-        if (!ids.length) return;
-        var pick = function (id) { return discItems.filter(function (m) { return m.id === id; })[0] || {}; };
-        setNote(discNote, null, '正在添加 ' + ids.length + ' 个模型…');
-        api('/api/models/save_batch', {
-          method: 'POST',
-          body: {
-            provider_id: p.id,
-            ctx_in: 262144,
-            ctx_out: 131072,
-            models: ids.map(function (id) {
-              var hit = pick(id);
-              return { id: id, name: (hit.name && hit.name !== id) ? hit.name : '' };
-            })
-          }
-        }).then(function (res) {
-          if (!res.data.ok) { setNote(discNote, false, res.data.error || '批量添加失败'); return; }
-          discPanel.classList.add('hidden');
-          discItems = []; discPick = {};
-          showBanner('已添加 ' + res.data.added + ' 个模型（共用该供应商的地址与密钥）' +
-            (res.data.skipped ? '，跳过已存在 ' + res.data.skipped + ' 个' : ''));
-          refreshModelViews();
-        });
-      });
-      // 「获取上游模型列表」按钮
-      var fetchUpstream = function () {
-        discPanel.classList.remove('hidden');
-        setNote(discNote, null, '正在获取模型列表…');
-        api('/api/models/discover', { method: 'POST', body: { provider_id: p.id } }).then(function (res) {
-          var d = res.data || {};
-          if (!d.ok) {
-            discItems = []; discPick = {};
-            render(null, discListEl);
-            sync();
-            setNote(discNote, false, '获取失败：' + (d.error || '未知错误'));
-            return;
-          }
-          discItems = d.models || [];
-          discPick = {};
-          discFilter.value = '';
-          renderDisc();
-          setNote(discNote, true, '已获取 ' + discItems.length + ' 个模型' +
-            (d.key_from_active ? '（密钥取自当前生效模型）' : ''));
-        });
-      };
-      var acts2 = el('div', 'd-actions');
-      acts2.appendChild(button('获取模型列表', 'btn ghost', fetchUpstream));
-      acts2.appendChild(button('＋ 添加模型到此供应商', 'btn ghost', function () {
-        openNewModel(p.id);
-      }));
-      box.appendChild(acts2);
-    }
-
-    var acts = el('div', 'd-actions');
-    var note = el('span', 'note');
-    acts.appendChild(note);
-    acts.appendChild(button('测试连接', 'btn ghost', function () {
-      if (isNew) { setNote(note, false, '先保存供应商再测试'); return; }
-      setNote(note, null, '测试中…');
-      api('/api/models/discover', { method: 'POST', body: { provider_id: p.id } }).then(function (res) {
-        var d = res.data || {};
-        if (d.ok) setNote(note, true, '连接正常，上游 ' + (d.count || 0) + ' 个模型可用');
-        else setNote(note, false, '失败：' + (d.error || '未知错误'));
-      });
-    }));
-    if (!isNew) {
-      var delBtn = button('删除供应商', 'btn danger-ghost', function () {
-        var n = modelsOfProvider(p.id).length;
-        if (n && !confirm('其下 ' + n + ' 个模型不会被删除，连接信息会保留到各自条目上。\n\n确认删除供应商「' + (p.name || p.id) + '」？')) return;
-        var confirmBtn = button('确认删除', 'btn confirming', function () {
-          confirmBtn.disabled = true;
-          api('/api/providers/delete', { method: 'POST', body: { provider: p.id } }).then(function (res) {
-            if (!res.data.ok) {
-              confirmBtn.disabled = false;
-              setNote(note, false, res.data.error || '删除失败');
-              return;
-            }
-            showBanner('已删除供应商「' + (p.name || p.id) + '」');
-            provSel = ALL;
-            detailMode = '';
-            renderDetailEmpty();
-            refreshModelViews();
-            m3Show('prov');
-          });
-        });
-        var cancelBtn = button('取消', 'btn ghost', function () {
-          acts.replaceChild(delBtn, confirmBtn);
-          acts.removeChild(cancelBtn);
-        });
-        acts.replaceChild(confirmBtn, delBtn);
-        acts.appendChild(cancelBtn);
-      });
-      acts.appendChild(delBtn);
-    }
-    var saveBtn = button('保存供应商', 'btn primary', function () {
-      var name = nameIn.value.trim();
-      var url = urlIn.value.trim();
-      if (!name) { setNote(note, false, '名称不能为空'); return; }
-      if (!url) { setNote(note, false, 'Base URL 不能为空'); return; }
-      var body = {
-        id: isNew ? newProviderId(name) : p.id,
-        name: name,
-        base_url: url,
-        protocol: protoSel.value,
-        key_source: keyCtl.source(),
-        key_name: keyCtl.name(),
-        key_value: keyCtl.value(),
-        key_touched: keyCtl.touched(),
-        disabled: !!(p && p.disabled)
-      };
-      saveBtn.disabled = true;
-      setNote(note, null, '保存中…');
-      api('/api/providers/save', { method: 'POST', body: body }).then(function (res) {
-        if (!res.data.ok) { setNote(note, false, res.data.error || '保存失败'); saveBtn.disabled = false; return; }
-        showBanner(res.data.hot ? '已保存，当前生效模型已改用新配置' : '已保存供应商「' + name + '」');
-        provSel = body.id;
-        refreshModelViews();
-        openProviderDetail(body.id);
-      });
-    });
-    acts.appendChild(saveBtn);
-    box.appendChild(acts);
-  }
-  function newProviderId(name) {
-    var slug = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-    if (!slug) slug = 'provider';
-    var id = 'p-' + slug;
-    for (var n = 2; findProvider(id); n++) id = 'p-' + slug + '-' + n;
-    return id;
-  }
-
-  /* ---------- 模型页事件绑定 ---------- */
-  $('#m-prov-new').addEventListener('click', function () { openProviderDetail(null); });
-  $('#m-add').addEventListener('click', function () {
-    var preset = (provSel && provSel !== ALL) ? provSel : '';
-    openNewModel(preset);
-  });
-  $('#m-batch').addEventListener('click', function () { setBatchMode(!batchMode); });
-  $('#m-batch-all').addEventListener('change', function () {
-    var on = this.checked;
-    lastListIds.forEach(function (id) { if (on) batchSel[id] = true; else delete batchSel[id]; });
-    renderModelList();
-    batchSyncBar();
-  });
-  $('#m-batch-ctx').addEventListener('click', function () { toggleBatchPanel('ctx'); });
-  $('#m-batch-rpm').addEventListener('click', function () { toggleBatchPanel('rpm'); });
-  $('#m-batch-cap').addEventListener('click', function () { toggleBatchPanel('cap'); });
-  $('#m-batch-del').addEventListener('click', function () { toggleBatchPanel('del'); });
-  $('#m-back-prov').addEventListener('click', function () { m3Show('prov'); });
-  $('#m-prov-filter').addEventListener('input', function () { provNameFilter = this.value; renderProvSide(); });
-  $('#m-model-filter').addEventListener('input', function () { modelNameFilter = this.value; renderModelList(); });
-  $('#m-disc').addEventListener('click', function () {
-    if (provSel && provSel !== ALL && findProvider(provSel)) openProviderDetail(provSel);
-  });
-  $('#nav-models').addEventListener('click', function () {
-    CFGApp.navigate('models');
-    loadModelViews();
-  });
+  modelsCtl.bind();
+  const ALL = modelsCtl.ALL;
+  const m3Show = modelsCtl.m3Show;
+  const buildCtxPicker = modelsCtl.buildCtxPicker;
+  const buildCapSeg = modelsCtl.buildCapSeg;
+  const buildCapSeg4 = modelsCtl.buildCapSeg4;
+  const loadModelViews = modelsCtl.loadModelViews;
+  const refreshModelViews = modelsCtl.refreshModelViews;
+  const renderProvSide = modelsCtl.renderProvSide;
+  const renderModelList = modelsCtl.renderModelList;
+  const toggleBatchPanel = modelsCtl.toggleBatchPanel;
+  const setBatchMode = modelsCtl.setBatchMode;
+  const openModelDetail = modelsCtl.openModelDetail;
+  const openNewModel = modelsCtl.openNewModel;
+  const openProviderDetail = modelsCtl.openProviderDetail;
 
   /* ══════════════════════════════════════════════════════════════════
      竖屏 / 窄屏适配
@@ -8188,6 +5911,7 @@
   workbench = CodeForgeWorkbench.mount({
     api, fmtTokens, ctxCompressBox, loadSession, toolPhrase, goApproval,
     rewind: rewindFromWorkbench,
+    onApprovalsChange: function () { renderSessions(sessionsCache); },
     requestContext: function () { wsSend({ type: 'context', session_id: sessionID }); },
     globalSearch: openGlobalSearch,
     newTask: function () {
@@ -8211,7 +5935,7 @@
   document.addEventListener('keydown', function (e) {
     if (!(e.ctrlKey || e.metaKey) || e.defaultPrevented || e.isComposing || e.altKey) return;
     if (e.key && e.key.toLowerCase() === 'k') {
-      if (searchOverlay && !searchOverlay.classList.contains('hidden') && !searchOverlay.classList.contains('leaving')) {
+      if (searchView.isOpen()) {
         e.preventDefault();
         closeGlobalSearch();
         return;

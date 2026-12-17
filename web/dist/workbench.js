@@ -148,9 +148,6 @@
       const shortcut = get('wb-approval-shortcut');
       shortcut.hidden = !pending.length;
       shortcut.textContent = '待审批' + (pending.length > 1 ? ' ' + pending.length : '');
-      document.querySelectorAll('#session-list .session-item, #pinned-section .wb-pinned-item').forEach(function (row) {
-        row.classList.toggle('awaiting', pending.some(req => req.session_id === row.dataset.id));
-      });
       return current.length;
     }
 
@@ -190,15 +187,21 @@
     function addApproval(req) {
       if (!req.approval_id) return;
       state.approvals.set(req.approval_id, req);
+      actions.onApprovalsChange?.();
       updateView(state.view);
     }
 
     function resolveApproval(id) {
-      if (state.approvals.delete(id)) updateView(state.view);
+      if (state.approvals.delete(id)) {
+        actions.onApprovalsChange?.();
+        updateView(state.view);
+      }
     }
 
     function resetApprovals() {
+      if (!state.approvals.size) return;
       state.approvals.clear();
+      actions.onApprovalsChange?.();
       updateView(state.view);
     }
 
@@ -265,6 +268,10 @@
 
     function setContext(context) {
       state.context = context;
+      if (state.tab === 'context' && !inspector.hidden) refreshInspector();
+    }
+
+    function refreshContext() {
       if (state.tab === 'context' && !inspector.hidden) refreshInspector();
     }
 
@@ -556,7 +563,7 @@
     });
 
     return { updateView, addApproval, resolveApproval, resetApprovals, approvalsFor,
-      setCheckpoints, setPlan, setContext, setTool, removeTool, resetTask, showInspector,
+      setCheckpoints, setPlan, setContext, refreshContext, setTool, removeTool, resetTask, showInspector,
       closeInspector, toggleInspector, openDiff, openCommand };
   }
 

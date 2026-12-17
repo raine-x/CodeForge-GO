@@ -24,6 +24,11 @@
   --r-sm: 6px;
   --r-md: 10px;
   --r-lg: 14px;
+  --bg-elev-1: #f7f8fa;
+  --bg-elev-3: #e5e8f0;
+  --bg-hover: rgba(31, 36, 48, .06);
+  --border-soft: #eaedf2;
+  --text-faint: #8c95a6;
 }
 
 /* ---------- 网页内顶部通知横幅（可复用，不用浏览器 Notification） ---------- */
@@ -750,6 +755,11 @@ body.bg-dark {
   --ok: #34d399;
   --warn: #fbbf24;
   --danger: #f87171;
+  --bg-elev-1: #1c1f28;
+  --bg-elev-3: #2d3240;
+  --bg-hover: rgba(255, 255, 255, .07);
+  --border-soft: #2c3240;
+  --text-faint: #7b8496;
 }
 /* 思考强度指示器在深色卡片上要提亮（浅色主题保持原样 #d6336c，不动） */
 body.bg-dark #model-level { color: #f06e9c; }
@@ -2166,6 +2176,11 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
   padding: 10px 14px 8px;
 }
 .wb-footer-link { display: none; }
+@property --ctx-ring-pct {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
 .composer-ctx-ring {
   position: absolute;
   inset: -1px;
@@ -2181,11 +2196,27 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
   stroke-width: 2;
   stroke-linecap: round;
   stroke-dasharray: var(--ctx-ring-pct, 0) 100;
-  transition: stroke-dasharray .28s ease, stroke .25s ease;
+  transition: --ctx-ring-pct .28s ease, stroke .25s ease;
 }
 .composer-ctx-ring.warn .ctx-ring-fill { stroke: var(--warn); }
 .composer-ctx-ring.danger .ctx-ring-fill { stroke: var(--danger); }
 .composer-ctx-ring.full .ctx-ring-fill { stroke-linecap: butt; }
+.wb-ctx-pill {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elev);
+  color: var(--text-dim);
+  padding: 2px 7px;
+  font-size: 11px;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.wb-ctx-pill:hover { background: var(--bg-elev-2); color: var(--text); }
+.wb-ctx-pill.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
+.wb-ctx-pill.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
+.wb-ctx-pill.compressed { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); color: var(--accent); }
 
 /* 中部：输入区
    textarea 自身无法局部着色 → 用 .input-mirror 垫一层排版完全一致的文字层，
@@ -3153,7 +3184,7 @@ body.bg-dark .fs-tip {
    Tall desktop browser panes share the workbench layout. */
 .rotate-hint { display: none; }
 @media (orientation: portrait) and (pointer: coarse) {
-  .rotate-hint {
+  .rotate-hint:not(.dismissed) {
     position: fixed;
     inset: 0;
     z-index: 9999;              /* 与 .top-banner 同级，压住下面的一切 */
@@ -3167,6 +3198,12 @@ body.bg-dark .fs-tip {
   .rotate-hint-card { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 24px; }
   .rotate-hint-card svg { color: var(--text-dim); animation: wb-rotate-hint 2.6s ease-in-out infinite; }
   .rotate-hint-card p { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: .04em; }
+  .rotate-hint-dismiss {
+    border: 1px solid var(--border); border-radius: var(--r-md);
+    background: var(--bg-elev); color: var(--text-dim);
+    padding: 7px 14px; font: inherit; font-size: 13px; cursor: pointer;
+  }
+  .rotate-hint-dismiss:hover { color: var(--text); border-color: var(--accent); }
 }
 @keyframes wb-rotate-hint {
   0%, 55%, 100% { transform: rotate(0deg); }

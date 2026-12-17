@@ -27,6 +27,7 @@
           <path d="M3.4 14.4a9.2 9.2 0 0 0 6.2 6.4"/>
         </svg>
         <p>请横屏使用</p>
+        <button type="button" id="rotate-hint-dismiss" class="rotate-hint-dismiss">继续竖屏使用</button>
       </div>
     </div>
     <!-- 左栏（可拖拽调宽，最窄 200px） -->
@@ -188,6 +189,7 @@
               </div>
             </div>
             <div class="bottom-right">
+              <button type="button" id="composer-ctx-pill" class="wb-ctx-pill" hidden title="查看上下文详情">0%</button>
               <div class="pop-anchor model-anchor">
                 <button type="button" id="model-btn" class="no-model" title="选择模型">
                   <span id="model-level"></span>
@@ -803,12 +805,16 @@
     </div>
   </template>
   <script src="/preact.js"></script>
+  <script src="/api.js"></script>
   <script src="/app.js"></script>
   <script src="/drag.js"></script>
   <script src="/workbench.js"></script>
   <script src="/md-visuals.js"></script>
   <script src="/openrender.js"></script>
   <script src="/settings.js"></script>
+  <script src="/search.js"></script>
+  <script src="/models.js"></script>
+  <script src="/settings_pages.js"></script>
   <script src="/sessions.js"></script>
   <script src="/chat.js"></script>
   <script src="/ui.js"></script>

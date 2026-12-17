@@ -8,3 +8,10 @@
 # 脚本内容完全正确，却在目标平台上根本跑不起来，且报错完全指不到原因。
 # 固定 eol=lf 后，blob 里的行尾与各机器的 autocrlf 设置无关。
 *.sh text eol=lf
+*.go text eol=lf
+*.js text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.md text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf

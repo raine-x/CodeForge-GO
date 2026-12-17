@@ -17,6 +17,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const src = fs.readFileSync(path.join(__dirname, '../dist/ui.js'), 'utf8');
+const apiSrc = fs.readFileSync(path.join(__dirname, '../dist/api.js'), 'utf8');
 
 function extract(name) {
   const start = src.indexOf('function ' + name + '(');
@@ -201,6 +202,7 @@ function load(c, onPick) {
     }
   };
   const sandbox = vm.createContext(c);
+  vm.runInContext(apiSrc + '\nconst api = CFGApi;', sandbox);
   vm.runInContext(extract('fetchTreeInto'), sandbox);
   // pickerMode / pickerOnPick / pickerSel 声明在 openBuiltinPicker **之前**，
   // 测试上下文已预置同名全局；这里把 `let` 去掉，避免遮蔽掉它们。

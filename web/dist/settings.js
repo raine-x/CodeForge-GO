@@ -61,7 +61,12 @@
   }
 
   class Skill extends Component {
-    render({ skill: sk, scopeLabel, toggle, edit, remove }, { enabled = sk.enabled }) {
+    componentDidUpdate(prevProps) {
+      if (prevProps.skill?.enabled !== this.props.skill?.enabled || prevProps.skill?.name !== this.props.skill?.name) {
+        this.setState({ enabled: this.props.skill?.enabled });
+      }
+    }
+    render({ skill: sk, scopeLabel, toggle, edit, remove, exportSkill }, { enabled = sk.enabled }) {
       const scope = sk.scope || 'workspace';
       const writable = scope === 'workspace' || scope === 'global';
       const meta = [];
@@ -79,8 +84,10 @@
             return true;
           } }),
           writable && button('sk-btn', '编辑', edit),
-          h('a', { class: 'sk-btn', href: '/api/skills/export?name=' + encodeURIComponent(sk.name),
-            download: sk.name + '.zip' }, '导出'),
+          exportSkill
+            ? button('sk-btn', '导出', exportSkill)
+            : h('a', { class: 'sk-btn', href: '/api/skills/export?name=' + encodeURIComponent(sk.name),
+              download: sk.name + '.zip' }, '导出'),
           writable && h(ConfirmDelete, { cls: 'sk-btn danger', remove }))),
         sk.description && div('sk-desc', sk.description),
         !!sk.triggers?.length && div('sk-triggers', '触发词：' + sk.triggers.join('、')),
@@ -89,6 +96,11 @@
   }
 
   class PluginField extends Component {
+    componentDidUpdate(prevProps) {
+      if (prevProps.current !== this.props.current || prevProps.field?.key !== this.props.field?.key) {
+        this.setState({ value: this.props.current ?? this.props.field?.default });
+      }
+    }
     async change(input, previous) {
       const { field: f, save } = this.props;
       let next = input.value.trim();

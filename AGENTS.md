@@ -50,7 +50,7 @@ CodeForge-Go 是用 Go 编写的自托管 AI 编码智能体：单文件静态�
 - `pkg/tools/` — 工具接口、注册表、统一执行器（`Executor` / `ExecutionRecord` / `ToolHook`）、角色工厂（`Role`）与大结果外置（`ToolOutStore`）。
 - `pkg/tools/builtin/` — 内置工具实现与会话级文件守卫（`FS`：围栏、指纹 CAS、撤销栈）。
 - `pkg/tools/plugins/` — 外部插件驱动（MCP stdio、MCP Streamable HTTP、HTTP Webhook、wazero WASM）。
-- `web/dist/` — 无构建前端源码（`index.html`、`app.css`、`ui.js`、`drag.js`、`workbench.js`、`workbench.css`），经 `web/embed.go` 内嵌；`web/test/` 存放零依赖 Node 回归测试。
+- `web/dist/` — 无构建前端源码（`index.html`、`app.css`、`app.js`、`api.js`、`chat.js`、`drag.js`、`md-visuals.js`、`models.js`、`openrender.js`、`preact.js`、`search.js`、`sessions.js`、`settings.js`、`settings_pages.js`、`ui.js`、`workbench.js`、`workbench.css`），经 `web/embed.go` 内嵌；`web/test/` 存放零依赖 Node 与无头浏览器回归测试。
 - `API.md` — 对外暴露功能的权威接口清单。
 - `docs/` — 正式对外文档（`README_ZH.md`、`README_EN.md`、`releasing.md`、`特性.md`）与统一媒体资源目录（`docs/media/` 存放所有被引用的 GIF/PNG）。
 - `person/` — 个人文档、本地草稿与设计原型目录（已加入 `.gitignore`，不进版本库）。
@@ -81,11 +81,11 @@ web/dist/preact.js 使用 Preact 10.26.4 的 UMD 版本（npm 包内 dist/preact
 | 环境变量展开 | `config/env_expand.go` (`expandEnvYAML`) | `providers.yaml` / `models.yaml` / `local.yaml` |
 | 权限策略与工具可见面 | `security.Policy` 与 `agent.hidden_tools`（刻意分离） | `Executor`, `Registry.DefinitionsFor` |
 | 子智能体策略上限 | `config/config.go` (`SubagentConcurrencyCap` / `SubagentStepCap`) | `Agent`, `SubagentRunner`, `delegate_subagents` schema |
-| 前端回归测试集合 | `Makefile` (`test-web`) | `openrender.test.js`, `render_md.test.js`, `attachments.test.js`, `picker.test.js`、`sessions.test.js` |
+| 前端回归测试集合 | `Makefile` (`test-web` / `test-browser`) | `openrender.test.js`、`render_md.test.js`、`attachments.test.js`、`picker.test.js`、`sessions.test.js`、`browser.test.js` |
 
 ### 现有对外暴露功能概览（完整定义见 `API.md`）
 
-- **HTTP API（45 条路由）**：系统与诊断（`/`、`/api/health`、`/api/shutdown`、`/api/doctor`、`/api/cost`）、配置与策略（`/api/config`、`/api/perm`、`/api/notify`）、供应商与模型库（`/api/providers/*`、`/api/models/*` 含 `/api/models/pinned`）、工作区与文件（`/api/workspace`、`/api/workspaces`、`/api/workspaces/pinned`、`/api/tree`、`/api/search`、`/api/pick_folder`、`/api/pick_file`、`/api/stage_file`、`/api/upload_file`）、会话与回滚（`/api/sessions`、`/api/sessions/pinned`、`/api/sessions/rewind`、`/api/sessions/model`、`/api/context/compress`、`/api/diff`）、能力管理（`/api/memory`、`/api/memory/phone`、`/api/skills*` 含导入导出、`/api/plugins`、`/api/builtin-plugins`、`/api/subagents`）、外观与平台（`/api/appearance*`、`/api/termux/tools`）。
+- **HTTP API（47 条路由）**：系统与诊断（`/`、`/api/health`、`/api/shutdown`、`/api/doctor`、`/api/cost`）、配置与策略（`/api/config`、`/api/perm`、`/api/notify`）、供应商与模型库（`/api/providers/*`、`/api/models/*` 含 `/api/models/pinned`）、工作区与文件（`/api/workspace`、`/api/workspaces`、`/api/workspaces/pinned`、`/api/tree`、`/api/search`、`/api/pick_folder`、`/api/pick_file`、`/api/stage_file`、`/api/upload_file`）、会话与回滚（`/api/sessions`、`/api/sessions/pinned`、`/api/sessions/rewind`、`/api/sessions/model`、`/api/context/compress`、`/api/diff`）、能力管理（`/api/memory`、`/api/memory/phone`、`/api/skills*` 含导入导出、`/api/plugins`、`/api/builtin-plugins`、`/api/subagents`）、外观与平台（`/api/appearance*`、`/api/termux/tools`）。
 - **WebSocket（`/ws`）**：16 类客户端上行消息（对话含单轮切模、转向、重试/继续/编辑重发、回滚、会话管理、`replay` 补放、审批决策、上下文与可见性）与服务端状态帧（含 `hitl_resolved`、`replay_done`/`replay_gap`）/ Agent 执行流帧（均带 `event_seq`）。
 - **CLI 入口**：`start` / `stop` / `restart` 子命令与 `-config` / `-workdir` / `-no-open` / `-continue` / `-resume` 选项。
 - **外部插件协议**：MCP stdio（`mcp`）、MCP Streamable HTTP（`mcp-http`）、HTTP Webhook（`http`）、wazero WASM ABI（`wasm`）。
@@ -124,7 +124,7 @@ web/dist/preact.js 使用 Preact 10.26.4 的 UMD 版本（npm 包内 dist/preact
 - **新增 YAML 配置加载点**：必须接入 `expandEnvYAML`；未设置的环境变量按空处理并在启动日志点名，不中断启动。界面可改项统一走 `config/state.go` 的 `SaveState`，禁止调用 `SaveWholeConfig()`。
 - **新增内置插件**：在 `pkg/plugins/` 实现 `Plugin` 接口（可选实现 `PromptContributor` / `ToolContributor` / `TurnHook` / `ToolHookProvider`）并在 `cmd/agent/main.go` 注册一次，严禁在 `config`、`pkg/server` 或 `pkg/agent` 添加按插件 ID 硬编码的 switch 分支。
 - **修改子智能体策略或目标模式**：子智能体上限必须在 Agent、调度器、工具 schema 三处同步；目标模式审查者必须与 `goal_verify` 一并注册并传入真实 `audit`。
-- **修改前端 `web/dist/ui.js`**：新增请求优先走统一 `api()` 封装，避免裸 `fetch`；改动后必须运行 `make test-web` 全部测试（源码结构断言需同步更新）。
+- **修改前端 `web/dist/*`**：所有业务模块 HTTP 请求统一走 `api.js`（`CFGApi` / `CFGDownload`），禁止裸 `fetch`；改动后必须运行 `make test-web` 与 `make test-browser` 全部测试（源码结构断言需同步更新）。
 
 ## Boundaries
 
@@ -155,18 +155,17 @@ web/dist/preact.js 使用 Preact 10.26.4 的 UMD 版本（npm 包内 dist/preact
 
 ## Verification
 
-- 常规提交前必跑：`gofmt -l .`、`go vet ./...`、`go test ./...`、`make test-web`（含 `openrender.test.js`、`render_md.test.js`、`attachments.test.js`、`picker.test.js`、`sessions.test.js`）。浏览器交互测试运行 node web/test/browser.test.js，可传入 Chromium 可执行文件路径，Windows 默认使用 Edge。测试使用模拟 WebSocket 与本地页面，不访问实际模型。实时 LLM 端到端测试默认跳过，需 `CODEFORGE_E2E=1`。
+- 常规提交前必跑：`gofmt -l .`、`go vet ./...`、`go test ./...`、`make test-web`（含 `openrender.test.js`、`render_md.test.js`、`attachments.test.js`、`picker.test.js`、`sessions.test.js`）以及 `make test-browser`（`node web/test/browser.test.js`，可传入 Chromium 可执行文件路径，Windows 默认使用 Edge）。测试使用模拟 WebSocket 与本地页面，不访问实际模型。实时 LLM 端到端测试默认跳过，需 `CODEFORGE_E2E=1`。
 - 本机无 gcc 时 `go test -race` 不可用，并发不变式通过确定性并发压力用例与结构性断言保障。
 - 全平台静态编译：`CGO_ENABLED=0 go build -trimpath -ldflags "-s -w"`（目标 Windows amd64 / Linux amd64 / Android arm64；若构建 Windows MSI 须具备对应安装包定义）。
 - 流程纪律：每次改动独立 commit、范围仅限任务本身；修 bug 先补失败测试；纯重构测红即回滚；安全相关改动未全绿不得合入；汇报时如实说明已运行的检查及未验证边界。
 
 ## Active migrations and known limits
 
-- **已完成里程碑**：工作区会话化（通过 `SessionScope.Workspace` + `ScopeCheckerCtx` / `DiffProviderCtx` 实现会话级工具、围栏、Diff、记忆、技能、提示词、子智能体、附件与撤销隔离，支持同项目及跨项目多会话并发）；撤销还原 `FS.restore` 已补齐 `checkScopeAt` 围栏校验。
+- **已完成里程碑**：工作区会话化（通过 `SessionScope.Workspace` + `ScopeCheckerCtx` / `DiffProviderCtx` 实现会话级工具、围栏、Diff、记忆、技能、提示词、子智能体、附件与撤销隔离，支持同项目及跨项目多会话并发）；撤销还原 `FS.restore` 已补齐 `checkScopeAt` 围栏校验；`History.cache` 已改为默认上限 128 的有界 LRU（保护活跃与置顶会话），`FS.pathLocks` 已改为带引用计数的有界锁表（默认上限 512），CAS 文件读已加上 32 MiB 单次上限。
 - **已知边界（修复后删除）**：
   - `ScopeChecker` / `ScopeCheckerCtx` / `DiffProvider` / `DiffProviderCtx` / `ReadGate` / `TimeoutPolicy` 仍为运行时类型断言（写/删工作区工具的 `DiffProvider` 覆盖已由 `Registry.MissingDiffTools` 与 `side_effect_test.go` 强制锁住）。
   - 尚无 OS 级沙箱；命令黑名单仍属基于正则的文本防线。
-  - `History.cache` 与 `FS.pathLocks` 缺少自动容量淘汰机制。
-  - 单次 CAS 读峰值与 `checkpoints.old_content` 无硬大小上限；CAS 仅保证进程内互斥。
+  - `checkpoints.old_content` 无硬大小上限；CAS 仅保证进程内互斥。
   - `checkpoints.go` 路径大小写折叠仅在 Windows 生效；`run.json` 中令牌明文落盘；文件围栏在 `pkg/server` 尚存两处词法副本（`pathWithin`、`attachmentRelative`）。
   - 能力记忆为进程级（重启清空）；视频 token 按 1 token/KiB 估算；`isUnsupportedMediaMessage` 依赖拒收文案列表匹配。
