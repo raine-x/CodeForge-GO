@@ -790,16 +790,16 @@
     <div class="modal wb-search-modal" role="dialog" aria-modal="true" aria-label="全局搜索">
       <div class="wb-search-bar">
         <svg class="wb-search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
-        <input id="gs-input" type="search" placeholder="搜索任务、对话消息、项目、记忆、技能或文件…" autocomplete="off" spellcheck="false" aria-label="全局搜索关键字">
+        <input id="gs-input" type="search" placeholder="搜索所有内容…" autocomplete="off" spellcheck="false" aria-label="全局搜索关键字">
         <button type="button" id="gs-clear" class="wb-search-clear" title="清空" aria-label="清空搜索" hidden>×</button>
         <button type="button" id="gs-close" class="wb-search-close" title="关闭（Esc）" aria-label="关闭搜索">Esc</button>
       </div>
       <div class="wb-search-filters" id="gs-filters"></div>
       <div class="wb-search-results" id="gs-results" role="listbox" aria-label="搜索结果"></div>
       <div class="wb-search-foot" id="gs-foot">
-        <span>↑↓ 选择</span>
-        <span>Enter 打开</span>
-        <span>Esc 关闭</span>
+        <span class="wb-search-hint"><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+        <span class="wb-search-hint"><kbd>Enter</kbd> 打开</span>
+        <span class="wb-search-hint"><kbd>Esc</kbd> 关闭</span>
         <span class="wb-search-foot-count" id="gs-count"></span>
       </div>
     </div>

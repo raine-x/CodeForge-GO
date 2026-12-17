@@ -64,6 +64,39 @@
         part.hit ? h('mark', { key: i }, part.text) : part.text);
     }
 
+    function SearchTypeIcon({ type }) {
+      const label = SEARCH_TYPE_LABELS[type] || type;
+      let shapes;
+      switch (type) {
+        case 'session':
+          shapes = [
+            h('rect', { key: 'r', x: '4', y: '4', width: '16', height: '16', rx: '3' }),
+            h('path', { key: 'p', d: 'M8 9.5h8M8 14.5h5' })
+          ];
+          break;
+        case 'message':
+          shapes = h('path', { d: 'M21 14a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z' });
+          break;
+        case 'project':
+          shapes = h('path', { d: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' });
+          break;
+        case 'memory':
+          shapes = h('path', { d: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8V16h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z' });
+          break;
+        case 'skill':
+          shapes = h('path', { d: 'M13 2 4 14h7l-1 8 10-12h-7z' });
+          break;
+        default:
+          shapes = [
+            h('path', { key: 'a', d: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z' }),
+            h('path', { key: 'b', d: 'M14 3v5h5' })
+          ];
+          break;
+      }
+      return h('span', { class: 'wb-search-type-icon', 'data-type': type, title: label, 'aria-hidden': 'true' },
+        h('svg', { viewBox: '0 0 24 24', focusable: 'false' }, shapes));
+    }
+
     function searchRecentItems() {
       const { sessionsCache } = getState();
       return sessionsCache.filter(s => !blankSession(s)).slice(0, 6).map(s => ({
@@ -186,45 +219,54 @@
 
       const totalAll = SEARCH_FILTERS.slice(1).reduce((sum, f) => sum + (Number(state.counts[f.key]) || 0), 0);
       render(h(Fragment, null,
-        SEARCH_FILTERS.map(f => {
-          const count = f.key === 'all' ? totalAll : state.counts[f.key];
-          return h('button', {
-            key: f.key, type: 'button',
-            class: 'wb-search-chip' + (state.type === f.key ? ' active' : ''),
-            'data-search-type': f.key,
-            'aria-pressed': String(state.type === f.key),
-            onClick: () => {
-              if (state.type === f.key) return;
-              state.type = f.key;
-              state.activeIdx = 0;
-              if (state.query.trim()) executeGlobalSearch();
-              else renderSearchModal();
-            }
-          }, f.label, q && count != null && h('small', null, count));
-        }),
-        h('div', { class: 'wb-search-toggles' },
-          workspaceRoot && h('button', {
-            type: 'button',
-            class: 'wb-search-chip' + (state.currentProjectOnly ? ' active' : ''),
-            'aria-pressed': String(state.currentProjectOnly),
-            onClick: () => {
-              state.currentProjectOnly = !state.currentProjectOnly;
-              state.counts = {};
-              if (state.query.trim()) executeGlobalSearch();
-              else renderSearchModal();
-            }
-          }, '仅当前项目'),
-          h('button', {
-            type: 'button',
-            class: 'wb-search-chip' + (state.includeArchived ? ' active' : ''),
-            'aria-pressed': String(state.includeArchived),
-            onClick: () => {
-              state.includeArchived = !state.includeArchived;
-              state.counts = {};
-              if (state.query.trim()) executeGlobalSearch();
-              else renderSearchModal();
-            }
-          }, '含已归档'))), gsEl('gs-filters'));
+        h('div', { class: 'wb-search-tabs', role: 'group', 'aria-label': '搜索分类' },
+          SEARCH_FILTERS.map(f => {
+            const count = f.key === 'all' ? totalAll : state.counts[f.key];
+            return h('button', {
+              key: f.key, type: 'button',
+              class: 'wb-search-tab' + (state.type === f.key ? ' active' : ''),
+              'data-search-type': f.key,
+              'aria-pressed': String(state.type === f.key),
+              onClick: () => {
+                if (state.type === f.key) return;
+                state.type = f.key;
+                state.activeIdx = 0;
+                if (state.query.trim()) executeGlobalSearch();
+                else renderSearchModal();
+              }
+            }, f.label, q && count != null && h('small', null, count));
+          })),
+        h('div', { class: 'wb-search-toggles', role: 'group', 'aria-label': '筛选条件' },
+          workspaceRoot && h('label', {
+            class: 'wb-search-check' + (state.currentProjectOnly ? ' checked' : '')
+          },
+            h('input', {
+              type: 'checkbox',
+              class: 'wb-search-checkbox',
+              checked: state.currentProjectOnly,
+              onChange: (e) => {
+                state.currentProjectOnly = !!e.currentTarget.checked;
+                state.counts = {};
+                if (state.query.trim()) executeGlobalSearch();
+                else renderSearchModal();
+              }
+            }),
+            h('span', null, '仅当前项目')),
+          h('label', {
+            class: 'wb-search-check' + (state.includeArchived ? ' checked' : '')
+          },
+            h('input', {
+              type: 'checkbox',
+              class: 'wb-search-checkbox',
+              checked: state.includeArchived,
+              onChange: (e) => {
+                state.includeArchived = !!e.currentTarget.checked;
+                state.counts = {};
+                if (state.query.trim()) executeGlobalSearch();
+                else renderSearchModal();
+              }
+            }),
+            h('span', null, '含已归档')))), gsEl('gs-filters'));
 
       const items = visibleSearchItems();
       if (state.activeIdx >= items.length) state.activeIdx = Math.max(0, items.length - 1);
@@ -245,12 +287,12 @@
               'aria-selected': String(idx === state.activeIdx),
               onClick: () => activateSearchHit(item)
             },
-              h('span', { class: 'wb-search-badge type-session' }, '任务'),
+              h(SearchTypeIcon, { type: 'session' }),
               h('div', { class: 'wb-search-row-main' },
                 h('div', { class: 'wb-search-row-head' },
                   h('span', { class: 'wb-search-row-title' }, item.title),
                   item.subtitle && h('span', { class: 'wb-search-row-sub' }, item.subtitle))))))) :
-          h('div', { class: 'wb-search-empty' }, '输入关键字搜索全部任务、对话消息、项目、记忆、技能或文件'), listEl);
+          h('div', { class: 'wb-search-empty' }, '暂无最近任务，输入关键字开始搜索'), listEl);
         if (countEl) countEl.textContent = items.length ? '最近 ' + items.length + ' 个任务' : '';
         return;
       }
@@ -280,7 +322,7 @@
             'aria-selected': String(idx === state.activeIdx),
             onClick: () => activateSearchHit(item)
           },
-            h('span', { class: 'wb-search-badge type-' + item.type }, SEARCH_TYPE_LABELS[item.type] || item.type),
+            h(SearchTypeIcon, { type: item.type }),
             h('div', { class: 'wb-search-row-main' },
               h('div', { class: 'wb-search-row-head' },
                 h('span', { class: 'wb-search-row-title' }, h(HighlightText, { text: item.title, query: q })),

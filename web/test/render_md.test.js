@@ -3246,6 +3246,22 @@ check('splitHighlightParts 正确转义正则特殊字符并高亮命中片段',
   hlSpecial.some(p => p.hit && p.text === '(a.go)') &&
   hlSpecial.some(p => p.hit && p.text === '[0]') &&
   hlSpecial.map(p => p.text).join('') === '查看 (a.go) 与 [0] 行');
+const searchJsSrc = fs.readFileSync(path.join(DIST, 'search.js'), 'utf8');
+check('全局搜索弹窗去胶囊去描边：纯文字 Tab、复选框筛选、灰色线性图标、键帽提示与动态高度',
+  htmlSrc.includes('placeholder="搜索所有内容…"') &&
+  /<div class="wb-search-foot"[\s\S]*?<kbd>Enter<\/kbd>/.test(htmlSrc) &&
+  searchJsSrc.includes('wb-search-tab') &&
+  searchJsSrc.includes('wb-search-checkbox') &&
+  searchJsSrc.includes('SearchTypeIcon') &&
+  !searchJsSrc.includes('wb-search-chip') &&
+  !searchJsSrc.includes('wb-search-badge') &&
+  /--wb-search-sel-bg:\s*#F1F3F5/.test(wbCss) &&
+  /\.wb-search-modal\s*\{[^}]*border-radius:\s*16px/.test(wbCss) &&
+  /\.wb-search-row\s*\{[^}]*border:\s*0;[^}]*border-radius:\s*6px/.test(wbCss) &&
+  /\.wb-search-tab\s*\{[^}]*border:\s*0;[^}]*font-size:\s*13px/.test(wbCss) &&
+  /\.wb-search-row-title\s*\{[^}]*font-size:\s*14px/.test(wbCss) &&
+  /\.wb-search-results\s*\{[^}]*min-height:\s*0/.test(wbCss) &&
+  !/\.wb-search-badge/.test(wbCss));
 
 group('新建任务浅蓝配色与检视上下文修复');
 const wbJsSrc = fs.readFileSync(path.join(DIST, 'workbench.js'), 'utf8');

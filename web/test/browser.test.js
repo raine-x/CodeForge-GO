@@ -379,6 +379,27 @@ async function exercise() {
   await executeGlobalSearch();
   check(searchURLs.some(u => u.includes('/api/search?') && u.includes('q=needle')), 'search API called');
   check(q('#search-overlay mark')?.textContent === 'needle' && document.querySelectorAll('.wb-search-row').length === 3, 'render search hits');
+  const searchModal = q('.wb-search-modal');
+  const activeTab = q('.wb-search-tab.active');
+  const selRow = q('.wb-search-row.sel');
+  const rowTitle = q('.wb-search-row-title');
+  const searchFoot = q('#gs-foot');
+  check(getComputedStyle(searchModal).borderRadius === '16px', 'search modal uses 16px radius');
+  check(activeTab && getComputedStyle(activeTab).fontSize === '13px' && getComputedStyle(activeTab).borderTopWidth === '0px' &&
+    getComputedStyle(activeTab).backgroundColor === 'rgb(241, 243, 245)', 'active search tab is borderless 13px with #F1F3F5 bg');
+  check(selRow && getComputedStyle(selRow).borderRadius === '6px' && getComputedStyle(selRow).borderTopWidth === '0px' &&
+    getComputedStyle(selRow).backgroundColor === 'rgb(241, 243, 245)', 'selected search row is borderless 6px with #F1F3F5 bg');
+  check(rowTitle && getComputedStyle(rowTitle).fontSize === '14px', 'search result title uses 14px');
+  check(searchFoot && getComputedStyle(searchFoot).fontSize === '12px' && q('#gs-foot kbd'), 'search footer uses 12px with keycaps');
+  check(q('.wb-search-type-icon svg') && !q('.wb-search-badge'), 'search rows use linear SVG icons instead of colored badges');
+  check(getComputedStyle(q('#gs-results')).minHeight === '0px', 'search results height is dynamic without fixed min-height');
+  const archivedCheckbox = document.querySelectorAll('.wb-search-checkbox');
+  check(archivedCheckbox.length >= 1, 'search filter toggles render as checkboxes');
+  archivedCheckbox[archivedCheckbox.length - 1].click();
+  await Promise.resolve();
+  check(searchURLs.some(u => u.includes('archived=0')), 'unchecking archived filter re-queries without archived');
+  archivedCheckbox[archivedCheckbox.length - 1].click();
+  await Promise.resolve();
   const skillActionBtn = q('.wb-search-row-wrap button.wb-search-row-action');
   check(skillActionBtn && !skillActionBtn.closest('button[role="option"]'), 'skill manage button is flat sibling button');
   q('#gs-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
