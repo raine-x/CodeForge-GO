@@ -53,7 +53,20 @@ async function exercise() {
     check(getComputedStyle(tabs, '::after').transitionDuration === '0s' &&
       getComputedStyle(sidebar).transitionDuration === '0s', 'reduced motion');
   }
+  const ins = q('#wb-inspector');
+  if (innerWidth >= 1200 && innerHeight >= 521 && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    ins.getAnimations().forEach(a => a.finish());
+  }
   q('#wb-close-inspector').click();
+  if (innerWidth >= 1200 && innerHeight >= 521 && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const mrAnim = ins.getAnimations().find(a => a.transitionProperty === 'margin-right');
+    check(mrAnim && getComputedStyle(ins).display === 'flex', 'desktop inspector keeps flex layout while sliding out');
+    mrAnim.pause();
+    mrAnim.currentTime = 125;
+    const midMr = parseFloat(getComputedStyle(ins).marginRight);
+    check(midMr < -10 && midMr > -420, 'desktop inspector interpolates margin-right smoothly');
+    ins.getAnimations().forEach(a => a.finish());
+  }
   if (innerWidth <= 820) {
     sidebar.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
     check(!q('#wb-show-nav').hidden, 'compact sidebar closes on Escape');
@@ -207,6 +220,9 @@ async function exercise() {
   check(q('#m-batch-panel input').value === '1048576', 'batch preset');
   setBatchMode(false);
   renderMemories([{ id: 1, content: '<img>' }]);
+  check(q('#mem-add').classList.contains('btn') && q('#mem-add').classList.contains('primary'), 'memory add button unified');
+  const memEditBtn = q('#mem-items button');
+  check(memEditBtn && getComputedStyle(memEditBtn).width !== '22px', 'memory item buttons are not clipped to 22px square');
   q('#mem-items button:last-child').click();
   await Promise.resolve();
   check(q('#mem-items .confirming') && !q('#mem-items img'), 'memory confirmation');

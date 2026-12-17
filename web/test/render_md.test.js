@@ -3297,6 +3297,12 @@ check('提供上下文百分比胶囊开关、横屏提示关闭键与全局搜�
   uiSrc.includes('aria-activedescendant') &&
   uiSrc.includes('wb-search-row-wrap') &&
   !uiSrc.includes("class: 'wb-search-row-action',\n          role: 'button'"));
+check('设置页按钮与记忆条目样式统一且桌面端检视栏具备平滑收起动画',
+  htmlSrc.includes('id="mem-add" class="btn primary"') &&
+  htmlSrc.includes('id="mcp-f-add" class="btn primary"') &&
+  /\.mem-item\s+\.label-btn\s*\{[^}]*width:\s*auto/.test(css) &&
+  /margin-right\s+250ms/.test(wbCss) &&
+  /display\s+250ms\s+allow-discrete/.test(wbCss));
 
 console.log('\n' + '-'.repeat(52));
 if (failures.length) {

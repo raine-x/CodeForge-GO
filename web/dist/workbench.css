@@ -201,11 +201,11 @@ body.bg-dark {
   box-shadow: var(--wb-pop-shadow);
   opacity: 1;
   transform: translateX(0);
-  transition: opacity 220ms var(--wb-ease), transform 220ms var(--wb-ease), display 220ms allow-discrete;
+  transition: opacity 200ms ease, transform 240ms var(--wb-ease), display 240ms allow-discrete;
 }
-.wb-inspector[hidden] { opacity: 0; transform: translateX(16px); }
+.wb-inspector[hidden] { opacity: 0; transform: translateX(28px); }
 @starting-style {
-  .wb-inspector:not([hidden]) { opacity: 0; transform: translateX(16px); }
+  .wb-inspector:not([hidden]) { opacity: 0; transform: translateX(28px); }
 }
 @keyframes wb-enter { from { opacity: 0; transform: translateY(6px); } }
 .wb-inspector-resize { display: none; }
@@ -765,8 +765,18 @@ body.bg-dark {
 }
 
 @media (min-width: 1200px) and (min-height: 521px) {
-  .wb-inspector { position: relative; margin-left: 8px; border: 1px solid var(--border); border-radius: 18px; inset: auto; width: var(--wb-inspector-width, 420px); box-shadow: none; }
-  .wb-inspector-resize { display: block; position: absolute; inset: 0 auto 0 -3px; width: 6px; cursor: col-resize; touch-action: none; }
+  .wb-inspector {
+    position: relative;
+    margin-left: 8px;
+    margin-right: 0;
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    inset: auto;
+    width: var(--wb-inspector-width, 420px);
+    box-shadow: none;
+    overflow: hidden;
+  }
+  .wb-inspector-resize { display: block; position: absolute; inset: 0 auto 0 0; width: 5px; cursor: col-resize; touch-action: none; }
   .wb-inspector-resize:hover, .wb-inspector-resize:focus-visible { background: color-mix(in srgb, var(--accent) 35%, transparent); }
 }
 
@@ -854,6 +864,26 @@ body.bg-dark {
         opacity: 0;
       }
     }
+    @media (min-width: 1200px) and (min-height: 521px) {
+      #app .wb-inspector {
+        transform: translateX(0);
+        transition: margin-right 250ms var(--wb-ease), opacity 180ms ease, transform 250ms var(--wb-ease), visibility 250ms, display 250ms allow-discrete;
+      }
+      #app .wb-inspector[hidden] {
+        margin-right: calc(-1 * (var(--wb-inspector-width, 420px) + 8px));
+        opacity: 0;
+        transform: translateX(12px);
+        pointer-events: none;
+        visibility: hidden;
+      }
+      @starting-style {
+        #app .wb-inspector:not([hidden]) {
+          margin-right: calc(-1 * (var(--wb-inspector-width, 420px) + 8px));
+          opacity: 0;
+          transform: translateX(12px);
+        }
+      }
+    }
   }
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -878,7 +908,8 @@ body.bg-dark {
 }
 @media (prefers-reduced-motion: reduce) {
   .wb-dialog[open] { animation: none; }
-  .wb-inspector { transition: none; }
+  .wb-inspector, #app .wb-inspector { transition: none; }
+  #app .wb-inspector[hidden] { margin-right: 0; transform: none; }
 }
 
 /* 历史消息就地编辑，桌面与移动端共用。 */

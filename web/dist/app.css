@@ -145,23 +145,38 @@ body { background: transparent; }
 }
 .label-btn:hover { background: var(--bg-elev-2); color: var(--text); }
 /* 记忆页：新增行 + 条目列表 */
-.mem-add-row { display: flex; gap: 8px; margin: 10px 0; }
+.mem-add-row { display: flex; align-items: stretch; gap: 8px; margin: 12px 0 8px; }
 .mem-add-row input {
-  flex: 1; border: 1px solid var(--border); border-radius: var(--r-md);
+  flex: 1; min-width: 0;
+  border: 1px solid var(--border); border-radius: var(--r-md);
   background: var(--bg); color: var(--text);
-  font-size: 13px; font-family: inherit; padding: 7px 10px;
+  font-size: 13px; font-family: inherit; padding: 8px 12px; min-height: 36px;
+  transition: border-color .15s, box-shadow .15s;
 }
-.mem-add-row input:focus { outline: none; border-color: var(--accent); }
+.mem-add-row input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); }
+.mem-add-row .btn { flex: none; min-height: 36px; padding: 0 16px; }
 .mem-item {
-  display: flex; align-items: center; gap: 10px;
-  padding: 8px 4px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 2px; border-bottom: 1px solid var(--border-soft);
   font-size: 13px;
 }
+.mem-item:last-child { border-bottom: none; }
 .mem-item .mem-text {
-  flex: 1; color: var(--text); word-break: break-all;
+  flex: 1; min-width: 0; color: var(--text); word-break: break-word;
 }
-.mem-item .mem-time { color: var(--text-dim); font-size: 11px; flex: none; }
-.mem-empty { color: var(--text-dim); font-size: 13px; padding: 8px 0; }
+.mem-item .mem-time { color: var(--text-faint); font-size: 11px; flex: none; font-variant-numeric: tabular-nums; }
+.mem-item .label-btn {
+  width: auto; height: auto; flex: none;
+  padding: 4px 10px;
+  border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: var(--bg-elev); color: var(--text-dim);
+  font-size: 12px; line-height: 1.4; font-family: inherit;
+}
+.mem-item .label-btn:hover { background: var(--bg-elev-2); color: var(--text); border-color: var(--wb-line, var(--border)); }
+.mem-item .label-btn.confirming {
+  background: rgba(220, 38, 38, .08); color: var(--danger); border-color: var(--danger); font-weight: 600;
+}
+.mem-empty { color: var(--text-dim); font-size: 13px; padding: 8px 0 12px; }
 /* 技能页条目 */
 .skill-item {
   padding: 10px 4px; border-bottom: 1px solid var(--border);
@@ -650,6 +665,12 @@ body { background: transparent; }
   border-radius: var(--r-lg);
   padding: 4px 18px;
 }
+.settings-card:has(> #mem-items),
+.settings-card:has(> #skill-items),
+.settings-card:has(> #builtin-items),
+.settings-card:has(> #archived-items),
+.settings-card:has(> #mcp-pane-list),
+.settings-card:has(> .diag-body) { padding-bottom: 14px; }
 .settings-card .row {
   display: flex; align-items: center; justify-content: space-between; gap: 18px;
   padding: 14px 0;
@@ -1166,13 +1187,14 @@ body.has-bg .settings-card { background: transparent; }
 }
 .f-field input, .f-field select {
   border: 1px solid var(--border);
-  background: var(--bg-elev-2); color: var(--text);
+  background: var(--bg); color: var(--text);
   border-radius: var(--r-md);
-  padding: 8px 11px;
+  padding: 8px 12px; min-height: 36px;
   font-size: 13px; font-family: inherit;
   outline: none;
+  transition: border-color .15s, box-shadow .15s;
 }
-.f-field input:focus, .f-field select:focus { border-color: var(--accent); }
+.f-field input:focus, .f-field select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); }
 .key-row { display: flex; align-items: center; gap: 8px; }
 .key-seg {
   display: inline-flex; flex: 0 0 auto;
@@ -2938,14 +2960,18 @@ body.bg-dark .fs-tip {
 
 /* ---------- 按钮 ---------- */
 .btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   border: 1px solid var(--border);
   background: var(--bg-elev-2);
   color: var(--text);
   border-radius: var(--r-md);
   padding: 8px 14px;
   font-size: 13px;
+  font-family: inherit;
+  font-weight: 500;
+  line-height: 1.2;
   cursor: pointer;
-  transition: .15s;
+  transition: border-color .15s, background-color .15s, filter .15s;
 }
 .btn:hover { border-color: var(--accent); }
 .btn.primary { background: var(--accent-solid); border-color: var(--accent-solid); color: var(--on-accent); }
@@ -3525,11 +3551,11 @@ body.bg-dark .fs-tip {
 }
 
 /* ── v2 技能管理卡片、层级徽标与操作栏 ──────────────────────────────── */
-.skill-intro { min-width: 0; }
-.skill-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.skill-intro { min-width: 0; padding-top: 10px; }
+.skill-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; margin-bottom: 6px; }
 .sk-select {
-  border: 1px solid var(--border); background: var(--bg-elev-2); color: var(--text);
-  border-radius: var(--r-sm); font-size: 12px; padding: 5px 8px; font-family: inherit;
+  border: 1px solid var(--border); background: var(--bg); color: var(--text);
+  border-radius: var(--r-md); font-size: 12.5px; padding: 6px 10px; min-height: 32px; font-family: inherit;
 }
 .sk-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sk-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); flex: 0 0 auto; }
