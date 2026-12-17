@@ -2289,17 +2289,10 @@
   const ctxPct = $('#ctx-pct');
   const ctxPop = $('#ctx-pop');
   const composerCtxRing = document.getElementById('composer-ctx-ring');
+  const composerCtxTrack = document.getElementById('composer-ctx-track');
   const composerCtxPath = document.getElementById('composer-ctx-path');
-  const composerCtxPill = document.getElementById('composer-ctx-pill');
   const composerBox = composerCtxRing?.parentElement || document.getElementById('composer');
   let ctxUsage = null;   // 最近一次下发的上下文占用数据
-
-  if (composerCtxPill) {
-    composerCtxPill.addEventListener('click', function () {
-      workbench?.showInspector?.('context');
-      wsSend({ type: 'context', session_id: sessionID });
-    });
-  }
 
   function roundedRectPerimeterPath(w, h, radius, inset) {
     const x0 = inset;
@@ -2328,9 +2321,14 @@
     const w = composerBox.offsetWidth;
     const h = composerBox.offsetHeight;
     if (w <= 4 || h <= 4) return;
-    const radius = Math.max(0, (parseFloat(getComputedStyle(composerBox).borderTopLeftRadius) || 16) - 0.5);
+    const cs = getComputedStyle(composerBox);
+    const bw = parseFloat(cs.borderTopWidth) || 1;
+    const inset = Math.max(0.5, bw * 0.5);
+    const radius = Math.max(0, (parseFloat(cs.borderTopLeftRadius) || 16) - inset);
+    const d = roundedRectPerimeterPath(w, h, radius, inset);
     composerCtxRing.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
-    composerCtxPath.setAttribute('d', roundedRectPerimeterPath(w, h, radius, 1));
+    if (composerCtxTrack) composerCtxTrack.setAttribute('d', d);
+    composerCtxPath.setAttribute('d', d);
   }
 
   if (typeof ResizeObserver === 'function' && composerBox) {
@@ -2404,24 +2402,14 @@
         fmtTokens(ctxUsage && ctxUsage.budget) + ' tokens（' + pct.toFixed(1) + '%，达 100% 自动摘要压缩）';
     }
     if (composerCtxRing) {
-      const ringPct = hasUsage ? Math.min(100, pct >= 100 ? 100 : Math.max(0.8, pct)) : 0;
-      composerCtxRing.hidden = !hasUsage;
+      const ringPct = hasUsage ? Math.min(100, pct >= 100 ? 100 : Math.max(2.5, pct)) : 0;
+      composerCtxRing.toggleAttribute('hidden', !hasUsage);
       composerCtxRing.classList.toggle('warn', pct >= 70 && pct < 90);
       composerCtxRing.classList.toggle('danger', pct >= 90);
       composerCtxRing.classList.toggle('full', pct >= 100);
       composerCtxRing.classList.toggle('compressed', compressed);
       composerCtxRing.style.setProperty('--ctx-ring-pct', String(ringPct));
       if (hasUsage) syncComposerCtxRingLayout();
-    }
-    if (composerCtxPill) {
-      const label = pct >= 10 ? Math.round(pct) + '%' : pct.toFixed(1) + '%';
-      composerCtxPill.hidden = !hasUsage;
-      composerCtxPill.textContent = hasUsage ? ('上下文 ' + label) : '';
-      composerCtxPill.classList.toggle('warn', pct >= 70 && pct < 90);
-      composerCtxPill.classList.toggle('danger', pct >= 90);
-      composerCtxPill.classList.toggle('compressed', compressed);
-      composerCtxPill.title = '上下文使用：' + fmtTokens(ctxUsage && ctxUsage.used) + ' / ' +
-        fmtTokens(ctxUsage && ctxUsage.budget) + ' tokens（' + pct.toFixed(1) + '%，点击查看明细或手动压缩）';
     }
     if (ctxPop && !ctxPop.classList.contains('hidden')) renderCtxPop();
   }

@@ -2213,32 +2213,24 @@ body.bg-dark .msg-user.msg-steer .bubble { border-left-color: #f6b8ce; }
   z-index: 2;
 }
 .composer-ctx-ring[hidden] { display: none; }
+.composer-ctx-ring .ctx-ring-track {
+  stroke: color-mix(in srgb, var(--wb-line, var(--border)) 82%, transparent);
+  stroke-width: 1.5;
+  transition: stroke .25s ease;
+}
 .composer-ctx-ring .ctx-ring-fill {
   stroke: var(--accent);
-  stroke-width: 2;
+  stroke-width: 2.5;
   stroke-linecap: round;
   stroke-dasharray: var(--ctx-ring-pct, 0) 100;
   transition: --ctx-ring-pct .28s ease, stroke .25s ease;
 }
+.composer-ctx-ring.warn .ctx-ring-track { stroke: color-mix(in srgb, var(--warn) 22%, var(--border)); }
+.composer-ctx-ring.danger .ctx-ring-track { stroke: color-mix(in srgb, var(--danger) 24%, var(--border)); }
+.composer-ctx-ring.compressed .ctx-ring-track { stroke: color-mix(in srgb, var(--accent) 24%, var(--border)); }
 .composer-ctx-ring.warn .ctx-ring-fill { stroke: var(--warn); }
 .composer-ctx-ring.danger .ctx-ring-fill { stroke: var(--danger); }
 .composer-ctx-ring.full .ctx-ring-fill { stroke-linecap: butt; }
-.wb-ctx-pill {
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--bg-elev);
-  color: var(--text-dim);
-  padding: 2px 7px;
-  font-size: 11px;
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.45;
-  cursor: pointer;
-}
-.wb-ctx-pill:hover { background: var(--bg-elev-2); color: var(--text); }
-.wb-ctx-pill.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
-.wb-ctx-pill.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
-.wb-ctx-pill.compressed { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); color: var(--accent); }
 
 /* 中部：输入区
    textarea 自身无法局部着色 → 用 .input-mirror 垫一层排版完全一致的文字层，

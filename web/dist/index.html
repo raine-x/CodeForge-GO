@@ -139,6 +139,7 @@
         </div>
         <form id="composer">
           <svg id="composer-ctx-ring" class="composer-ctx-ring" aria-hidden="true" hidden>
+            <path id="composer-ctx-track" class="ctx-ring-track" fill="none" />
             <path id="composer-ctx-path" class="ctx-ring-fill" fill="none" pathLength="100" />
           </svg>
           <!-- 可复用操作选择面板（输入框上方）：多选项 / 用户输入 / 多页。
@@ -189,7 +190,6 @@
               </div>
             </div>
             <div class="bottom-right">
-              <button type="button" id="composer-ctx-pill" class="wb-ctx-pill" hidden title="查看上下文详情">0%</button>
               <div class="pop-anchor model-anchor">
                 <button type="button" id="model-btn" class="no-model" title="选择模型">
                   <span id="model-level"></span>
@@ -236,7 +236,7 @@
       </div>
     </main>
     <aside id="wb-inspector" class="wb-inspector" aria-labelledby="wb-inspector-title" hidden inert>
-      <div id="wb-inspector-resize" class="wb-inspector-resize" role="separator" tabindex="0" aria-label="调整检视面板宽度" aria-orientation="vertical" aria-valuemin="320" aria-valuemax="640" aria-valuenow="420"></div>
+      <div id="wb-inspector-resize" class="wb-inspector-resize" role="separator" tabindex="0" aria-label="调整检视面板宽度" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="640" aria-valuenow="280"></div>
       <div class="wb-inspector-head">
         <h2 id="wb-inspector-title">任务检视</h2>
         <button type="button" id="wb-close-inspector" class="wb-icon" title="关闭检视面板" aria-label="关闭检视面板"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>

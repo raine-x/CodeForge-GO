@@ -194,7 +194,7 @@ body.bg-dark {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  width: min(var(--wb-inspector-width, 420px), calc(100vw - 28px));
+  width: min(var(--wb-inspector-width, 280px), calc(100vw - 28px));
   min-width: 0;
   border-left: 1px solid var(--border);
   background: var(--wb-panel);
@@ -741,9 +741,12 @@ body.bg-dark {
     border-color: color-mix(in srgb, var(--accent) 32%, var(--wb-line));
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 5%, transparent), var(--wb-composer-shadow);
   }
+  #composer:has(.composer-ctx-ring:not([hidden])) {
+    border-color: transparent;
+  }
   #composer:has(.composer-ctx-ring:not([hidden])):focus-within {
-    border-color: var(--wb-line);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent), var(--wb-composer-shadow);
+    border-color: transparent;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 9%, transparent), var(--wb-composer-shadow);
   }
   #composer #perm-btn, #composer #model-btn { border-radius: var(--r-sm); padding: 4px 8px; }
   #composer #perm-btn:hover, #composer #model-btn:hover { background: var(--bg-elev-2); color: var(--text); }
@@ -772,11 +775,11 @@ body.bg-dark {
     border: 1px solid var(--border);
     border-radius: 18px;
     inset: auto;
-    width: var(--wb-inspector-width, 420px);
+    width: var(--wb-inspector-width, 280px);
     box-shadow: none;
     overflow: hidden;
   }
-  .wb-inspector-resize { display: block; position: absolute; inset: 0 auto 0 0; width: 5px; cursor: col-resize; touch-action: none; }
+  .wb-inspector-resize { display: block; position: absolute; inset: 0 auto 0 0; width: 6px; cursor: col-resize; touch-action: none; z-index: 2; }
   .wb-inspector-resize:hover, .wb-inspector-resize:focus-visible { background: color-mix(in srgb, var(--accent) 35%, transparent); }
 }
 
@@ -870,7 +873,7 @@ body.bg-dark {
         transition: margin-right 250ms var(--wb-ease), opacity 180ms ease, transform 250ms var(--wb-ease), visibility 250ms, display 250ms allow-discrete;
       }
       #app .wb-inspector[hidden] {
-        margin-right: calc(-1 * (var(--wb-inspector-width, 420px) + 8px));
+        margin-right: calc(-1 * (var(--wb-inspector-width, 280px) + 8px));
         opacity: 0;
         transform: translateX(12px);
         pointer-events: none;
@@ -878,7 +881,7 @@ body.bg-dark {
       }
       @starting-style {
         #app .wb-inspector:not([hidden]) {
-          margin-right: calc(-1 * (var(--wb-inspector-width, 420px) + 8px));
+          margin-right: calc(-1 * (var(--wb-inspector-width, 280px) + 8px));
           opacity: 0;
           transform: translateX(12px);
         }

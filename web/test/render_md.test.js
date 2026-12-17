@@ -3290,16 +3290,21 @@ check('前端业务模块统一走 CFGApi/CFGDownload，无裸 fetch(/api/...)',
   fs.readFileSync(path.join(DIST, 'api.js'), 'utf8').includes('root.CFGDownload = download'));
 check('CSS token（--bg-elev-3 / --border-soft / --text-faint）在 app.css 与 workbench.css 均已声明',
   ['--bg-elev-3:', '--border-soft:', '--text-faint:'].every(tok => css.includes(tok) && wbCss.includes(tok)));
-check('提供上下文百分比胶囊开关、横屏提示关闭键与全局搜索焦点环回及扁平化操作按钮',
-  htmlSrc.includes('id="composer-ctx-pill"') &&
+check('上下文仅以环绕输入框边框展示，无多余内嵌胶囊并含横屏关闭键与搜索焦点管理',
+  !htmlSrc.includes('id="composer-ctx-pill"') &&
+  htmlSrc.includes('id="composer-ctx-track"') &&
+  uiSrc.includes("composerCtxRing.toggleAttribute('hidden'") &&
+  wbCss.includes('#composer:has(.composer-ctx-ring:not([hidden]))') &&
   htmlSrc.includes('id="rotate-hint-dismiss"') &&
   uiSrc.includes('trapSearchFocus') &&
   uiSrc.includes('aria-activedescendant') &&
   uiSrc.includes('wb-search-row-wrap') &&
   !uiSrc.includes("class: 'wb-search-row-action',\n          role: 'button'"));
-check('设置页按钮与记忆条目样式统一且桌面端检视栏具备平滑收起动画',
+check('设置页按钮与记忆条目样式统一且桌面端检视栏具备平滑收起动画与默认最小宽度',
   htmlSrc.includes('id="mem-add" class="btn primary"') &&
   htmlSrc.includes('id="mcp-f-add" class="btn primary"') &&
+  htmlSrc.includes('aria-valuemin="280"') &&
+  wbJsSrc.includes('MIN_INSPECTOR_WIDTH = 280') &&
   /\.mem-item\s+\.label-btn\s*\{[^}]*width:\s*auto/.test(css) &&
   /margin-right\s+250ms/.test(wbCss) &&
   /display\s+250ms\s+allow-discrete/.test(wbCss));

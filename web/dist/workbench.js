@@ -100,8 +100,10 @@
       change: null, command: '', restore: null, restoring: false
     };
     const { h, render, Fragment } = root.preact;
+    const MIN_INSPECTOR_WIDTH = 280;
+    const MAX_INSPECTOR_WIDTH = 640;
     let inspectorFrame = 0;
-    let width = 420;
+    let width = MIN_INSPECTOR_WIDTH;
     let changeRequest = 0;
 
     function revealContent(element) {
@@ -211,10 +213,11 @@
 
     function resizePanel(value) {
       const available = Math.floor(window.innerWidth - (app.classList.contains('wb-nav-collapsed') ? 0 : get('sidebar').offsetWidth) - 510);
-      const maximum = Math.max(320, Math.min(640, available));
-      width = Math.max(320, Math.min(maximum, Math.round(value)));
+      const maximum = Math.max(MIN_INSPECTOR_WIDTH, Math.min(MAX_INSPECTOR_WIDTH, available));
+      width = Math.max(MIN_INSPECTOR_WIDTH, Math.min(maximum, Math.round(value)));
       inspector.style.setProperty('--wb-inspector-width', width + 'px');
       const handle = get('wb-inspector-resize');
+      handle.setAttribute('aria-valuemin', MIN_INSPECTOR_WIDTH);
       handle.setAttribute('aria-valuemax', maximum);
       handle.setAttribute('aria-valuenow', width);
     }

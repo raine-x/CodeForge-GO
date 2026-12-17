@@ -56,6 +56,12 @@ async function exercise() {
   const ins = q('#wb-inspector');
   if (innerWidth >= 1200 && innerHeight >= 521 && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
     ins.getAnimations().forEach(a => a.finish());
+    const minW = ins.offsetWidth;
+    check(minW === 280 && q('#wb-inspector-resize')?.getAttribute('aria-valuenow') === '280', 'desktop inspector starts at compact minimum 280px width');
+    q('#wb-inspector-resize').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    check(ins.offsetWidth === 296, 'desktop inspector can be widened via handle');
+    q('#wb-inspector-resize').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    check(ins.offsetWidth === 280, 'desktop inspector clamps cleanly back to minimum width');
   }
   q('#wb-close-inspector').click();
   if (innerWidth >= 1200 && innerHeight >= 521 && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -64,7 +70,7 @@ async function exercise() {
     mrAnim.pause();
     mrAnim.currentTime = 125;
     const midMr = parseFloat(getComputedStyle(ins).marginRight);
-    check(midMr < -10 && midMr > -420, 'desktop inspector interpolates margin-right smoothly');
+    check(midMr < -10 && midMr > -290, 'desktop inspector interpolates margin-right smoothly');
     ins.getAnimations().forEach(a => a.finish());
   }
   if (innerWidth <= 820) {
@@ -433,15 +439,21 @@ async function exercise() {
   await toggleWorkspacePin('/ws-a', true);
   check(pinCalls.some(c => c.url === '/api/workspaces/pinned' && c.body.workspace === '/ws-a' && c.body.pinned === true), 'pin workspace calls API');
   check(document.querySelectorAll('.ws-group.pinned').length === 2, 'pinned workspace updates immediately');
-  renderCtxUsage({ used: 500, budget: 1000, percent: 50 });
+  check(!q('#composer-ctx-pill'), 'no inline context pill inside composer');
+  renderCtxUsage({ used: 44, budget: 1000, percent: 0.1 });
   const ring = q('#composer-ctx-ring');
-  const pill = q('#composer-ctx-pill');
+  const track = q('#composer-ctx-track');
+  const path = q('#composer-ctx-path');
+  check(!ring.hasAttribute('hidden') && getComputedStyle(ring).display !== 'none' && ring.style.getPropertyValue('--ctx-ring-pct') === '2.5', 'composer context border arc visible on small usage');
+  renderCtxUsage({ used: 500, budget: 1000, percent: 50 });
   const vb0 = ring.getAttribute('viewBox');
-  check(!ring.hidden && ring.style.getPropertyValue('--ctx-ring-pct') === '50', 'composer context ring at 50%');
-  check(pill && !pill.hidden && pill.textContent.includes('50%'), 'composer context pill visible at 50%');
-  pill.click();
-  check(!q('#wb-inspector').hidden && q('#wb-tab-context')?.getAttribute('aria-selected') === 'true', 'composer context pill opens context inspector');
-  workbench.closeInspector();
+  check(!ring.hasAttribute('hidden') && getComputedStyle(ring).display !== 'none' && ring.style.getPropertyValue('--ctx-ring-pct') === '50', 'composer context ring at 50%');
+  check(track && track.getAttribute('d') === path.getAttribute('d'), 'composer context border track aligns with fill path');
+  const compEl = q('#composer');
+  void compEl.offsetWidth;
+  compEl.getAnimations().forEach(a => a.finish());
+  const btc = getComputedStyle(compEl).borderTopColor;
+  check(btc === 'rgba(0, 0, 0, 0)' || btc === 'transparent', 'composer border yields cleanly to context ring: ' + btc);
   q('#rotate-hint-dismiss')?.click();
   check(q('#rotate-hint')?.classList.contains('dismissed'), 'rotate hint can be dismissed');
   q('#input').style.height = '136px';
@@ -452,6 +464,7 @@ async function exercise() {
   renderCtxUsage({ used: 1200, budget: 1000, percent: 120, compressed: true });
   check(ring.classList.contains('full') && ring.classList.contains('danger') && ring.style.getPropertyValue('--ctx-ring-pct') === '100', 'composer context ring full loop at limit');
   renderCtxUsage(null);
+  check(ring.hasAttribute('hidden') && getComputedStyle(ring).display === 'none', 'composer context ring hides cleanly on reset');
   model = 'm'; modelName = 'Demo'; modelInLib = true;
   thinkingSpec = { mode: 'steps', steps: [{ value: 'disable', label: 'Disable' }, { value: 'high', label: 'High' }] };
   thinkingVal = 'disable';
